@@ -6,14 +6,26 @@
 //! 5 seconds, groups that have stopped attack-move again at the enemy's
 //! centre.
 //!
+//! With `--economy`, the map is a skirmish map with 8 starts and the
+//! economy runs on top of the fight: each of players 0 to 7 has a base of
+//! about 150 finished structures (extractors on its deposits, generators,
+//! storage, land and air factories with repeating queues, and turrets)
+//! and 20 engineers that keep building, assisting and reclaiming. Every
+//! 10 seconds each player destroys some of its idle produced units near
+//! its base, so there are wrecks to reclaim. Players 0 and 1 also field
+//! the two forces.
+//!
 //! Run with `cargo run --release -p sim --example bench`. Pass a number to
-//! change the tick count.
+//! change the tick count, and `--economy` for the economy scenario.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sim::rng::{rand_f32, rand_u64, unit_f32};
-use sim::{Command, CommandKind, Heightmap, PhaseTimings, Sim, UnitHandle, UnitTypeId, Vec2};
+use sim::{
+    Command, CommandKind, Heightmap, MapInfo, PhaseTimings, Sim, StructureTypeId as S, UnitHandle,
+    UnitTypeId, Vec2, generate_skirmish_map,
+};
 
 const SEED: u64 = 0x5EED;
 const PLAYERS: u8 = 2;
@@ -52,18 +64,61 @@ const MIX: [UnitTypeId; 16] = [
     UnitTypeId::LIGHT_BOMBER,
 ];
 
+/// Economy scenario: players with bases, engineers per player, and the
+/// grid of base structures.
+const ECONOMY_PLAYERS: u8 = 8;
+const ENGINEERS_PER_PLAYER: u32 = 20;
+const BASE_GRID: i32 = 13;
+const BASE_SPACING_M: f32 = 70.0;
+/// Seed of the per-player command sequence, past the force's commands.
+const ECONOMY_SEQ: u32 = 100_000;
+
+/// Base structure types, cycled over the grid.
+const BASE_MIX: [S; 16] = [
+    S::ENERGY_GENERATOR_T1,
+    S::ENERGY_GENERATOR_T2,
+    S::POINT_DEFENCE_T1,
+    S::ANTI_AIR_T1,
+    S::LAND_FACTORY_T1,
+    S::MASS_STORAGE,
+    S::ENERGY_STORAGE,
+    S::POINT_DEFENCE_T2,
+    S::ENERGY_GENERATOR_T1,
+    S::ANTI_AIR_T2,
+    S::LAND_FACTORY_T2,
+    S::ENERGY_GENERATOR_T3,
+    S::POINT_DEFENCE_T1,
+    S::AIR_FACTORY_T1,
+    S::ANTI_AIR_T1,
+    S::LAND_FACTORY_T3,
+];
+
 fn main() {
-    let ticks: u32 = std::env::args()
-        .nth(1)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let economy = args.iter().any(|a| a == "--economy");
+    let ticks: u32 = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
         .map_or(TICKS, |s| s.parse().expect("tick count"));
     let t = Instant::now();
-    let map = Arc::new(Heightmap::generate_test_map(SEED, MAP_SAMPLES, MAP_SAMPLES));
+    let (map, info) = if economy {
+        let (m, i) = generate_skirmish_map(SEED, MAP_SAMPLES, usize::from(ECONOMY_PLAYERS));
+        (m, i)
+    } else {
+        let m = Heightmap::generate_test_map(SEED, MAP_SAMPLES, MAP_SAMPLES);
+        (m, MapInfo::default())
+    };
+    let map = Arc::new(map);
+    let info = Arc::new(info);
     let map_time = t.elapsed();
     let extent = map.extent();
     let centre = extent * 0.5;
     let t = Instant::now();
-    let mut sim = Sim::new(SEED, map);
+    let mut sim = Sim::with_map(SEED, map, info.clone());
     let nav_time = t.elapsed();
+    if economy {
+        place_bases(&mut sim, &info);
+    }
 
     // Force centres either side of the map centre, facing each other
     // along x.
@@ -120,6 +175,9 @@ fn main() {
             }
             orders += issue(&mut sim, tick, p, &sides, extent);
         }
+        if economy && tick > 0 {
+            run_bases(&mut sim, tick, &info);
+        }
         let t = Instant::now();
         hash = sim.tick();
         times.push(t.elapsed());
@@ -145,7 +203,9 @@ fn main() {
         .count();
     let mut alive = [0; PLAYERS as usize];
     for &o in u.owners() {
-        alive[usize::from(o)] += 1;
+        if let Some(a) = alive.get_mut(usize::from(o)) {
+            *a += 1;
+        }
     }
     let stats = sim.stats();
 
@@ -162,6 +222,33 @@ fn main() {
         stats.shots
     );
     println!("structures     {}", sim.structures().len());
+    if economy {
+        let built = sim.structures().len();
+        let st = sim.structures();
+        let sites = (0..built).filter(|&j| !st.is_complete(j)).count();
+        println!("  under construction {sites}");
+        println!(
+            "  produced units {}, wrecks reclaimed {}",
+            stats.produced, stats.wrecks_removed
+        );
+        for p in 0..ECONOMY_PLAYERS {
+            let e = sim.economy().player(p).unwrap();
+            println!(
+                "  player {p}: {} structures, {} units, mass {:.0}/{:.0} +{:.1}/s -{:.1}/s, energy {:.0}/{:.0} +{:.0}/s -{:.0}/s, efficiency {:.2}",
+                e.structures,
+                e.units,
+                e.mass,
+                e.mass_capacity,
+                e.mass_income,
+                e.mass_expense,
+                e.energy,
+                e.energy_capacity,
+                e.energy_income,
+                e.energy_expense,
+                e.efficiency
+            );
+        }
+    }
     println!("orders         {orders}");
     println!("flow fields    {} cached at end", sim.cached_flow_fields());
     println!("rayon threads  {}", rayon::current_num_threads());
@@ -193,14 +280,18 @@ fn issue(sim: &mut Sim, tick: u32, p: u8, sides: &[Vec2; 2], extent: Vec2) -> u3
     let u = sim.units();
     // Group idle units by type, so a group shares a speed.
     let mut rows: Vec<usize> = (0..u.len())
-        .filter(|&i| u.owners()[i] == p && (tick == 1 || u.targets()[i].is_none()))
+        .filter(|&i| {
+            u.owners()[i] == p
+                && !u.types()[i].def().is_engineer()
+                && (tick == 1 || u.targets()[i].is_none())
+        })
         .collect();
     rows.sort_by_key(|&i| (u.types()[i].0, u.ids()[i]));
     let handles: Vec<UnitHandle> = rows.iter().map(|&i| u.handle_at(i)).collect();
     let mut enemy = Vec2::ZERO;
     let mut n = 0.0;
     for i in 0..u.len() {
-        if u.owners()[i] != p {
+        if u.owners()[i] == 1 - p {
             enemy += u.positions()[i].xy();
             n += 1.0;
         }
@@ -236,4 +327,206 @@ fn issue(sim: &mut Sim, tick: u32, p: u8, sides: &[Vec2; 2], extent: Vec2) -> u3
         orders += 1;
     }
     orders
+}
+
+/// The structures of player `p`'s base, by grid cell, if any: the centre
+/// stays clear for the engineers.
+fn base_cell(start: Vec2, gx: i32, gy: i32) -> Option<(S, Vec2)> {
+    let h = BASE_GRID / 2;
+    if gx.abs() <= 1 && gy.abs() <= 1 {
+        return None;
+    }
+    let k = ((gx + h) * BASE_GRID + gy + h) as usize;
+    let pos = start + Vec2::new(gx as f32, gy as f32) * BASE_SPACING_M;
+    Some((BASE_MIX[k % BASE_MIX.len()], pos))
+}
+
+/// Tick 0 of the economy scenario: extractors on every base deposit, the
+/// base grid, the engineers, and factory queues.
+fn place_bases(sim: &mut Sim, info: &MapInfo) {
+    let h = BASE_GRID / 2;
+    for p in 0..ECONOMY_PLAYERS {
+        let start = info.starts[usize::from(p)];
+        let mut seq = ECONOMY_SEQ;
+        let mut push = |sim: &mut Sim, kind| {
+            sim.insert_command(Command {
+                tick: 0,
+                player: p,
+                seq,
+                kind,
+            })
+            .unwrap();
+            seq += 1;
+        };
+        for &d in &info.deposits {
+            if (d - start).length() < 400.0 {
+                let kind = CommandKind::DebugStructure {
+                    structure_type: S::MASS_EXTRACTOR_T2,
+                    pos: d,
+                };
+                push(sim, kind);
+            }
+        }
+        for gx in -h..=h {
+            for gy in -h..=h {
+                if let Some((structure_type, pos)) = base_cell(start, gx, gy) {
+                    push(
+                        sim,
+                        CommandKind::DebugStructure {
+                            structure_type,
+                            pos,
+                        },
+                    );
+                }
+            }
+        }
+        for k in 0..ENGINEERS_PER_PLAYER {
+            let unit_type = if k % 2 == 0 {
+                UnitTypeId::ENGINEER_T2
+            } else {
+                UnitTypeId::ENGINEER_T3
+            };
+            let pos = start + Vec2::new((k % 5) as f32 * 12.0 - 24.0, (k / 5) as f32 * 12.0 - 24.0);
+            push(sim, CommandKind::DebugSpawn { pos, unit_type });
+        }
+        // A field of tanks by the rally point, destroyed at tick 5, for
+        // the engineers to reclaim.
+        for k in 0..WRECK_FIELD {
+            let r = rand_u64(SEED, 0, u64::from(p) << 32 | u64::from(k), 11);
+            let off = Vec2::new(unit_f32(r) - 0.5, unit_f32(r << 24) - 0.5) * 500.0;
+            push(
+                sim,
+                CommandKind::DebugSpawn {
+                    pos: rally(start) + off,
+                    unit_type: UnitTypeId::MAIN_BATTLE_TANK,
+                },
+            );
+        }
+    }
+}
+
+/// Units killed by each player at tick 5 to leave wrecks.
+const WRECK_FIELD: u32 = 150;
+
+/// Where a base's factories send new units.
+fn rally(start: Vec2) -> Vec2 {
+    start + Vec2::new(0.0, -600.0)
+}
+
+/// Later ticks of the economy scenario: queues and upgrades, engineers'
+/// builds and reclaim, and destroying idle units to make wrecks.
+fn run_bases(sim: &mut Sim, tick: u32, info: &MapInfo) {
+    for p in 0..ECONOMY_PLAYERS {
+        // Stagger players over ticks.
+        let phase = tick + u32::from(p) * 7;
+        let start = info.starts[usize::from(p)];
+        let mut cmds = Vec::new();
+        let st = sim.structures();
+        let factories: Vec<_> = (0..st.len())
+            .filter(|&j| st.owners()[j] == p && st.types()[j].def().kind.is_factory())
+            .map(|j| st.handle_at(j))
+            .collect();
+        if tick == 1 {
+            cmds.push(CommandKind::GroupFactories {
+                factories: factories.clone(),
+            });
+            cmds.push(CommandKind::SetRepeat {
+                factories: factories.clone(),
+                repeat: true,
+            });
+            cmds.push(CommandKind::SetRally {
+                structures: factories.clone(),
+                pos: rally(start),
+            });
+            for (t, n) in [
+                (UnitTypeId::LIGHT_TANK, 6),
+                (UnitTypeId::MAIN_BATTLE_TANK, 3),
+                (UnitTypeId::ASSAULT_WALKER, 1),
+                (UnitTypeId::INTERCEPTOR, 2),
+                (UnitTypeId::GUNSHIP, 1),
+            ] {
+                cmds.push(CommandKind::QueueUnits {
+                    factories: factories.clone(),
+                    unit_type: t,
+                    count: n,
+                });
+            }
+        }
+        if tick == 20 {
+            // Upgrade the T1 factories.
+            let t1: Vec<_> = factories
+                .iter()
+                .copied()
+                .filter(|&h| {
+                    let j = st.dense_index(h).unwrap();
+                    st.types()[j].def().tier == 1
+                })
+                .collect();
+            cmds.push(CommandKind::Upgrade { structures: t1 });
+        }
+        if phase.is_multiple_of(50) {
+            // Idle engineers: half build round the edge of the base, half
+            // reclaim near the rally point.
+            let u = sim.units();
+            let idle: Vec<_> = (0..u.len())
+                .filter(|&i| {
+                    u.owners()[i] == p && u.types()[i].def().is_engineer() && u.work()[i].is_idle()
+                })
+                .map(|i| u.handle_at(i))
+                .collect();
+            let (build, reclaim) = idle.split_at(idle.len() / 2);
+            for (k, &e) in build.iter().enumerate() {
+                let r = rand_u64(SEED, tick, u64::from(p) << 32 | k as u64, 9);
+                let a = unit_f32(r) * std::f32::consts::TAU;
+                let d = 500.0 + unit_f32(r << 20) * 300.0;
+                let pos = start + Vec2::new(libm::cosf(a), libm::sinf(a)) * d;
+                let structure_type = [S::ENERGY_GENERATOR_T1, S::POINT_DEFENCE_T1, S::MASS_STORAGE]
+                    [(r % 3) as usize];
+                // Pairs of engineers co-build.
+                let mut units = vec![e];
+                if let Some(&f) = build.get(k + 1) {
+                    units.push(f);
+                }
+                cmds.push(CommandKind::Build {
+                    units,
+                    structure_type,
+                    pos,
+                    queue: false,
+                });
+            }
+            if !reclaim.is_empty() {
+                cmds.push(CommandKind::AreaReclaim {
+                    units: reclaim.to_vec(),
+                    centre: rally(start),
+                    radius: 300.0,
+                    queue: false,
+                });
+            }
+        }
+        if phase.is_multiple_of(100) || tick == 5 {
+            // Destroy some idle produced units near the rally point.
+            let u = sim.units();
+            let rally = rally(start);
+            let units: Vec<_> = (0..u.len())
+                .filter(|&i| {
+                    u.owners()[i] == p
+                        && !u.types()[i].def().is_engineer()
+                        && u.targets()[i].is_none()
+                        && (u.positions()[i].xy() - rally).length() < 400.0
+                })
+                .take(if tick == 5 { WRECK_FIELD as usize } else { 10 })
+                .map(|i| u.handle_at(i))
+                .collect();
+            cmds.push(CommandKind::DebugKill { units });
+        }
+        for (k, kind) in cmds.into_iter().enumerate() {
+            sim.insert_command(Command {
+                tick,
+                player: p,
+                seq: ECONOMY_SEQ + 1_000 + k as u32,
+                kind,
+            })
+            .unwrap();
+        }
+    }
 }

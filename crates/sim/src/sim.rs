@@ -7,21 +7,26 @@ use rayon::prelude::*;
 
 use crate::combat::{Beam, Impact};
 use crate::commands::{Command, CommandKind, CommandLog, LateCommand};
+use crate::economy::{Economy, MAX_PLAYERS, SITE_START_HEALTH};
+use crate::engineers::Job;
 use crate::events::{Event, EventKind, EventQueue};
+use crate::factories::{FactoryGroups, MAX_QUEUE};
 use crate::groups::{Groups, formation};
 use crate::hash::StateHasher;
 use crate::heightmap::{Heightmap, METRES_PER_UNIT};
+use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
 use crate::movement::{AIR_GAP_M, CRUISE_ALTITUDE_M, FlowCache, LAND_GAP_M, Scratch};
 use crate::nav::{CELL_M, NavGrid, SNAP_RADIUS};
 use crate::projectiles::{Projectiles, lifetime_ticks};
-use crate::spatial::SpatialGrid;
-use crate::structures::{Footprint, Structures};
+use crate::spatial::{SpatialGrid, StructureGrid};
+use crate::structure_types::{STRUCTURE_CAP, STRUCTURE_TYPES, StructureKind, StructureTypeId};
+use crate::structures::{Footprint, NewStructure, StructureHandle, Structures};
 use crate::unit_types::{Layer, UNIT_TYPES, UnitTypeId};
 use crate::units::{
-    EntityId, MoveState, NO_GROUP, NO_ROUTE, NewUnit, Order, UnitHandle, Units, move_flags,
+    EntityId, MoveState, NO_GROUP, NO_ROUTE, NewUnit, Order, Target, UnitHandle, Units, move_flags,
 };
-use crate::wrecks::Wrecks;
+use crate::wrecks::{WRECK_MASS_FRACTION, WreckSource, Wrecks};
 
 /// Ticks per second.
 pub const TICK_RATE_HZ: u32 = 10;
@@ -31,6 +36,19 @@ pub const TICK_SECONDS: f32 = 1.0 / TICK_RATE_HZ as f32;
 
 /// Largest structure side, in navigation cells.
 pub const MAX_STRUCTURE_CELLS: u32 = 32;
+
+/// A build order for an extractor snaps to a deposit this close, in
+/// metres.
+pub const DEPOSIT_SNAP_M: f32 = 40.0;
+
+/// Largest area-reclaim radius, in metres.
+pub const MAX_AREA_RADIUS_M: f32 = 500.0;
+
+/// The source of match-setup events, after every real entity ID.
+const SETUP_SOURCE: EntityId = EntityId(u64::MAX - 1);
+
+/// Starting engineers per player, in a row south of the start.
+pub const START_ENGINEERS: u32 = 3;
 
 /// How far a formation slot may move to find a cell its unit can stand
 /// in, in cells.
@@ -48,6 +66,12 @@ pub struct Stats {
     pub died: u64,
     pub structures_placed: u64,
     pub structures_removed: u64,
+    /// Structures destroyed by damage; included in `structures_removed`.
+    pub structures_destroyed: u64,
+    pub wrecks_created: u64,
+    pub wrecks_removed: u64,
+    /// Units factories finished; included in `spawned`.
+    pub produced: u64,
     /// Projectiles created.
     pub shots: u64,
     /// Projectiles that hit something, left the map or ran out of reach.
@@ -68,6 +92,8 @@ pub struct PhaseTimings {
     pub spatial: Duration,
     /// Phase 2: checking and acquiring targets.
     pub targeting: Duration,
+    /// Phase 2: engineers' jobs.
+    pub engineers: Duration,
     /// Phase 3: steering and moving every unit.
     pub movement: Duration,
     /// Phase 4: weapons fire, with instant hits.
@@ -77,15 +103,18 @@ pub struct PhaseTimings {
     /// Phase 6: events, deaths, wrecks, new projectiles, structure changes
     /// and group clean-up.
     pub events: Duration,
+    /// Phase 7: the economy.
+    pub economy: Duration,
     /// Phase 8: the state hash.
     pub hash: Duration,
 }
 
 impl PhaseTimings {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 12;
     pub const NAMES: [&'static str; Self::COUNT] = [
         "commands",
         "spatial",
+        "engineers",
         "paths",
         "flow",
         "targeting",
@@ -93,6 +122,7 @@ impl PhaseTimings {
         "weapons",
         "projectiles",
         "events",
+        "economy",
         "hash",
     ];
 
@@ -100,6 +130,7 @@ impl PhaseTimings {
         [
             self.commands,
             self.spatial,
+            self.engineers,
             self.paths,
             self.flow,
             self.targeting,
@@ -107,6 +138,7 @@ impl PhaseTimings {
             self.weapons,
             self.projectiles,
             self.events,
+            self.economy,
             self.hash,
         ]
     }
@@ -129,16 +161,22 @@ pub struct Sim {
     pub(crate) groups: Groups,
     pub(crate) projectiles: Projectiles,
     pub(crate) wrecks: Wrecks,
+    pub(crate) economy: Economy,
+    pub(crate) factory_groups: FactoryGroups,
+    /// Start positions and deposits: fixed for the match.
+    pub(crate) map_info: Arc<MapInfo>,
     log: CommandLog,
     pub(crate) events: EventQueue,
     /// Scratch space for phase 6, kept to reuse its allocation.
     sorted_events: Vec<Event>,
     next_entity_id: u64,
-    stats: Stats,
+    pub(crate) stats: Stats,
 
     // Derived data, rebuilt from the state above and left out of the hash.
     pub(crate) nav: NavGrid,
     pub(crate) spatial: SpatialGrid,
+    /// Targetable structures by area, rebuilt when structures change.
+    pub(crate) structure_grid: StructureGrid,
     pub(crate) flow_cache: FlowCache,
     pub(crate) scratch: Scratch,
     /// Rows of projectiles that finished in phase 5, sorted.
@@ -150,9 +188,17 @@ pub struct Sim {
 }
 
 impl Sim {
+    /// A simulation with no units, structures or deposits. Every player
+    /// has the starting economy.
     pub fn new(seed: u64, heightmap: Arc<Heightmap>) -> Self {
+        Self::with_map(seed, heightmap, Arc::new(MapInfo::default()))
+    }
+
+    /// A simulation on a map with deposits, but nothing on it yet.
+    pub fn with_map(seed: u64, heightmap: Arc<Heightmap>, map_info: Arc<MapInfo>) -> Self {
         let nav = NavGrid::new(&heightmap);
         let spatial = SpatialGrid::new(heightmap.extent());
+        let structure_grid = StructureGrid::new(heightmap.extent());
         Self {
             seed,
             tick: 0,
@@ -162,6 +208,9 @@ impl Sim {
             groups: Groups::default(),
             projectiles: Projectiles::default(),
             wrecks: Wrecks::new(),
+            economy: Economy::default(),
+            factory_groups: FactoryGroups::default(),
+            map_info,
             log: CommandLog::new(),
             events: EventQueue::new(),
             sorted_events: Vec::new(),
@@ -169,6 +218,7 @@ impl Sim {
             stats: Stats::default(),
             nav,
             spatial,
+            structure_grid,
             flow_cache: FlowCache::default(),
             scratch: Scratch::default(),
             finished_projectiles: Vec::new(),
@@ -178,8 +228,52 @@ impl Sim {
         }
     }
 
+    /// A skirmish match: the map's first `players` starts each get
+    /// [`START_ENGINEERS`] T1 engineers, spawned in the first tick.
+    pub fn new_match(
+        seed: u64,
+        heightmap: Arc<Heightmap>,
+        map_info: Arc<MapInfo>,
+        players: usize,
+    ) -> Self {
+        let mut sim = Self::with_map(seed, heightmap, map_info);
+        let starts: Vec<Vec2> = sim.map_info.starts.iter().copied().take(players).collect();
+        let mut seq = 0;
+        for (p, start) in starts.into_iter().enumerate() {
+            for k in 0..START_ENGINEERS {
+                let pos = start + Vec2::new((k as f32 - 1.0) * 15.0, -40.0);
+                sim.events.push(Event {
+                    target: EntityId::NONE,
+                    source: SETUP_SOURCE,
+                    seq,
+                    kind: EventKind::Spawn {
+                        owner: p as u8,
+                        unit_type: UnitTypeId::ENGINEER_T1,
+                        pos: sim.heightmap.clamp(pos),
+                        rally: None,
+                    },
+                });
+                seq += 1;
+            }
+        }
+        sim
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Start positions and deposits.
+    pub fn map_info(&self) -> &MapInfo {
+        &self.map_info
+    }
+
+    pub fn economy(&self) -> &Economy {
+        &self.economy
+    }
+
+    pub fn factory_groups(&self) -> &FactoryGroups {
+        &self.factory_groups
     }
 
     /// The next tick to run. Equals the number of ticks run so far.
@@ -273,6 +367,8 @@ impl Sim {
         // positions at the start of the tick, for targeting and movement.
         self.rebuild_spatial();
         timings.spatial = lap();
+        self.engineer_logic();
+        timings.engineers = lap();
         self.follow_attack_targets();
         self.plan_routes();
         timings.paths = lap();
@@ -288,7 +384,8 @@ impl Sim {
         timings.projectiles = lap();
         self.resolve_events(); // Phase 6.
         timings.events = lap();
-        // Phase 7, the economy, comes in M5.
+        self.run_economy(); // Phase 7.
+        timings.economy = lap();
         let hash = self.state_hash(); // Phase 8.
         timings.hash = lap();
         self.timings = timings;
@@ -296,86 +393,489 @@ impl Sim {
         hash
     }
 
-    /// Phase 1: applies this tick's commands in log order. Orders take
-    /// effect at once; spawns, deaths and structure changes are queued for
-    /// phase 6.
+    /// Phase 1: applies this tick's commands in log order. Orders,
+    /// queues and economy changes take effect at once; spawns, deaths and
+    /// structure changes are queued for phase 6.
     fn apply_commands(&mut self) {
         let mut seq = 0u32;
-        let mut queue = |events: &mut EventQueue, target: EntityId, kind: EventKind| {
-            events.push(Event {
-                target,
-                source: EntityId::NONE,
-                seq,
-                kind,
-            });
-            seq += 1;
-        };
         let log = std::mem::take(&mut self.log);
         for cmd in log.for_tick(self.tick) {
-            match &cmd.kind {
-                CommandKind::Move { units, target } => {
-                    self.order_units(cmd.player, units, *target, Order::Move, None);
-                }
-                CommandKind::AttackMove { units, target } => {
-                    self.order_units(cmd.player, units, *target, Order::AttackMove, None);
-                }
-                CommandKind::Attack { units, target } => {
-                    let Some(j) = self.units.dense_index(*target) else {
-                        continue;
-                    };
-                    if self.units.owner[j] == cmd.player {
-                        continue;
+            self.apply_command(cmd, &mut seq);
+        }
+        self.log = log;
+    }
+
+    fn queue_event(&mut self, seq: &mut u32, target: EntityId, kind: EventKind) {
+        self.events.push(Event {
+            target,
+            source: EntityId::NONE,
+            seq: *seq,
+            kind,
+        });
+        *seq += 1;
+    }
+
+    fn apply_command(&mut self, cmd: &Command, seq: &mut u32) {
+        let player = cmd.player;
+        match &cmd.kind {
+            CommandKind::Move { units, target } => {
+                self.clear_jobs(player, units);
+                self.order_units(player, units, *target, Order::Move, None);
+            }
+            CommandKind::AttackMove { units, target } => {
+                self.clear_jobs(player, units);
+                self.order_units(player, units, *target, Order::AttackMove, None);
+            }
+            CommandKind::Attack { units, target } => {
+                let (owner, goal) = match *target {
+                    Target::Unit(h) => {
+                        let Some(j) = self.units.dense_index(h) else {
+                            return;
+                        };
+                        (self.units.owner[j], self.units.pos[j].xy())
                     }
-                    let goal = self.units.pos[j].xy();
-                    let order = Order::Attack(*target);
-                    self.order_units(cmd.player, units, goal, order, Some(*target));
-                }
-                CommandKind::DebugSpawn { pos, unit_type } => {
-                    if !pos.is_finite() || unit_type.get().is_none() {
-                        continue;
-                    }
-                    let kind = EventKind::Spawn {
-                        owner: cmd.player,
-                        unit_type: *unit_type,
-                        pos: self.heightmap.clamp(*pos),
-                    };
-                    queue(&mut self.events, EntityId::NONE, kind);
-                }
-                CommandKind::DebugKill { units } => {
-                    for &h in units {
-                        if let Some(i) = self.units.dense_index(h)
-                            && self.units.owner[i] == cmd.player
-                        {
-                            let target = self.units.id[i];
-                            queue(&mut self.events, target, EventKind::Death { unit: h });
+                    Target::Structure(h) => {
+                        let Some(j) = self.structures.dense_index(h) else {
+                            return;
+                        };
+                        if !self.structures.stype[j].def().targetable() {
+                            return;
                         }
+                        (
+                            self.structures.owner[j],
+                            self.structures.footprint[j].centre(),
+                        )
+                    }
+                };
+                if owner == player {
+                    return;
+                }
+                self.clear_jobs(player, units);
+                let order = Order::Attack(*target);
+                self.order_units(player, units, goal, order, Some(*target));
+            }
+            CommandKind::Stop { units } => self.stop_units(player, units),
+            CommandKind::Build {
+                units,
+                structure_type,
+                pos,
+                queue,
+            } => {
+                let Some(t) = structure_type.get() else {
+                    return;
+                };
+                if !t.buildable {
+                    return;
+                }
+                let Some(footprint) = self.check_site(player, *structure_type, *pos) else {
+                    return;
+                };
+                let job = Job::Build {
+                    stype: *structure_type,
+                    footprint,
+                };
+                self.give_job(player, units, job, *queue, t.tier);
+            }
+            CommandKind::Repair {
+                units,
+                target,
+                queue,
+            } => {
+                let own = match *target {
+                    Target::Unit(h) => self
+                        .units
+                        .dense_index(h)
+                        .is_some_and(|j| self.units.owner[j] == player),
+                    Target::Structure(h) => self.structures.dense_index(h).is_some_and(|j| {
+                        self.structures.owner[j] == player
+                            && self.structures.stype[j].def().targetable()
+                    }),
+                };
+                if own {
+                    self.give_job(player, units, Job::Repair(*target), *queue, 1);
+                }
+            }
+            CommandKind::Reclaim {
+                units,
+                wreck,
+                queue,
+            } => {
+                if self.wrecks.dense_index(*wreck).is_some() {
+                    self.give_job(player, units, Job::Reclaim(*wreck), *queue, 1);
+                }
+            }
+            CommandKind::AreaReclaim {
+                units,
+                centre,
+                radius,
+                queue,
+            } => {
+                if !centre.is_finite() || !radius.is_finite() {
+                    return;
+                }
+                let job = Job::AreaReclaim {
+                    centre: self.heightmap.clamp(*centre),
+                    radius: radius.clamp(0.0, MAX_AREA_RADIUS_M),
+                    current: None,
+                };
+                self.give_job(player, units, job, *queue, 1);
+            }
+            CommandKind::PatrolReclaim { units, to, queue } => {
+                if !to.is_finite() {
+                    return;
+                }
+                let to = self.heightmap.clamp(*to);
+                // Each engineer patrols from where it stands.
+                for &h in units {
+                    if let Some(i) = self.units.dense_index(h) {
+                        let job = Job::PatrolReclaim {
+                            a: self.units.pos[i].xy(),
+                            b: to,
+                            outbound: true,
+                            current: None,
+                        };
+                        self.give_job(player, &[h], job, *queue, 1);
                     }
                 }
-                CommandKind::DebugPlaceStructure { pos, size } => {
-                    if !pos.is_finite() || !size.is_finite() {
+            }
+            CommandKind::QueueUnits {
+                factories,
+                unit_type,
+                count,
+            } => self.queue_units(player, factories, *unit_type, *count),
+            CommandKind::DequeueUnits {
+                factories,
+                unit_type,
+                count,
+            } => {
+                for g in self.own_groups(player, factories) {
+                    let Some(group) = self.factory_groups.get_mut(g) else {
                         continue;
-                    }
-                    let footprint = self.footprint(*pos, *size);
-                    let kind = EventKind::PlaceStructure {
-                        owner: cmd.player,
-                        footprint,
                     };
-                    queue(&mut self.events, EntityId::NONE, kind);
+                    let mut left = *count;
+                    while left > 0 {
+                        let Some(k) = group.queue.iter().rposition(|t| t == unit_type) else {
+                            break;
+                        };
+                        group.queue.remove(k);
+                        left -= 1;
+                    }
                 }
-                CommandKind::DebugRemoveStructure { structures } => {
-                    for &h in structures {
-                        if let Some(i) = self.structures.dense_index(h)
-                            && self.structures.owner[i] == cmd.player
-                        {
-                            let target = self.structures.id[i];
-                            let kind = EventKind::RemoveStructure { structure: h };
-                            queue(&mut self.events, target, kind);
-                        }
+            }
+            CommandKind::SetRepeat { factories, repeat } => {
+                for g in self.own_groups(player, factories) {
+                    if let Some(group) = self.factory_groups.get_mut(g) {
+                        group.repeat = *repeat;
+                    }
+                }
+            }
+            CommandKind::GroupFactories { factories } => {
+                let rows = self.own_factories(player, factories);
+                if rows.len() < 2 {
+                    return;
+                }
+                let old = self.own_groups(player, factories);
+                let id = self.factory_groups.push(player);
+                let mut queue = Vec::new();
+                let mut repeat = false;
+                for g in old {
+                    if let Some(group) = self.factory_groups.get_mut(g) {
+                        queue.append(&mut group.queue);
+                        repeat |= group.repeat;
+                    }
+                }
+                queue.truncate(MAX_QUEUE);
+                let group = self.factory_groups.get_mut(id).expect("just pushed");
+                group.queue = queue;
+                group.repeat = repeat;
+                for j in rows {
+                    self.structures.factory[j].group = id;
+                }
+            }
+            CommandKind::JoinGroup {
+                factories,
+                group_of,
+            } => {
+                let Some(k) = self.structures.dense_index(*group_of) else {
+                    return;
+                };
+                let g = self.structures.factory[k].group;
+                if self.structures.owner[k] != player || g == NO_GROUP {
+                    return;
+                }
+                for j in self.own_factories(player, factories) {
+                    self.structures.factory[j].group = g;
+                }
+            }
+            CommandKind::LeaveGroup { factories } => {
+                for j in self.own_factories(player, factories) {
+                    let id = self.factory_groups.push(player);
+                    self.structures.factory[j].group = id;
+                }
+            }
+            CommandKind::SetRally { structures, pos } => {
+                if !pos.is_finite() {
+                    return;
+                }
+                let pos = self.heightmap.clamp(*pos);
+                for j in self.own_factories(player, structures) {
+                    self.structures.factory[j].rally = Some(pos);
+                }
+            }
+            CommandKind::Upgrade { structures } => {
+                for j in self.own_rows(player, structures) {
+                    self.start_upgrade(j);
+                }
+            }
+            CommandKind::Cancel { structures } => {
+                for j in self.own_rows(player, structures) {
+                    self.cancel(j, seq);
+                }
+            }
+            CommandKind::DebugStructure {
+                structure_type,
+                pos,
+            } => {
+                if structure_type.get().is_none() || *structure_type == StructureTypeId::BLOCK {
+                    return;
+                }
+                let Some(footprint) = self.check_site(player, *structure_type, *pos) else {
+                    return;
+                };
+                let kind = EventKind::PlaceStructure {
+                    owner: player,
+                    stype: *structure_type,
+                    footprint,
+                    complete: true,
+                    engineer: None,
+                };
+                self.queue_event(seq, EntityId::NONE, kind);
+            }
+            CommandKind::DebugSpawn { pos, unit_type } => {
+                if !pos.is_finite() || unit_type.get().is_none() {
+                    return;
+                }
+                let kind = EventKind::Spawn {
+                    owner: player,
+                    unit_type: *unit_type,
+                    pos: self.heightmap.clamp(*pos),
+                    rally: None,
+                };
+                self.queue_event(seq, EntityId::NONE, kind);
+            }
+            CommandKind::DebugKill { units } => {
+                for &h in units {
+                    if let Some(i) = self.units.dense_index(h)
+                        && self.units.owner[i] == player
+                    {
+                        let target = self.units.id[i];
+                        self.queue_event(seq, target, EventKind::Death { unit: h });
+                    }
+                }
+            }
+            CommandKind::DebugPlaceStructure { pos, size } => {
+                if !pos.is_finite() || !size.is_finite() {
+                    return;
+                }
+                let footprint = self.footprint(*pos, *size);
+                let kind = EventKind::PlaceStructure {
+                    owner: player,
+                    stype: StructureTypeId::BLOCK,
+                    footprint,
+                    complete: true,
+                    engineer: None,
+                };
+                self.queue_event(seq, EntityId::NONE, kind);
+            }
+            CommandKind::DebugRemoveStructure { structures } => {
+                for &h in structures {
+                    if let Some(i) = self.structures.dense_index(h)
+                        && self.structures.owner[i] == player
+                    {
+                        let target = self.structures.id[i];
+                        let kind = EventKind::RemoveStructure {
+                            structure: h,
+                            refund: false,
+                        };
+                        self.queue_event(seq, target, kind);
                     }
                 }
             }
         }
-        self.log = log;
+    }
+
+    /// The footprint of a structure of a type centred on `pos`, if the
+    /// player may build one there now: inside the map, on open terrain,
+    /// clear of other structures, an extractor on a deposit and nothing
+    /// else over one, and the player below the structure cap.
+    pub fn check_site(&self, player: u8, stype: StructureTypeId, pos: Vec2) -> Option<Footprint> {
+        let t = stype.get()?;
+        if !pos.is_finite() || usize::from(player) >= MAX_PLAYERS {
+            return None;
+        }
+        let pe = self.economy.player(player)?;
+        if pe.structures as usize >= STRUCTURE_CAP {
+            return None;
+        }
+        let extractor = t.kind == StructureKind::MassExtractor;
+        let footprint = if extractor {
+            let d = self.map_info.deposit_near(pos, DEPOSIT_SNAP_M)?;
+            MapInfo::deposit_footprint(d)
+        } else {
+            let size = Vec2::new(t.size_m(), t.size_m());
+            let fp = self.footprint(pos, size);
+            if fp.w != t.cells || fp.h != t.cells {
+                return None;
+            }
+            fp
+        };
+        let (cols, rows) = (self.nav.cols(), self.nav.rows());
+        if footprint.x0 + footprint.w > cols || footprint.y0 + footprint.h > rows {
+            return None;
+        }
+        if self.nav.has_structure(footprint) {
+            return None;
+        }
+        for y in footprint.y0..footprint.y0 + footprint.h {
+            for x in footprint.x0..footprint.x0 + footprint.w {
+                if self.nav.flags(y * cols + x) & crate::nav::cell_flags::TERRAIN != 0 {
+                    return None;
+                }
+            }
+        }
+        if !extractor
+            && self
+                .map_info
+                .deposits
+                .iter()
+                .any(|&d| MapInfo::deposit_footprint(d).overlaps(&footprint))
+        {
+            return None;
+        }
+        Some(footprint)
+    }
+
+    /// Rows of the player's live structures among `handles`, sorted and
+    /// without repeats.
+    fn own_rows(&self, player: u8, handles: &[StructureHandle]) -> Vec<usize> {
+        let mut rows: Vec<usize> = handles
+            .iter()
+            .filter_map(|&h| self.structures.dense_index(h))
+            .filter(|&j| self.structures.owner[j] == player)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
+    /// Rows of the player's factories among `handles`, finished or not.
+    fn own_factories(&self, player: u8, handles: &[StructureHandle]) -> Vec<usize> {
+        let mut rows = self.own_rows(player, handles);
+        rows.retain(|&j| self.structures.factory[j].group != NO_GROUP);
+        rows
+    }
+
+    /// The groups of the player's factories among `handles`, sorted.
+    fn own_groups(&self, player: u8, handles: &[StructureHandle]) -> Vec<u32> {
+        let mut groups: Vec<u32> = self
+            .own_factories(player, handles)
+            .into_iter()
+            .map(|j| self.structures.factory[j].group)
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        groups
+    }
+
+    /// Spreads `count` units of a type over the groups of the listed
+    /// factories that can build it.
+    fn queue_units(
+        &mut self,
+        player: u8,
+        factories: &[StructureHandle],
+        unit_type: UnitTypeId,
+        count: u32,
+    ) {
+        let Some(ut) = unit_type.get() else {
+            return;
+        };
+        // Groups of the listed factories with a member that builds the
+        // type's layer.
+        let mut groups = self.own_groups(player, factories);
+        let s = &self.structures;
+        groups.retain(|&g| {
+            (0..s.len()).any(|j| {
+                s.factory[j].group == g && s.stype[j].def().kind.builds() == Some(ut.layer)
+            })
+        });
+        if groups.is_empty() {
+            return;
+        }
+        for _ in 0..count.min(MAX_QUEUE as u32) {
+            let best = groups
+                .iter()
+                .filter_map(|&g| self.factory_groups.get(g).map(|x| (x.queue.len(), g)))
+                .filter(|&(n, _)| n < MAX_QUEUE)
+                .min();
+            let Some((_, g)) = best else {
+                break;
+            };
+            if let Some(group) = self.factory_groups.get_mut(g) {
+                group.queue.push(unit_type);
+            }
+        }
+    }
+
+    /// Starts an upgrade of a finished factory or extractor, or marks a
+    /// busy factory to upgrade once its current unit is done.
+    fn start_upgrade(&mut self, j: usize) {
+        let s = &mut self.structures;
+        let t = s.stype[j].def();
+        if t.upgrade_to.is_none() || !s.is_complete(j) || s.upgrade[j].is_some() {
+            return;
+        }
+        if t.kind.is_factory() && s.factory[j].current.is_some() {
+            s.factory[j].upgrade_pending = true;
+        } else {
+            s.upgrade[j] = Some(0.0);
+        }
+    }
+
+    /// Cancels the work of a structure: removes an unfinished one, stops
+    /// an upgrade, or drops a factory's current unit, with a refund of
+    /// what was spent.
+    fn cancel(&mut self, j: usize, seq: &mut u32) {
+        let s = &mut self.structures;
+        let owner = s.owner[j];
+        let t = s.stype[j].def();
+        if !s.is_complete(j) {
+            let h = s.handle_at(j);
+            let target = s.id[j];
+            let kind = EventKind::RemoveStructure {
+                structure: h,
+                refund: true,
+            };
+            self.queue_event(seq, target, kind);
+            return;
+        }
+        let (mass, energy) = if let Some(up) = s.upgrade[j] {
+            s.upgrade[j] = None;
+            let next = t.upgrade_to.expect("upgrading type has a next").def();
+            (up * next.mass, up * next.energy)
+        } else if let Some(u) = s.factory[j].current {
+            let f = &mut s.factory[j];
+            let p = f.progress;
+            f.current = None;
+            f.progress = 0.0;
+            f.upgrade_pending = false;
+            (p * u.def().mass, p * u.def().energy)
+        } else {
+            s.factory[j].upgrade_pending = false;
+            return;
+        };
+        if let Some(pe) = self.economy.player_mut(owner) {
+            pe.refund(mass, energy);
+        }
     }
 
     /// The footprint of a structure of `size` metres centred on `pos`,
@@ -397,13 +897,13 @@ impl Sim {
     }
 
     /// Orders a player's units to a point: one group per layer.
-    fn order_units(
+    pub(crate) fn order_units(
         &mut self,
         player: u8,
         units: &[UnitHandle],
         target: Vec2,
         order: Order,
-        attack: Option<UnitHandle>,
+        attack: Option<Target>,
     ) {
         if !target.is_finite() {
             return;
@@ -430,13 +930,13 @@ impl Sim {
 
     /// Gives one layer's units of an order a group, formation slots and a
     /// fresh move state.
-    fn order_group(
+    pub(crate) fn order_group(
         &mut self,
         layer: Layer,
         rows: &[usize],
         goal: Vec2,
         order: Order,
-        attack: Option<UnitHandle>,
+        attack: Option<Target>,
     ) {
         let u = &mut self.units;
         let mut centre = Vec2::ZERO;
@@ -498,6 +998,8 @@ impl Sim {
         let mut touched: Vec<u32> = Vec::new();
         let events = std::mem::take(&mut self.sorted_events);
         let died_before = self.stats.died;
+        let removed_before = self.stats.structures_removed;
+        let placed_before = self.stats.structures_placed;
         for e in &events {
             match e.kind {
                 EventKind::Death { unit } => self.kill(unit),
@@ -520,30 +1022,55 @@ impl Sim {
                     owner,
                     unit_type,
                     pos,
-                } => self.spawn(owner, unit_type, pos),
-                EventKind::PlaceStructure { owner, footprint } => {
-                    if self.nav.has_structure(footprint) {
-                        continue;
+                    rally,
+                } => {
+                    if e.source != EntityId::NONE && e.source != SETUP_SOURCE {
+                        self.stats.produced += 1;
                     }
-                    let id = EntityId(self.next_entity_id);
-                    self.next_entity_id += 1;
-                    self.structures.insert(id, owner, footprint);
-                    self.stats.structures_placed += 1;
-                    self.nav.mark_structure(footprint, true);
-                    self.nav.refresh_clearance(footprint, &mut touched);
+                    self.spawn(owner, unit_type, pos, rally);
                 }
-                EventKind::RemoveStructure { structure } => {
-                    if let Some(fp) = self.structures.remove(structure) {
-                        self.stats.structures_removed += 1;
-                        self.nav.mark_structure(fp, false);
-                        self.nav.refresh_clearance(fp, &mut touched);
+                EventKind::PlaceStructure {
+                    owner,
+                    stype,
+                    footprint,
+                    complete,
+                    engineer,
+                } => {
+                    self.place_structure(owner, stype, footprint, complete, engineer, &mut touched)
+                }
+                EventKind::RemoveStructure { structure, refund } => {
+                    if let Some(j) = self.structures.dense_index(structure) {
+                        if refund {
+                            let s = &self.structures;
+                            let t = s.stype[j].def();
+                            let b = s.build[j];
+                            let owner = s.owner[j];
+                            if let Some(pe) = self.economy.player_mut(owner) {
+                                pe.refund(b * t.mass, b * t.energy);
+                            }
+                        }
+                        self.remove_structure(structure, &mut touched);
+                    }
+                }
+                EventKind::DamageStructure { structure, amount } => {
+                    if let Some(j) = self.structures.dense_index(structure) {
+                        let h = &mut self.structures.health[j];
+                        *h -= amount;
+                        if *h <= 0.0 {
+                            self.destroy_structure(structure, &mut touched);
+                        }
+                    }
+                }
+                EventKind::RemoveWreck { wreck } => {
+                    if self.wrecks.remove(wreck) {
+                        self.stats.wrecks_removed += 1;
                     }
                 }
             }
         }
         self.sorted_events = events;
         self.sorted_events.clear();
-        if self.stats.died != died_before {
+        if self.stats.died != died_before || self.stats.structures_removed != removed_before {
             self.forget_dead();
         }
         if !touched.is_empty() {
@@ -555,7 +1082,136 @@ impl Sim {
             self.nav.rebuild_sectors(&touched);
             self.nav_changed(&touched);
         }
+        if self.stats.structures_removed != removed_before
+            || self.stats.structures_placed != placed_before
+        {
+            self.rebuild_structure_grid();
+        }
+        self.drop_empty_factory_groups();
         self.drop_empty_groups();
+    }
+
+    /// Lists targetable structures in the structure grid.
+    pub(crate) fn rebuild_structure_grid(&mut self) {
+        let s = &self.structures;
+        self.structure_grid.rebuild(
+            s.len(),
+            |j| s.footprint[j].bounds(),
+            |j| s.stype[j].def().targetable(),
+        );
+    }
+
+    fn place_structure(
+        &mut self,
+        owner: u8,
+        stype: StructureTypeId,
+        footprint: Footprint,
+        complete: bool,
+        engineer: Option<UnitHandle>,
+        touched: &mut Vec<u32>,
+    ) {
+        let (cols, rows) = (self.nav.cols(), self.nav.rows());
+        if footprint.x0 + footprint.w > cols
+            || footprint.y0 + footprint.h > rows
+            || self.nav.has_structure(footprint)
+        {
+            return;
+        }
+        let t = stype.def();
+        let typed = stype != StructureTypeId::BLOCK;
+        if typed {
+            let Some(pe) = self.economy.player_mut(owner) else {
+                return;
+            };
+            if pe.structures as usize >= STRUCTURE_CAP {
+                return;
+            }
+            pe.structures += 1;
+        }
+        let id = EntityId(self.next_entity_id);
+        self.next_entity_id += 1;
+        let (lo, hi) = footprint.bounds();
+        let mut z = f32::MIN;
+        for p in [
+            lo,
+            hi,
+            Vec2::new(lo.x, hi.y),
+            Vec2::new(hi.x, lo.y),
+            footprint.centre(),
+        ] {
+            z = z.max(self.heightmap.sample(p));
+        }
+        let group = if t.kind.is_factory() {
+            self.factory_groups.push(owner)
+        } else {
+            NO_GROUP
+        };
+        let (build, health) = if complete {
+            (1.0, t.health)
+        } else {
+            (0.0, SITE_START_HEALTH * t.health)
+        };
+        let h = self.structures.insert(NewStructure {
+            id,
+            owner,
+            stype,
+            footprint,
+            z,
+            build,
+            health,
+            group,
+        });
+        self.stats.structures_placed += 1;
+        self.nav.mark_structure(footprint, true);
+        self.nav.refresh_clearance(footprint, touched);
+        if let Some(i) = engineer.and_then(|e| self.units.dense_index(e)) {
+            let w = &mut self.units.work[i];
+            if matches!(w.jobs.first(), Some(Job::Build { footprint: f, .. }) if *f == footprint) {
+                w.active = crate::engineers::Active::Build(h);
+            }
+        }
+    }
+
+    /// Removes a structure without a wreck.
+    fn remove_structure(&mut self, h: StructureHandle, touched: &mut Vec<u32>) {
+        let Some(j) = self.structures.dense_index(h) else {
+            return;
+        };
+        let owner = self.structures.owner[j];
+        let typed = self.structures.stype[j] != StructureTypeId::BLOCK;
+        if let Some(fp) = self.structures.remove(h) {
+            if typed && let Some(pe) = self.economy.player_mut(owner) {
+                pe.structures -= 1;
+            }
+            self.stats.structures_removed += 1;
+            self.nav.mark_structure(fp, false);
+            self.nav.refresh_clearance(fp, touched);
+        }
+    }
+
+    /// Destroys a structure, leaving a wreck with part of the mass spent
+    /// on it.
+    fn destroy_structure(&mut self, h: StructureHandle, touched: &mut Vec<u32>) {
+        let Some(j) = self.structures.dense_index(h) else {
+            return;
+        };
+        let s = &self.structures;
+        let st = s.stype[j];
+        let spent = if s.is_complete(j) {
+            st.total_mass()
+        } else {
+            s.build[j] * st.def().mass
+        };
+        let c = s.footprint[j].centre();
+        let pos = c.extend(s.z[j]);
+        let id = EntityId(self.next_entity_id);
+        self.next_entity_id += 1;
+        let source = WreckSource::Structure(st);
+        self.wrecks
+            .insert(id, pos, 0.0, source, spent * WRECK_MASS_FRACTION);
+        self.stats.wrecks_created += 1;
+        self.stats.structures_destroyed += 1;
+        self.remove_structure(h, touched);
     }
 
     /// Removes a unit, if it is still alive, and leaves its wreck on the
@@ -568,15 +1224,25 @@ impl Sim {
         let ground = p.xy().extend(self.heightmap.sample(p.xy()));
         let id = EntityId(self.next_entity_id);
         self.next_entity_id += 1;
-        self.wrecks
-            .insert(id, ground, self.units.heading[i], self.units.unit_type[i]);
+        let t = self.units.unit_type[i];
+        self.wrecks.insert(
+            id,
+            ground,
+            self.units.heading[i],
+            WreckSource::Unit(t),
+            t.def().mass * WRECK_MASS_FRACTION,
+        );
+        self.stats.wrecks_created += 1;
+        if let Some(pe) = self.economy.player_mut(self.units.owner[i]) {
+            pe.units -= 1;
+        }
         self.units.remove(unit);
         self.stats.died += 1;
     }
 
-    /// After deaths: clears every reference to a dead unit. Weapons drop
-    /// dead targets, units attacking a dead unit stop, homing missiles fly
-    /// straight on, and attack groups stop following.
+    /// After deaths and structure removals: clears every reference to
+    /// what is gone. Weapons drop dead targets, units attacking one stop,
+    /// homing missiles fly straight on, and attack groups stop following.
     fn forget_dead(&mut self) {
         let Units {
             mv,
@@ -587,7 +1253,11 @@ impl Sim {
             ..
         } = &mut self.units;
         let slots = &*slots;
-        let alive = |h: UnitHandle| slots.resolve(h.index, h.generation).is_some();
+        let st = &self.structures.slots;
+        let alive = |t: Target| match t {
+            Target::Unit(h) => slots.resolve(h.index, h.generation).is_some(),
+            Target::Structure(h) => st.resolve(h.index, h.generation).is_some(),
+        };
         (
             mv.par_iter_mut(),
             target.par_iter_mut(),
@@ -612,6 +1282,14 @@ impl Sim {
                     combat.engaged = false;
                 }
             });
+        for c in &mut self.structures.combat {
+            for w in &mut c.weapons {
+                if w.target.is_some_and(|h| !alive(h)) {
+                    w.target = None;
+                    w.beam = 0;
+                }
+            }
+        }
         self.projectiles
             .target
             .par_iter_mut()
@@ -628,13 +1306,17 @@ impl Sim {
         }
     }
 
-    /// Phase 2: an attack group's goal follows its target when the target
-    /// has moved away from it, and its members replan.
+    /// Phase 2: an attack group's goal follows its target unit when the
+    /// unit has moved away from it, and its members replan.
     fn follow_attack_targets(&mut self) {
         let tick = self.tick;
         let mut moved: Vec<(u32, Vec2)> = Vec::new();
         for g in &mut self.groups.list {
-            let Some(j) = g.attack.and_then(|h| self.units.dense_index(h)) else {
+            let Some(j) = g
+                .attack
+                .and_then(Target::unit)
+                .and_then(|h| self.units.dense_index(h))
+            else {
                 continue;
             };
             if !(tick + g.id).is_multiple_of(ATTACK_FOLLOW_PERIOD) {
@@ -678,7 +1360,7 @@ impl Sim {
         }
     }
 
-    fn spawn(&mut self, owner: u8, unit_type: UnitTypeId, pos: Vec2) {
+    fn spawn(&mut self, owner: u8, unit_type: UnitTypeId, pos: Vec2, rally: Option<Vec2>) {
         let id = EntityId(self.next_entity_id);
         self.next_entity_id += 1;
         let t = unit_type.def();
@@ -695,7 +1377,7 @@ impl Sim {
             }
             Layer::Air => self.heightmap.sample(pos) + CRUISE_ALTITUDE_M,
         };
-        self.units.insert(NewUnit {
+        let h = self.units.insert(NewUnit {
             id,
             owner,
             unit_type,
@@ -703,16 +1385,77 @@ impl Sim {
             heading: 0.0,
         });
         self.stats.spawned += 1;
+        if let Some(pe) = self.economy.player_mut(owner) {
+            pe.units += 1;
+        }
+        if let Some(r) = rally {
+            self.order_units(owner, &[h], r, Order::Move, None);
+        }
     }
 
     /// After structures change: drop flow fields over the changed sectors,
-    /// replan every land route, and move land units off cells they can no
-    /// longer stand in.
+    /// replan the routes that pass through them or next to them, and the
+    /// routes that found no way or fell short of their goal, and move land
+    /// units off cells they can no longer stand in. Units heading straight
+    /// for their slot check their line again if it crosses a changed
+    /// sector.
     fn nav_changed(&mut self, touched: &[u32]) {
         self.flow_cache.invalidate(touched);
-        for g in &mut self.groups.list {
-            g.routes.clear();
+        // Neighbours share the changed sectors' edges, so their portals
+        // may have changed too.
+        let (sc, sr) = (self.nav.sector_cols(), self.nav.sector_rows());
+        let mut affected: Vec<u32> = Vec::with_capacity(touched.len() * 5);
+        for &t in touched {
+            let (x, y) = (t % sc, t / sc);
+            affected.push(t);
+            if x > 0 {
+                affected.push(t - 1);
+            }
+            if x + 1 < sc {
+                affected.push(t + 1);
+            }
+            if y > 0 {
+                affected.push(t - sc);
+            }
+            if y + 1 < sr {
+                affected.push(t + sc);
+            }
         }
+        affected.sort_unstable();
+        affected.dedup();
+        let hit = |s: u32| affected.binary_search(&s).is_ok();
+        // Per group: old route index -> new index, or NO_ROUTE if dropped.
+        let mut remaps: Vec<Vec<u16>> = Vec::with_capacity(self.groups.list.len());
+        for g in &mut self.groups.list {
+            let goal = g.goal;
+            let mut map = Vec::with_capacity(g.routes.len());
+            let mut k = 0u16;
+            g.routes.retain(|r| {
+                let stale = match &r.path {
+                    None => true,
+                    Some(p) => {
+                        p.goal != goal || hit(r.sector) || p.steps.iter().any(|s| hit(s.sector))
+                    }
+                };
+                if stale {
+                    map.push(NO_ROUTE);
+                } else {
+                    map.push(k);
+                    k += 1;
+                }
+                !stale
+            });
+            remaps.push(map);
+        }
+        let rects: Vec<(Vec2, Vec2)> = touched
+            .iter()
+            .map(|&t| {
+                let r = self.nav.sector_rect(t);
+                let lo = Vec2::new(r.x0 as f32, r.y0 as f32) * CELL_M;
+                let hi = Vec2::new((r.x0 + r.w) as f32, (r.y0 + r.h) as f32) * CELL_M;
+                (lo, hi)
+            })
+            .collect();
         let u = &mut self.units;
         for i in 0..u.len() {
             let t = u.unit_type[i].def();
@@ -721,9 +1464,33 @@ impl Sim {
             }
             if u.target[i].is_some() {
                 let m = &mut u.mv[i];
-                m.route = NO_ROUTE;
-                m.step = 0;
-                m.flags = move_flags::NEED_ROUTE;
+                if m.route != NO_ROUTE {
+                    let gi = self
+                        .groups
+                        .list
+                        .binary_search_by_key(&m.group, |g| g.id)
+                        .ok();
+                    m.route = gi
+                        .and_then(|g| remaps[g].get(usize::from(m.route)).copied())
+                        .unwrap_or(NO_ROUTE);
+                }
+                let replan = if m.has(move_flags::NEED_ROUTE) {
+                    false
+                } else if m.has(move_flags::DIRECT) {
+                    let (a, b) = (u.pos[i].xy(), u.dest[i]);
+                    let lo = Vec2::new(a.x.min(b.x), a.y.min(b.y));
+                    let hi = Vec2::new(a.x.max(b.x), a.y.max(b.y));
+                    rects.iter().any(|&(rl, rh)| {
+                        lo.x <= rh.x && rl.x <= hi.x && lo.y <= rh.y && rl.y <= hi.y
+                    })
+                } else {
+                    m.route == NO_ROUTE
+                };
+                if replan {
+                    m.route = NO_ROUTE;
+                    m.step = 0;
+                    m.flags = move_flags::NEED_ROUTE;
+                }
             }
             let p = u.pos[i].xy();
             let cell = self.nav.cell_at(p);
@@ -732,6 +1499,12 @@ impl Sim {
             {
                 let q = self.nav.cell_centre(c);
                 u.pos[i] = q.extend(self.heightmap.sample(q));
+                if u.target[i].is_some() {
+                    let m = &mut u.mv[i];
+                    m.route = NO_ROUTE;
+                    m.step = 0;
+                    m.flags = move_flags::NEED_ROUTE;
+                }
             }
         }
     }
@@ -757,6 +1530,23 @@ impl Sim {
         });
     }
 
+    /// Drops factory groups that no factory belongs to any more.
+    fn drop_empty_factory_groups(&mut self) {
+        let fg = &mut self.factory_groups;
+        if fg.is_empty() {
+            return;
+        }
+        let mut live = vec![false; fg.len()];
+        for f in &self.structures.factory {
+            if f.group != NO_GROUP
+                && let Ok(i) = fg.list.binary_search_by_key(&f.group, |g| g.id)
+            {
+                live[i] = true;
+            }
+        }
+        fg.retain_live(&live);
+    }
+
     /// Phase 8: a 64-bit hash of the whole state, column by column. The
     /// heightmap enters through its digest, computed once at load. The
     /// command log is input, not state, so it is left out, as are the
@@ -772,6 +1562,10 @@ impl Sim {
         h.write_u64(self.stats.died);
         h.write_u64(self.stats.structures_placed);
         h.write_u64(self.stats.structures_removed);
+        h.write_u64(self.stats.structures_destroyed);
+        h.write_u64(self.stats.wrecks_created);
+        h.write_u64(self.stats.wrecks_removed);
+        h.write_u64(self.stats.produced);
         h.write_u64(self.stats.shots);
         h.write_u64(self.stats.shots_done);
         h.write_u64(self.events.len() as u64);
@@ -780,6 +1574,8 @@ impl Sim {
         self.groups.hash_into(&mut h);
         self.projectiles.hash_into(&mut h);
         self.wrecks.hash_into(&mut h);
+        self.economy.hash_into(&mut h);
+        self.factory_groups.hash_into(&mut h);
         h.finish()
     }
 
@@ -787,13 +1583,18 @@ impl Sim {
     /// finite positions inside the map, counts, structures on the
     /// navigation grid, move states, land units only on cells they may
     /// stand in, health in range, no reference to a dead unit, projectile
-    /// counts and ages within bounds, and wreck mass within bounds.
+    /// counts and ages within bounds, wreck mass within bounds, stores
+    /// within their caps, build progress in range, and unit and structure
+    /// counts within the caps.
     pub fn check_invariants(&self) -> Result<(), String> {
         self.units.check_invariants()?;
         self.structures.check_invariants()?;
         self.projectiles.check_invariants()?;
         self.wrecks.check_invariants()?;
+        self.economy.check_invariants()?;
+        self.factory_groups.check_invariants()?;
         self.check_combat()?;
+        self.check_economy()?;
         let extent = self.heightmap.extent();
         let max_z = f32::from(u16::MAX) * METRES_PER_UNIT;
         let inside = |p: Vec3| {
@@ -868,11 +1669,17 @@ impl Sim {
                 self.stats.died
             ));
         }
-        if self.wrecks.len() as u64 != self.stats.died {
+        if self.wrecks.len() as u64 != self.stats.wrecks_created - self.stats.wrecks_removed {
             return Err(format!(
-                "{} wrecks, but {} units died",
+                "{} wrecks, but stats say {:?}",
                 self.wrecks.len(),
-                self.stats.died
+                self.stats
+            ));
+        }
+        if self.stats.wrecks_created != self.stats.died + self.stats.structures_destroyed {
+            return Err(format!(
+                "wrecks created do not match deaths: {:?}",
+                self.stats
             ));
         }
         let s = &self.structures;
@@ -905,9 +1712,73 @@ impl Sim {
         Ok(())
     }
 
+    /// Per-player counts and caps, factory groups and engineers' jobs.
+    fn check_economy(&self) -> Result<(), String> {
+        let mut units = [0u32; MAX_PLAYERS];
+        for &o in &self.units.owner {
+            if let Some(c) = units.get_mut(usize::from(o)) {
+                *c += 1;
+            }
+        }
+        let mut structures = [0u32; MAX_PLAYERS];
+        let s = &self.structures;
+        for j in 0..s.len() {
+            if s.stype[j] == StructureTypeId::BLOCK {
+                continue;
+            }
+            let Some(c) = structures.get_mut(usize::from(s.owner[j])) else {
+                return Err(format!("structure {j} has owner {}", s.owner[j]));
+            };
+            *c += 1;
+            let g = s.factory[j].group;
+            if g != NO_GROUP {
+                match self.factory_groups.get(g) {
+                    None => return Err(format!("factory {j} is in missing group {g}")),
+                    Some(fg) if fg.owner != s.owner[j] => {
+                        return Err(format!("factory {j} is in player {}'s group", fg.owner));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for p in 0..MAX_PLAYERS {
+            let pe = &self.economy.players[p];
+            if pe.units != units[p] || pe.structures != structures[p] {
+                return Err(format!(
+                    "player {p} counts {} units and {} structures, but has {} and {}",
+                    pe.units, pe.structures, units[p], structures[p]
+                ));
+            }
+            if structures[p] as usize > STRUCTURE_CAP {
+                return Err(format!("player {p} has {} structures", structures[p]));
+            }
+        }
+        for (i, w) in self.units.work.iter().enumerate() {
+            let t = self.units.unit_type[i].def();
+            if !t.is_engineer() && (*w != Default::default()) {
+                return Err(format!("row {i} ({}) has engineer work", t.name));
+            }
+            if w.jobs.len() > crate::engineers::MAX_JOBS {
+                return Err(format!("row {i} holds {} jobs", w.jobs.len()));
+            }
+            for j in &w.jobs {
+                if let Job::Build { stype, .. } = j
+                    && stype.get().is_none_or(|d| !d.buildable || d.tier > t.tier)
+                {
+                    return Err(format!("row {i} ({}) builds {stype:?}", t.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn check_combat(&self) -> Result<(), String> {
         let u = &self.units;
-        let alive = |h: UnitHandle| u.dense_index(h).is_some();
+        let st = &self.structures;
+        let alive = |t: Target| match t {
+            Target::Unit(h) => u.dense_index(h).is_some(),
+            Target::Structure(h) => st.dense_index(h).is_some(),
+        };
         for i in 0..u.len() {
             let t = u.unit_type[i].def();
             let h = u.health[i];
@@ -923,7 +1794,7 @@ impl Sim {
                     return Err(format!("row {i} uses weapon slot {k} it lacks"));
                 }
                 if w.target.is_some_and(|h| !alive(h)) {
-                    return Err(format!("row {i} weapon {k} aims at a dead unit"));
+                    return Err(format!("row {i} weapon {k} aims at a dead target"));
                 }
                 if let Some(def) = t.weapons.get(k)
                     && w.reload > def.reload_ticks()
@@ -933,7 +1804,7 @@ impl Sim {
             }
             if let Order::Attack(h) = u.order[i] {
                 if !alive(h) {
-                    return Err(format!("row {i} attacks a dead unit"));
+                    return Err(format!("row {i} attacks a dead target"));
                 }
                 if u.target[i].is_none() {
                     return Err(format!("row {i} attacks without a move order"));
@@ -947,7 +1818,7 @@ impl Sim {
             .flatten()
             .any(|&h| !alive(h))
         {
-            return Err("a projectile homes on a dead unit".into());
+            return Err("a projectile homes on a dead target".into());
         }
         if let Some(g) = self
             .groups
@@ -955,7 +1826,18 @@ impl Sim {
             .iter()
             .find(|g| g.attack.is_some_and(|h| !alive(h)))
         {
-            return Err(format!("group {} follows a dead unit", g.id));
+            return Err(format!("group {} follows a dead target", g.id));
+        }
+        for j in 0..st.len() {
+            let t = st.stype[j].def();
+            for (k, w) in st.combat[j].weapons.iter().enumerate() {
+                if k >= t.weapons.len() && *w != Default::default() {
+                    return Err(format!("structure {j} uses weapon slot {k} it lacks"));
+                }
+                if w.target.is_some_and(|h| !alive(h)) {
+                    return Err(format!("structure {j} weapon {k} aims at a dead target"));
+                }
+            }
         }
         let p = &self.projectiles;
         if p.len() as u64 != self.stats.shots - self.stats.shots_done {
@@ -977,11 +1859,23 @@ impl Sim {
             })
             .max()
             .unwrap_or(0);
-        if p.len() as u64 > per_unit * self.stats.spawned {
+        let per_structure = STRUCTURE_TYPES
+            .iter()
+            .map(|t| {
+                t.weapons
+                    .iter()
+                    .map(|w| u64::from(lifetime_ticks(w).div_ceil(w.reload_ticks()) + 1))
+                    .sum::<u64>()
+            })
+            .max()
+            .unwrap_or(0);
+        let bound = per_unit * self.stats.spawned + per_structure * self.stats.structures_placed;
+        if p.len() as u64 > bound {
             return Err(format!(
-                "{} projectiles from {} units",
+                "{} projectiles from {} units and {} structures",
                 p.len(),
-                self.stats.spawned
+                self.stats.spawned,
+                self.stats.structures_placed
             ));
         }
         Ok(())

@@ -8,10 +8,14 @@
 
 pub mod combat;
 pub mod commands;
+pub mod economy;
+pub mod engineers;
 pub mod events;
+pub mod factories;
 pub mod groups;
 pub mod hash;
 pub mod heightmap;
+pub mod map;
 pub mod math;
 mod movement;
 pub mod nav;
@@ -20,6 +24,7 @@ pub mod rng;
 pub mod sim;
 mod slots;
 pub mod spatial;
+pub mod structure_types;
 pub mod structures;
 pub mod unit_types;
 pub mod units;
@@ -27,14 +32,21 @@ pub mod wrecks;
 
 pub use combat::{Beam, Impact};
 pub use commands::{Command, CommandKind, CommandLog, LateCommand};
+pub use economy::{Economy, MAX_PLAYERS, PlayerEconomy, UNIT_CAP};
+pub use engineers::{Active, Job, Work};
+pub use factories::{FactoryGroup, FactoryGroups};
 pub use groups::{Group, Groups};
 pub use heightmap::Heightmap;
+pub use map::{MapInfo, generate_skirmish_map};
 pub use math::{Vec2, Vec3};
 pub use movement::CRUISE_ALTITUDE_M;
 pub use nav::NavGrid;
-pub use projectiles::{Projectiles, WeaponRef};
+pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
 pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS};
-pub use structures::{Footprint, StructureHandle, Structures};
+pub use structure_types::{
+    STRUCTURE_CAP, STRUCTURE_TYPES, StructureKind, StructureType, StructureTypeId,
+};
+pub use structures::{Factory, Footprint, StructureHandle, Structures};
 pub use unit_types::{Layer, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind};
-pub use units::{Combat, EntityId, Order, UnitHandle, Units, WeaponState};
-pub use wrecks::{WreckHandle, Wrecks};
+pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
+pub use wrecks::{WreckHandle, WreckSource, Wrecks};

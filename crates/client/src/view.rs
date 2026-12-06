@@ -3,15 +3,22 @@
 //! Positions are interpolated between the last two ticks. Past the
 //! strategic-zoom threshold the meshes give way to flat icons of constant
 //! screen size: diamonds for land units, triangles for aircraft.
-//! Structures are boxes over their footprints. Wrecks are dark copies of
-//! the unit meshes, left where units died; they are hidden at strategic
-//! zoom.
+//! Structures are shapes over their footprints, one per type, tinted by
+//! kind: cylinders for extractors (green) and generators (yellow), low
+//! boxes for storage, large boxes for factories and cones for turrets.
+//! Unfinished sites are translucent and grow with their build progress.
+//! At strategic zoom structures are square icons. Wrecks are dark copies
+//! of the unit or structure meshes, left where they died; they are hidden
+//! at strategic zoom. Deposits are green rings on the ground, and working
+//! engineers have a line to what they work on.
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use bevy::prelude::*;
-use sim::{Layer, UNIT_TYPES, UnitTypeId};
+use sim::{
+    Layer, STRUCTURE_TYPES, StructureKind, StructureTypeId, UNIT_TYPES, UnitTypeId, WreckSource,
+};
 
 use crate::camera::{RtsCamera, metres_per_px};
 use crate::demo::PLAYERS;
@@ -44,9 +51,11 @@ impl Plugin for ViewPlugin {
                 Update,
                 (
                     (sync_units, place_units).chain(),
-                    sync_structures,
+                    (sync_structures, place_structure_icons).chain(),
                     sync_wrecks,
                     draw_altitude,
+                    draw_deposits,
+                    draw_engineer_work,
                 ),
             );
     }
@@ -61,13 +70,77 @@ struct UnitAssets {
     /// One mesh per unit type, with its base at the origin and its nose
     /// along +x.
     meshes: [Handle<Mesh>; UNIT_TYPES.len()],
-    /// Icons for land units and aircraft.
-    icons: [Handle<Mesh>; 2],
+    /// Icons for land units, aircraft and structures.
+    icons: [Handle<Mesh>; 3],
     materials: [Handle<StandardMaterial>; PLAYERS],
     icon_materials: [Handle<StandardMaterial>; PLAYERS],
-    structure: Handle<Mesh>,
-    structure_materials: [Handle<StandardMaterial>; PLAYERS],
+    /// One mesh per structure type, of unit height with its base at the
+    /// origin.
+    structure_meshes: [Handle<Mesh>; STRUCTURE_TYPES.len()],
+    /// Finished structures, by owner and kind.
+    structure_materials: [[Handle<StandardMaterial>; KINDS]; PLAYERS],
+    /// Unfinished sites, by owner.
+    site_materials: [Handle<StandardMaterial>; PLAYERS],
     wreck_material: Handle<StandardMaterial>,
+}
+
+/// Structure kinds, for materials.
+const KINDS: usize = 8;
+
+fn kind_index(k: StructureKind) -> usize {
+    match k {
+        StructureKind::Block => 0,
+        StructureKind::MassExtractor => 1,
+        StructureKind::EnergyGenerator => 2,
+        StructureKind::MassStorage => 3,
+        StructureKind::EnergyStorage => 4,
+        StructureKind::LandFactory => 5,
+        StructureKind::AirFactory => 6,
+        StructureKind::Turret => 7,
+    }
+}
+
+/// The accent a kind mixes into its owner's colour.
+fn kind_accent(k: StructureKind) -> (Color, f32) {
+    let grey = Color::srgb(0.35, 0.35, 0.38);
+    let mass = Color::srgb(0.3, 0.85, 0.4);
+    let energy = Color::srgb(1.0, 0.85, 0.2);
+    match k {
+        StructureKind::Block => (grey, 0.6),
+        StructureKind::MassExtractor | StructureKind::MassStorage => (mass, 0.75),
+        StructureKind::EnergyGenerator | StructureKind::EnergyStorage => (energy, 0.75),
+        StructureKind::LandFactory => (grey, 0.5),
+        StructureKind::AirFactory => (Color::srgb(0.75, 0.8, 0.9), 0.5),
+        StructureKind::Turret => (Color::srgb(0.15, 0.15, 0.15), 0.35),
+    }
+}
+
+/// A structure type's shape, of unit height, sized to its footprint.
+fn structure_mesh(t: &sim::StructureType) -> Mesh {
+    let s = t.size_m();
+    let up = Vec3::Y * 0.5;
+    match t.kind {
+        StructureKind::Block => Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
+        StructureKind::MassExtractor => Mesh::from(Cylinder {
+            radius: 0.5 * s,
+            half_height: 0.5,
+        }),
+        StructureKind::EnergyGenerator => Mesh::from(Cylinder {
+            radius: 0.42 * s,
+            half_height: 0.5,
+        }),
+        StructureKind::MassStorage | StructureKind::EnergyStorage => {
+            Mesh::from(Cuboid::new(0.85 * s, 1.0, 0.85 * s))
+        }
+        StructureKind::LandFactory | StructureKind::AirFactory => {
+            Mesh::from(Cuboid::new(0.92 * s, 1.0, 0.92 * s))
+        }
+        StructureKind::Turret => Mesh::from(Cone {
+            radius: 0.45 * s,
+            height: 1.0,
+        }),
+    }
+    .translated_by(up)
 }
 
 /// The mapping from simulation units to Bevy entities.
@@ -81,13 +154,6 @@ pub struct UnitViews {
     /// Aircraft per player.
     pub aircraft: [usize; PLAYERS],
     strategic: bool,
-}
-
-/// The mapping from simulation structures to Bevy entities.
-#[derive(Resource, Default)]
-struct StructureViews {
-    by_id: HashMap<u64, (Entity, u32)>,
-    synced_tick: Option<u32>,
 }
 
 /// A land unit: a box sized by its footprint radius. An aircraft: a
@@ -129,14 +195,42 @@ fn load_assets(
         Vec2::new(-0.6, -0.5),
         Vec2::new(0.6, -0.5),
     ));
+    let kinds = [
+        StructureKind::Block,
+        StructureKind::MassExtractor,
+        StructureKind::EnergyGenerator,
+        StructureKind::MassStorage,
+        StructureKind::EnergyStorage,
+        StructureKind::LandFactory,
+        StructureKind::AirFactory,
+        StructureKind::Turret,
+    ];
     commands.insert_resource(UnitAssets {
         meshes: UNIT_TYPES.each_ref().map(|t| meshes.add(unit_mesh(t))),
-        icons: [meshes.add(diamond), meshes.add(triangle)],
+        icons: [
+            meshes.add(diamond),
+            meshes.add(triangle),
+            meshes.add(Rectangle::new(1.0, 1.0)),
+        ],
         materials: PLAYER_COLOURS.map(|c| materials.add(lit(c))),
         icon_materials: PLAYER_COLOURS.map(|c| materials.add(unlit(c))),
-        structure: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-        structure_materials: PLAYER_COLOURS
-            .map(|c| materials.add(lit(c.mix(&Color::srgb(0.35, 0.35, 0.38), 0.6)))),
+        structure_meshes: STRUCTURE_TYPES
+            .each_ref()
+            .map(|t| meshes.add(structure_mesh(t))),
+        structure_materials: PLAYER_COLOURS.map(|c| {
+            kinds.map(|k| {
+                let (accent, f) = kind_accent(k);
+                materials.add(lit(c.mix(&accent, f)))
+            })
+        }),
+        site_materials: PLAYER_COLOURS.map(|c| {
+            materials.add(StandardMaterial {
+                base_color: c.mix(&Color::WHITE, 0.4).with_alpha(0.4),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                ..default()
+            })
+        }),
         wreck_material: materials.add(StandardMaterial {
             base_color: Color::srgb(0.07, 0.065, 0.06),
             perceptual_roughness: 0.95,
@@ -285,60 +379,257 @@ fn draw_altitude(
     }
 }
 
-/// After each tick, adds boxes for new structures and removes those of
-/// structures that are gone.
+/// One structure's entity and what it was last drawn as.
+struct StructureView {
+    entity: Entity,
+    seen: u32,
+    stype: StructureTypeId,
+    /// Build progress as drawn, in steps of [`SITE_STEPS`].
+    step: u32,
+}
+
+/// Sites are redrawn when their progress crosses one of this many steps.
+const SITE_STEPS: f32 = 50.0;
+
+/// The mapping from simulation structures to Bevy entities.
+#[derive(Resource, Default)]
+pub struct StructureViews {
+    by_id: HashMap<u64, StructureView>,
+    synced_tick: Option<u32>,
+    strategic: bool,
+}
+
+/// Marks a structure's Bevy entity, with the bottom and full height of
+/// its box and its footprint size, for placing icons.
+#[derive(Component)]
+struct StructureBox {
+    centre: Vec3,
+    size: f32,
+}
+
+/// Bottom and top of a structure's box: from just below the lowest
+/// ground under its footprint to its height above the highest.
+fn structure_span(s: &sim::Structures, map: &sim::Heightmap, j: usize) -> (f32, f32) {
+    let (lo, hi) = s.footprints()[j].bounds();
+    let corners = [
+        lo,
+        hi,
+        sim::Vec2::new(lo.x, hi.y),
+        sim::Vec2::new(hi.x, lo.y),
+    ];
+    let low = corners
+        .iter()
+        .map(|&c| map.sample(c))
+        .fold(f32::INFINITY, f32::min);
+    let def = s.types()[j].def();
+    let height = if def.kind == StructureKind::Block {
+        STRUCTURE_HEIGHT_M
+    } else {
+        def.height
+    };
+    (low - 2.0, s.heights()[j] + height)
+}
+
+/// The transform, mesh and material of a structure as it stands: a site
+/// is translucent and grows with its build progress.
+fn structure_looks(
+    assets: &UnitAssets,
+    s: &sim::Structures,
+    map: &sim::Heightmap,
+    j: usize,
+) -> (
+    Transform,
+    Mesh3d,
+    MeshMaterial3d<StandardMaterial>,
+    StructureBox,
+) {
+    let t = s.types()[j];
+    let (lo, hi) = s.footprints()[j].bounds();
+    let centre = (lo + hi) * 0.5;
+    let size = hi - lo;
+    let (bottom, top) = structure_span(s, map, j);
+    let owner = usize::from(s.owners()[j]).min(PLAYERS - 1);
+    let build = s.build_progress()[j];
+    let complete = build >= 1.0;
+    let grown = if complete { 1.0 } else { build.max(0.08) };
+    let scale = if t.def().kind == StructureKind::Block {
+        Vec3::new(size.x, top - bottom, size.y)
+    } else {
+        Vec3::new(1.0, (top - bottom) * grown, 1.0)
+    };
+    let material = if complete {
+        assets.structure_materials[owner][kind_index(t.def().kind)].clone()
+    } else {
+        assets.site_materials[owner].clone()
+    };
+    let at = Vec3::new(centre.x, bottom, -centre.y);
+    (
+        Transform::from_translation(at).with_scale(scale),
+        Mesh3d(assets.structure_meshes[usize::from(t.0)].clone()),
+        MeshMaterial3d(material),
+        StructureBox {
+            centre: Vec3::new(centre.x, top, -centre.y),
+            size: size.x.max(size.y),
+        },
+    )
+}
+
+/// After each tick, adds boxes for new structures, redraws those that
+/// grew or were upgraded, and removes those of structures that are gone.
+/// At strategic zoom every structure is a square icon instead.
 fn sync_structures(
     mut commands: Commands,
     game: Res<Game>,
     mut views: ResMut<StructureViews>,
     assets: Res<UnitAssets>,
+    rts: Res<RtsCamera>,
 ) {
+    let strategic = rts.is_strategic();
     let tick = game.sim.current_tick();
-    if views.synced_tick == Some(tick) {
+    let views = &mut *views;
+    let switched = views.strategic != strategic;
+    views.strategic = strategic;
+    if views.synced_tick == Some(tick) && !switched {
         return;
     }
     views.synced_tick = Some(tick);
     let s = game.sim.structures();
     let map = game.sim.heightmap();
-    for i in 0..s.len() {
-        let id = s.ids()[i].0;
-        let entry = views.by_id.entry(id).or_insert_with(|| {
-            let (lo, hi) = s.footprints()[i].bounds();
-            let corners = [
-                lo,
-                hi,
-                sim::Vec2::new(lo.x, hi.y),
-                sim::Vec2::new(hi.x, lo.y),
-            ];
-            let heights = corners.map(|c| map.sample(c));
-            let bottom = heights.iter().copied().fold(f32::INFINITY, f32::min) - 2.0;
-            let top =
-                heights.iter().copied().fold(f32::NEG_INFINITY, f32::max) + STRUCTURE_HEIGHT_M;
-            let centre = (lo + hi) * 0.5;
-            let size = hi - lo;
-            let owner = usize::from(s.owners()[i]).min(PLAYERS - 1);
-            let e = commands
-                .spawn((
-                    Mesh3d(assets.structure.clone()),
-                    MeshMaterial3d(assets.structure_materials[owner].clone()),
-                    Transform::from_translation(Vec3::new(
-                        centre.x,
-                        (bottom + top) * 0.5,
-                        -centre.y,
-                    ))
-                    .with_scale(Vec3::new(size.x, top - bottom, size.y)),
-                ))
-                .id();
-            (e, tick)
-        });
-        entry.1 = tick;
-    }
-    views.by_id.retain(|_, &mut (e, seen)| {
-        if seen != tick {
-            commands.entity(e).despawn();
+    for j in 0..s.len() {
+        let id = s.ids()[j].0;
+        let stype = s.types()[j];
+        let step = (s.build_progress()[j] * SITE_STEPS) as u32;
+        let owner = usize::from(s.owners()[j]).min(PLAYERS - 1);
+        let looks = |commands: &mut Commands, e: Entity| {
+            let (transform, mesh, material, sbox) = structure_looks(&assets, s, map, j);
+            if strategic {
+                commands.entity(e).insert((
+                    sbox,
+                    Mesh3d(assets.icons[2].clone()),
+                    MeshMaterial3d(assets.icon_materials[owner].clone()),
+                ));
+            } else {
+                commands.entity(e).insert((transform, mesh, material, sbox));
+            }
+        };
+        match views.by_id.get_mut(&id) {
+            Some(v) => {
+                v.seen = tick;
+                if switched || v.stype != stype || v.step != step {
+                    v.stype = stype;
+                    v.step = step;
+                    looks(&mut commands, v.entity);
+                }
+            }
+            None => {
+                let entity = commands.spawn(Transform::default()).id();
+                looks(&mut commands, entity);
+                views.by_id.insert(
+                    id,
+                    StructureView {
+                        entity,
+                        seen: tick,
+                        stype,
+                        step,
+                    },
+                );
+            }
         }
-        seen == tick
+    }
+    views.by_id.retain(|_, v| {
+        if v.seen != tick {
+            commands.entity(v.entity).despawn();
+        }
+        v.seen == tick
     });
+}
+
+/// At strategic zoom, faces structure icons to the camera at a constant
+/// screen size, larger for larger structures.
+#[allow(clippy::type_complexity)]
+fn place_structure_icons(
+    views: Res<StructureViews>,
+    camera: Single<(&Camera, &Transform), (Without<UnitView>, Without<StructureBox>)>,
+    mut icons: Query<(&mut Transform, &StructureBox)>,
+) {
+    if !views.strategic {
+        return;
+    }
+    let (camera, camera_transform) = *camera;
+    let eye = camera_transform.translation;
+    let px_per_m = metres_per_px(camera);
+    for (mut t, b) in &mut icons {
+        let scale = (0.7 + b.size / 60.0).min(1.5);
+        let size = ICON_PX * scale * px_per_m * eye.distance(b.centre);
+        let to_eye = (eye - b.centre).normalize_or_zero();
+        t.translation = b.centre + to_eye * size * 3.0;
+        t.rotation = camera_transform.rotation;
+        t.scale = Vec3::splat(size);
+    }
+}
+
+/// Free mass deposits: a ring on the ground at close zoom.
+fn draw_deposits(game: Res<Game>, rts: Res<RtsCamera>, mut gizmos: Gizmos) {
+    if rts.is_strategic() {
+        return;
+    }
+    let map = game.sim.heightmap();
+    let flat = Quat::from_rotation_x(FRAC_PI_2);
+    for &d in &game.sim.map_info().deposits {
+        if (d - rts.focus).length() > rts.dist * 4.0 {
+            continue;
+        }
+        if game
+            .sim
+            .check_site(0, StructureTypeId::MASS_EXTRACTOR_T1, d)
+            .is_none()
+        {
+            continue;
+        }
+        let at = Vec3::new(d.x, map.sample(d) + 0.5, -d.y);
+        let colour = Color::srgb(0.45, 1.0, 0.55);
+        gizmos
+            .circle(Isometry3d::new(at, flat), 7.0, colour)
+            .resolution(20);
+        gizmos
+            .circle(Isometry3d::new(at, flat), 3.0, colour.with_alpha(0.6))
+            .resolution(12);
+    }
+}
+
+/// At close zoom, a line from each working engineer to what it works on:
+/// cyan for building and repair, amber for reclaim.
+fn draw_engineer_work(
+    game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
+    rts: Res<RtsCamera>,
+    mut gizmos: Gizmos,
+) {
+    if rts.is_strategic() {
+        return;
+    }
+    let units = game.sim.units();
+    let s = game.sim.structures();
+    let w = game.sim.wrecks();
+    for i in 0..units.len() {
+        let target = match units.work()[i].active {
+            sim::Active::None => continue,
+            sim::Active::Build(h) | sim::Active::Repair(sim::Target::Structure(h)) => s
+                .dense_index(h)
+                .map(|j| (s.aim_point(j), Color::srgb(0.3, 0.9, 1.0))),
+            sim::Active::Repair(sim::Target::Unit(h)) => units
+                .dense_index(h)
+                .map(|k| (units.positions()[k], Color::srgb(0.3, 0.9, 1.0))),
+            sim::Active::Reclaim(h) => w
+                .dense_index(h)
+                .map(|k| (w.positions()[k], Color::srgb(1.0, 0.7, 0.2))),
+        };
+        let Some((at, colour)) = target else {
+            continue;
+        };
+        let from = drawn_position(&game, &fixed, i) + Vec3::Y * 3.0;
+        gizmos.line(from, to_world(at), colour);
+    }
 }
 
 /// The mapping from simulation wrecks to Bevy entities.
@@ -349,9 +640,9 @@ struct WreckViews {
     strategic: bool,
 }
 
-/// After each tick, adds a dark unit mesh for each new wreck, tilted and
-/// sunk a little into the ground, and removes those of wrecks that are
-/// gone. Wrecks are hidden at strategic zoom.
+/// After each tick, adds a dark copy of the mesh for each new wreck,
+/// tilted and sunk a little into the ground, and removes those of wrecks
+/// that are gone. Wrecks are hidden at strategic zoom.
 fn sync_wrecks(
     mut commands: Commands,
     game: Res<Game>,
@@ -381,18 +672,29 @@ fn sync_wrecks(
     for i in 0..w.len() {
         let id = w.ids()[i].0;
         let entry = views.by_id.entry(id).or_insert_with(|| {
-            let t = w.types()[i];
-            let r = t.def().radius;
             // A fixed tilt per wreck, from its ID.
             let tilt = ((id % 7) as f32 - 3.0) * 0.05;
             let rotation = Quat::from_rotation_y(w.headings()[i]) * Quat::from_rotation_x(tilt);
-            let e = commands
-                .spawn((
-                    Mesh3d(assets.meshes[usize::from(t.0)].clone()),
-                    MeshMaterial3d(assets.wreck_material.clone()),
-                    Transform::from_translation(to_world(w.positions()[i]) - Vec3::Y * (0.15 * r))
+            let at = to_world(w.positions()[i]);
+            let (mesh, transform) = match w.sources()[i] {
+                WreckSource::Unit(t) => (
+                    assets.meshes[usize::from(t.0)].clone(),
+                    Transform::from_translation(at - Vec3::Y * (0.15 * t.def().radius))
                         .with_rotation(rotation)
                         .with_scale(Vec3::new(1.0, 0.7, 1.0)),
+                ),
+                WreckSource::Structure(t) => (
+                    assets.structure_meshes[usize::from(t.0)].clone(),
+                    Transform::from_translation(at - Vec3::Y * 1.0)
+                        .with_rotation(Quat::from_rotation_x(tilt))
+                        .with_scale(Vec3::new(0.9, t.def().height * 0.35, 0.9)),
+                ),
+            };
+            let e = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(assets.wreck_material.clone()),
+                    transform,
                     visibility,
                 ))
                 .id();

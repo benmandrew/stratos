@@ -1,12 +1,16 @@
 //! The same seed and command log must give the same per-tick hashes, on
 //! repeated runs and on any `rayon` thread count, with pathfinding,
-//! structures, aircraft and full combat in play.
+//! structures, aircraft, full combat and the economy in play: engineers
+//! build, repair and reclaim, factories produce, repeat and upgrade.
 
 use std::sync::Arc;
 
 use rayon::ThreadPoolBuilder;
 use sim::rng::rand_u64;
-use sim::{Command, CommandKind, Heightmap, Sim, StructureHandle, UnitHandle, UnitTypeId, Vec2};
+use sim::{
+    Command, CommandKind, Heightmap, MapInfo, Sim, StructureHandle, StructureTypeId, Target,
+    UnitHandle, UnitTypeId, Vec2,
+};
 
 const PLAYERS: u8 = 8;
 const UNITS_PER_PLAYER: u32 = 500;
@@ -34,6 +38,173 @@ const TYPES: [UnitTypeId; 10] = [
 /// the map at tick 120 while groups are on the move, forcing replans.
 /// Handles are worked out from the allocation order, so some later ones
 /// are stale on purpose.
+fn base(seed: u64, p: u8) -> Vec2 {
+    let extent = (MAP_SAMPLES - 1) as f32 * 10.0;
+    let rf = |stream| sim::rng::unit_f32(rand_u64(seed, 0, p.into(), stream));
+    Vec2::new(rf(1) * extent, rf(2) * extent)
+}
+
+/// Snaps a point to the 10 m grid, inside the map.
+fn snap(p: Vec2) -> Vec2 {
+    let extent = (MAP_SAMPLES - 1) as f32 * 10.0;
+    let p = p.clamp(
+        Vec2::new(30.0, 30.0),
+        Vec2::new(extent - 30.0, extent - 30.0),
+    );
+    Vec2::new((p.x / 10.0).round() * 10.0, (p.y / 10.0).round() * 10.0)
+}
+
+/// Two deposits beside each player's base.
+fn map_info(seed: u64) -> Arc<MapInfo> {
+    let mut deposits = Vec::new();
+    for p in 0..PLAYERS {
+        let b = base(seed, p);
+        deposits.push(snap(b + Vec2::new(-150.0, -150.0)));
+        deposits.push(snap(b + Vec2::new(-150.0, -250.0)));
+    }
+    Arc::new(MapInfo {
+        starts: (0..PLAYERS).map(|p| base(seed, p)).collect(),
+        deposits,
+    })
+}
+
+/// Each player's economy: at tick 1 three engineers (unit slots after the
+/// tick-0 spawns, unless a death frees one sooner), a land factory and a
+/// generator (structure slots after the blocks); then builds, a factory
+/// queue on repeat with a rally point, an upgrade, repairs and an area
+/// reclaim.
+fn economy_log(seed: u64, push: &mut impl FnMut(u32, u8, CommandKind)) {
+    let extent = (MAP_SAMPLES - 1) as f32 * 10.0;
+    let engineers = |p: u8| -> Vec<UnitHandle> {
+        (0..3)
+            .map(|k| UnitHandle {
+                index: u32::from(PLAYERS) * UNITS_PER_PLAYER + u32::from(p) * 3 + k,
+                generation: 0,
+            })
+            .collect()
+    };
+    let factory = |p: u8| StructureHandle {
+        index: 2 * u32::from(PLAYERS) + 2 * u32::from(p),
+        generation: 0,
+    };
+    for p in 0..PLAYERS {
+        let b = base(seed, p);
+        for t in [
+            UnitTypeId::ENGINEER_T1,
+            UnitTypeId::ENGINEER_T2,
+            UnitTypeId::ENGINEER_T3,
+        ] {
+            let pos = b + Vec2::new(0.0, -150.0);
+            push(1, p, CommandKind::DebugSpawn { pos, unit_type: t });
+        }
+        for (t, off) in [
+            (StructureTypeId::LAND_FACTORY_T1, Vec2::new(0.0, -260.0)),
+            (
+                StructureTypeId::ENERGY_GENERATOR_T3,
+                Vec2::new(150.0, -260.0),
+            ),
+        ] {
+            let pos = snap(b + off);
+            push(
+                1,
+                p,
+                CommandKind::DebugStructure {
+                    structure_type: t,
+                    pos,
+                },
+            );
+        }
+        let builds = [
+            (
+                StructureTypeId::MASS_EXTRACTOR_T1,
+                snap(b + Vec2::new(-150.0, -150.0)),
+            ),
+            (
+                StructureTypeId::MASS_EXTRACTOR_T1,
+                snap(b + Vec2::new(-150.0, -250.0)),
+            ),
+            (
+                StructureTypeId::ENERGY_GENERATOR_T1,
+                snap(b + Vec2::new(100.0, -150.0)),
+            ),
+            (
+                StructureTypeId::POINT_DEFENCE_T2,
+                snap(b + Vec2::new(-60.0, -340.0)),
+            ),
+            (
+                StructureTypeId::MASS_STORAGE,
+                snap(b + Vec2::new(60.0, -340.0)),
+            ),
+        ];
+        for (k, (t, pos)) in builds.into_iter().enumerate() {
+            push(
+                2,
+                p,
+                CommandKind::Build {
+                    units: engineers(p),
+                    structure_type: t,
+                    pos,
+                    queue: k > 0,
+                },
+            );
+        }
+        let f = vec![factory(p)];
+        for (t, count) in [(UnitTypeId::LIGHT_TANK, 3), (UnitTypeId::ENGINEER_T1, 1)] {
+            push(
+                2,
+                p,
+                CommandKind::QueueUnits {
+                    factories: f.clone(),
+                    unit_type: t,
+                    count,
+                },
+            );
+        }
+        push(
+            2,
+            p,
+            CommandKind::SetRepeat {
+                factories: f.clone(),
+                repeat: true,
+            },
+        );
+        push(
+            2,
+            p,
+            CommandKind::SetRally {
+                structures: f.clone(),
+                pos: b,
+            },
+        );
+        push(
+            150,
+            p,
+            CommandKind::Upgrade {
+                structures: f.clone(),
+            },
+        );
+        push(
+            160,
+            p,
+            CommandKind::Repair {
+                units: engineers(p),
+                target: Target::Structure(factory(p)),
+                queue: true,
+            },
+        );
+        push(
+            200,
+            p,
+            CommandKind::AreaReclaim {
+                units: engineers(p),
+                centre: Vec2::new(extent * 0.5, extent * 0.5),
+                radius: 500.0,
+                queue: true,
+            },
+        );
+    }
+}
+
 fn scenario_log(seed: u64) -> Vec<Command> {
     let extent = (MAP_SAMPLES - 1) as f32 * 10.0;
     let r = |tick: u32, entity: u64, stream: u64| rand_u64(seed, tick, entity, stream);
@@ -52,7 +223,7 @@ fn scenario_log(seed: u64) -> Vec<Command> {
     };
 
     for p in 0..PLAYERS {
-        let base = Vec2::new(rf(0, p.into(), 1) * extent, rf(0, p.into(), 2) * extent);
+        let base = base(seed, p);
         for i in 0..UNITS_PER_PLAYER {
             let e = u64::from(p) << 32 | u64::from(i);
             let off = Vec2::new(rf(0, e, 3) * 200.0 - 100.0, rf(0, e, 4) * 200.0 - 100.0);
@@ -94,7 +265,10 @@ fn scenario_log(seed: u64) -> Vec<Command> {
                         // Another player's unit, which may be dead.
                         let q = (p + 1 + (r(tick, e, 9) % 7) as u8) % PLAYERS;
                         let target = handle(q, (r(tick, e, 10) % 50) as u32, 0);
-                        CommandKind::Attack { units, target }
+                        CommandKind::Attack {
+                            units,
+                            target: sim::Target::Unit(target),
+                        }
                     }
                 };
                 push(tick, p, kind);
@@ -133,12 +307,13 @@ fn scenario_log(seed: u64) -> Vec<Command> {
         let size = Vec2::new(20.0, 300.0);
         push(120, k as u8, CommandKind::DebugPlaceStructure { pos, size });
     }
+    economy_log(seed, &mut push);
     log
 }
 
 fn run(seed: u64) -> Vec<u64> {
     let map = Arc::new(Heightmap::generate_test_map(seed, MAP_SAMPLES, MAP_SAMPLES));
-    let mut sim = Sim::new(seed, map);
+    let mut sim = Sim::with_map(seed, map, map_info(seed));
     for cmd in scenario_log(seed) {
         sim.insert_command(cmd).unwrap();
     }
@@ -152,10 +327,23 @@ fn run(seed: u64) -> Vec<u64> {
     assert!(stats.died > u64::from(PLAYERS) * 50 + 100, "{stats:?}");
     assert_eq!(
         stats.spawned,
-        u64::from(PLAYERS) * (u64::from(UNITS_PER_PLAYER) + 50)
+        u64::from(PLAYERS) * (u64::from(UNITS_PER_PLAYER) + 50 + 3) + stats.produced
     );
+    assert!(stats.produced > 0, "{stats:?}");
     assert!(stats.shots > 1_000, "{stats:?}");
-    assert_eq!(sim.wrecks().len() as u64, stats.died);
+    assert_eq!(
+        sim.wrecks().len() as u64,
+        stats.wrecks_created - stats.wrecks_removed
+    );
+    assert_eq!(
+        stats.wrecks_created,
+        stats.died + stats.structures_destroyed
+    );
+    // Engineers built extractors for some players.
+    let earning = (0..PLAYERS)
+        .filter(|&p| sim.economy().player(p).unwrap().mass_income > 1.0)
+        .count();
+    assert!(earning > 0, "no extractor was built");
     hashes
 }
 

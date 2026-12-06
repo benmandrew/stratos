@@ -48,13 +48,13 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M5: Economy and building
 
-- [ ] Mass and energy flow economy with storage caps.
-- [ ] Mass extractors on deposits, energy generators and storage structures.
-- [ ] Engineers, structure placement and co-building.
-- [ ] Factories with per-factory tiers, upgrades and factory groups.
-- [ ] Reclaim, including area-reclaim and patrol-reclaim orders.
-- [ ] Structure changes replan only the routes through affected sectors.
-- [ ] Gameplay UI: build menu, structure placement, factory queues and groups, and the economy bar.
+- [x] Mass and energy flow economy with storage caps.
+- [x] Mass extractors on deposits, energy generators and storage structures.
+- [x] Engineers, structure placement and co-building.
+- [x] Factories with per-factory tiers, upgrades and factory groups.
+- [x] Reclaim, including area-reclaim and patrol-reclaim orders.
+- [x] Structure changes replan only the routes through affected sectors.
+- [x] Gameplay UI: build menu, structure placement, factory queues and groups, and the economy bar.
 
 ## M6: Intel
 
@@ -86,3 +86,4 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 - **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.
 - **M4.** Units overlap heavily in dense groups, because separation steering is too weak in crowds. Interceptor cannons use linear lead only and miss turning aircraft. Effects are gizmo lines. All three are left for a polish pass after M9.
+- **M5.** Provisional balance gives far more energy than mass: in the demo, energy sits full at 21,000 while mass stalls. The scripted demo grows armies of only 100 to 175 units by 20 minutes, so the 18-minute default start shows little fighting. Idle engineers are sometimes left idle, idle units can block moving units, and wreck searches are linear scans. These go to the polish pass after M9.

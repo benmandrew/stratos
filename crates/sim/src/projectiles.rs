@@ -6,9 +6,10 @@
 //! gravity for shells and bombs, so no error builds up. Homing missiles
 //! integrate their velocity each tick, turning at most their turn rate
 //! towards their target. Each tick a projectile's path segment is swept
-//! against enemy units' bounding spheres, through the spatial grid, and
-//! against the terrain. The first hit ends the projectile and queues its
-//! damage: on the unit hit, or on every enemy unit in its blast radius.
+//! against enemy units' bounding spheres and structures' boxes, through
+//! the spatial grids, and against the terrain. The first hit ends the
+//! projectile and queues its damage: on what it hit, or on every enemy in
+//! its blast radius.
 //! Projectiles that leave the map or outlive their weapon's reach vanish.
 //!
 //! Nothing refers to a projectile, so the storage has no handles. Phase 5
@@ -17,13 +18,14 @@
 
 use rayon::prelude::*;
 
-use crate::combat::{Impact, World, handle_of_row};
-use crate::events::{Event, EventKind, NewProjectile};
+use crate::combat::{Impact, StructView, World};
+use crate::events::{Event, NewProjectile};
 use crate::hash::StateHasher;
 use crate::math::Vec3;
 use crate::sim::{Sim, TICK_RATE_HZ, TICK_SECONDS};
+use crate::structure_types::StructureTypeId;
 use crate::unit_types::{GRAVITY, UnitTypeId, Weapon, WeaponKind};
-use crate::units::{EntityId, UnitHandle, Units, write_handle, write_vec3};
+use crate::units::{EntityId, Target, Units, write_target, write_vec3};
 
 /// Shells and bombs vanish after this many ticks, if they have hit
 /// nothing.
@@ -37,16 +39,44 @@ const HOMING_REACH: f32 = 2.0;
 /// Rows per `rayon` task.
 const MIN_LEN: usize = 512;
 
+/// The kind of shooter whose weapon table holds a weapon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponSource {
+    Unit(UnitTypeId),
+    Structure(StructureTypeId),
+}
+
+impl WeaponSource {
+    /// The shooter's weapons, or `None` for an unknown type.
+    pub fn weapons(self) -> Option<&'static [Weapon]> {
+        match self {
+            Self::Unit(t) => t.get().map(|d| d.weapons),
+            Self::Structure(t) => t.get().map(|d| d.weapons),
+        }
+    }
+
+    fn hash_key(self) -> u32 {
+        match self {
+            Self::Unit(t) => u32::from(t.0),
+            Self::Structure(t) => 0x100 | u32::from(t.0),
+        }
+    }
+}
+
 /// The weapon that fired a projectile: the shooter's type and the slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WeaponRef {
-    pub unit_type: UnitTypeId,
+    pub source: WeaponSource,
     pub slot: u8,
 }
 
 impl WeaponRef {
+    pub fn get(self) -> Option<&'static Weapon> {
+        self.source.weapons()?.get(usize::from(self.slot))
+    }
+
     pub fn def(self) -> &'static Weapon {
-        &self.unit_type.def().weapons[usize::from(self.slot)]
+        self.get().expect("unknown weapon")
     }
 }
 
@@ -76,8 +106,8 @@ pub struct Projectiles {
     pub(crate) prev_pos: Vec<Vec3>,
     /// Ticks flown.
     pub(crate) age: Vec<u16>,
-    /// The unit a homing missile steers towards.
-    pub(crate) target: Vec<Option<UnitHandle>>,
+    /// What a homing missile steers towards.
+    pub(crate) target: Vec<Option<Target>>,
 }
 
 impl Projectiles {
@@ -114,7 +144,7 @@ impl Projectiles {
         &self.vel
     }
 
-    pub fn targets(&self) -> &[Option<UnitHandle>] {
+    pub fn targets(&self) -> &[Option<Target>] {
         &self.target
     }
 
@@ -125,10 +155,7 @@ impl Projectiles {
     pub(crate) fn push(&mut self, id: EntityId, p: &NewProjectile) {
         self.id.push(id);
         self.owner.push(p.owner);
-        self.weapon.push(WeaponRef {
-            unit_type: p.unit_type,
-            slot: p.slot,
-        });
+        self.weapon.push(p.weapon);
         self.origin.push(p.origin);
         self.vel.push(p.vel);
         self.pos.push(p.origin);
@@ -170,14 +197,14 @@ impl Projectiles {
         h.write_column(&self.id, |h, id| h.write_u64(id.0));
         h.write_column(&self.owner, |h, &o| h.write_u8(o));
         h.write_column(&self.weapon, |h, w| {
-            h.write_u32x2(u32::from(w.unit_type.0), u32::from(w.slot));
+            h.write_u32x2(w.source.hash_key(), u32::from(w.slot));
         });
         h.write_column(&self.origin, write_vec3);
         h.write_column(&self.vel, write_vec3);
         h.write_column(&self.pos, write_vec3);
         h.write_column(&self.prev_pos, write_vec3);
         h.write_column(&self.age, |h, &a| h.write_u16(a));
-        h.write_column(&self.target, |h, &t| write_handle(h, t));
+        h.write_column(&self.target, |h, &t| write_target(h, t));
     }
 
     pub fn check_invariants(&self) -> Result<(), String> {
@@ -199,11 +226,8 @@ impl Projectiles {
         }
         for i in 0..n {
             let w = self.weapon[i];
-            let Some(t) = w.unit_type.get() else {
-                return Err(format!("projectile {i} has unknown type"));
-            };
-            let Some(def) = t.weapons.get(usize::from(w.slot)) else {
-                return Err(format!("projectile {i} has weapon slot {}", w.slot));
+            let Some(def) = w.get() else {
+                return Err(format!("projectile {i} has unknown weapon {w:?}"));
             };
             if matches!(def.kind, WeaponKind::Instant { .. }) {
                 return Err(format!("projectile {i} is from an instant weapon"));
@@ -292,6 +316,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
+            st: StructView::of(&self.structures, &self.structure_grid),
         };
         let extent = self.heightmap.extent();
         let p = &mut self.projectiles;
@@ -318,8 +343,8 @@ impl Sim {
                         origin + *vel * t - Vec3::new(0.0, 0.0, 0.5 * GRAVITY * t * t)
                     }
                     WeaponKind::Homing { turn_rate } => {
-                        if let Some(j) = ptarget[k].and_then(|h| world.resolve(h)) {
-                            let want = world.centre(j) - *prev;
+                        if let Some(r) = ptarget[k].and_then(|h| world.resolve_target(h)) {
+                            let want = world.aim(r) - *prev;
                             *vel = turn_towards(*vel, want, turn_rate * TICK_SECONDS);
                         }
                         *prev + *vel * TICK_SECONDS
@@ -334,15 +359,13 @@ impl Sim {
                 if let Some(hit) = world.cast(*prev, *pos, w.targets, mine, w.damage_radius) {
                     *pos = hit.point;
                     let mut seq = 0;
-                    let mut damage = |out: &mut Out, j: usize| {
+                    let mut damage = |out: &mut Out, r| {
+                        let (target, kind) = world.damage(r, w.damage);
                         out.events.push(Event {
-                            target: world.id[j],
+                            target,
                             source,
                             seq,
-                            kind: EventKind::Damage {
-                                unit: handle_of_row(world.slot, world.slots, j),
-                                amount: w.damage,
-                            },
+                            kind,
                         });
                         seq += 1;
                     };
@@ -356,8 +379,8 @@ impl Sim {
                             source,
                             seq: 0,
                         });
-                    } else if let Some(j) = hit.unit {
-                        damage(&mut out, j);
+                    } else if let Some(r) = hit.row {
+                        damage(&mut out, r);
                     }
                     out.done.push(k as u32);
                     return out;

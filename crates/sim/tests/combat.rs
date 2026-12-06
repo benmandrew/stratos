@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use sim::heightmap::METRES_PER_UNIT;
 use sim::{
-    Command, CommandKind, Heightmap, Order, Sim, TICK_RATE_HZ, UnitHandle, UnitTypeId, Vec2,
+    Command, CommandKind, Heightmap, Order, Sim, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId,
+    Vec2, WreckSource,
 };
 
 /// 1 km square, 10 m between samples.
@@ -272,12 +273,15 @@ fn attack_order_closes_and_kills() {
         0,
         CommandKind::Attack {
             units: vec![tank],
-            target,
+            target: Target::Unit(target),
         },
     );
     s.run_secs(2);
     let i = s.row(0).unwrap();
-    assert_eq!(s.sim.units().orders()[i], Order::Attack(target));
+    assert_eq!(
+        s.sim.units().orders()[i],
+        Order::Attack(Target::Unit(target))
+    );
     // The nearer engineer is ignored while the order stands.
     assert_eq!(s.health(2), s.max_health(2));
     s.run_secs(60);
@@ -335,7 +339,10 @@ fn death_leaves_a_wreck() {
     s.run_secs(1);
     let w = s.sim.wrecks();
     assert_eq!(w.len(), 1);
-    assert_eq!(w.types()[0], UnitTypeId::MAIN_BATTLE_TANK);
+    assert_eq!(
+        w.sources()[0],
+        WreckSource::Unit(UnitTypeId::MAIN_BATTLE_TANK)
+    );
     assert_eq!(w.positions()[0], at);
     let mass = UnitTypeId::MAIN_BATTLE_TANK.def().mass;
     assert_eq!(w.mass()[0], mass * sim::wrecks::WRECK_MASS_FRACTION);

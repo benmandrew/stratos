@@ -134,9 +134,17 @@ pub struct UnitType {
     /// Seconds to build at a factory of its tier.
     pub build_time: f32,
     pub weapons: &'static [Weapon],
+    /// Build rate of an engineer, in T1-engineer units: the T1 engineer
+    /// has 1. Zero for every other type.
+    pub build_rate: f32,
 }
 
 impl UnitType {
+    /// Whether the type builds, repairs and reclaims.
+    pub fn is_engineer(&self) -> bool {
+        self.build_rate > 0.0
+    }
+
     /// Height of the unit's centre above its position: half the radius for
     /// land units, whose position is on the ground; zero for aircraft.
     pub fn centre_height(&self) -> f32 {
@@ -216,7 +224,7 @@ pub const GRAVITY: f32 = 9.81;
 // Weapons. Ranges in metres, reload in seconds, speed in metres per
 // second, spread in radians.
 
-const fn weapon(name: &'static str, kind: WeaponKind, targets: Targets) -> Weapon {
+pub(crate) const fn weapon(name: &'static str, kind: WeaponKind, targets: Targets) -> Weapon {
     Weapon {
         name,
         kind,
@@ -415,6 +423,7 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         energy: 250.0,
         build_time: 10.0,
         weapons: &[],
+        build_rate: 0.0,
     }
 }
 
@@ -429,6 +438,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         mass: 50.0,
         energy: 250.0,
         build_time: 8.0,
+        build_rate: 1.0,
         ..unit("T1 engineer", 1, Layer::Land)
     },
     // Fast and fragile: finds the enemy, picks off engineers.
@@ -522,6 +532,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         mass: 150.0,
         energy: 900.0,
         build_time: 20.0,
+        build_rate: 2.5,
         ..unit("T2 engineer", 2, Layer::Land)
     },
     // The T2 line unit.
@@ -595,6 +606,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         mass: 450.0,
         energy: 3_000.0,
         build_time: 45.0,
+        build_rate: 6.0,
         ..unit("T3 engineer", 3, Layer::Land)
     },
     // The T3 line unit: a siege cannon and a sustained beam.

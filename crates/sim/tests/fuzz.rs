@@ -4,12 +4,19 @@
 //! Structures come and go under moving units, and some move targets lie
 //! inside a closed box of structures, so they cannot be reached. Units of
 //! every roster type fight each other; attack orders name stale, invented,
-//! own and other players' units.
+//! own and other players' units and structures. Engineers build, repair
+//! and reclaim; factories queue, group, rally, upgrade and cancel, all
+//! with the same kinds of bad input. The economy's invariants (stores in
+//! their caps, progress in range, counts within the caps) are checked
+//! with the rest.
 
 use std::sync::Arc;
 
 use proptest::prelude::*;
-use sim::{Command, CommandKind, Heightmap, Sim, StructureHandle, UnitHandle, UnitTypeId, Vec2};
+use sim::{
+    Command, CommandKind, Heightmap, MapInfo, Sim, StructureHandle, StructureTypeId, Target,
+    UnitHandle, UnitTypeId, Vec2, WreckHandle,
+};
 
 const TICKS: u32 = 80;
 const MAP_SAMPLES: u32 = 33;
@@ -41,7 +48,94 @@ fn target() -> impl Strategy<Value = Vec2> {
 }
 
 fn structure_handle() -> impl Strategy<Value = StructureHandle> {
-    (0u32..12, 0u32..3).prop_map(|(index, generation)| StructureHandle { index, generation })
+    (0u32..24, 0u32..3).prop_map(|(index, generation)| StructureHandle { index, generation })
+}
+
+fn structures() -> impl Strategy<Value = Vec<StructureHandle>> {
+    prop::collection::vec(structure_handle(), 0..4)
+}
+
+fn units() -> impl Strategy<Value = Vec<UnitHandle>> {
+    prop::collection::vec(handle(), 0..12)
+}
+
+fn any_target() -> impl Strategy<Value = Target> {
+    prop_oneof![
+        handle().prop_map(Target::Unit),
+        structure_handle().prop_map(Target::Structure),
+    ]
+}
+
+fn wreck() -> impl Strategy<Value = WreckHandle> {
+    (0u32..20, 0u32..3).prop_map(|(index, generation)| WreckHandle { index, generation })
+}
+
+/// Mostly real structure types, some unknown.
+fn structure_type() -> impl Strategy<Value = StructureTypeId> {
+    prop_oneof![8 => 0u8..19, 1 => any::<u8>()].prop_map(StructureTypeId)
+}
+
+/// Economy and building commands.
+fn economy_kind() -> impl Strategy<Value = CommandKind> {
+    prop_oneof![
+        4 => (units(), structure_type(), target(), any::<bool>()).prop_map(
+            |(units, structure_type, pos, queue)| CommandKind::Build {
+                units,
+                structure_type,
+                pos,
+                queue,
+            }
+        ),
+        1 => (units(), any_target(), any::<bool>())
+            .prop_map(|(units, target, queue)| CommandKind::Repair { units, target, queue }),
+        1 => (units(), wreck(), any::<bool>())
+            .prop_map(|(units, wreck, queue)| CommandKind::Reclaim { units, wreck, queue }),
+        1 => (units(), point(), coord(), any::<bool>()).prop_map(
+            |(units, centre, radius, queue)| CommandKind::AreaReclaim {
+                units,
+                centre,
+                radius,
+                queue,
+            }
+        ),
+        1 => (units(), point(), any::<bool>())
+            .prop_map(|(units, to, queue)| CommandKind::PatrolReclaim { units, to, queue }),
+        1 => units().prop_map(|units| CommandKind::Stop { units }),
+        3 => (structures(), 0u8..24, 0u32..30).prop_map(|(factories, t, count)| {
+            CommandKind::QueueUnits {
+                factories,
+                unit_type: UnitTypeId(t),
+                count,
+            }
+        }),
+        1 => (structures(), 0u8..24, 0u32..30).prop_map(|(factories, t, count)| {
+            CommandKind::DequeueUnits {
+                factories,
+                unit_type: UnitTypeId(t),
+                count,
+            }
+        }),
+        1 => (structures(), any::<bool>())
+            .prop_map(|(factories, repeat)| CommandKind::SetRepeat { factories, repeat }),
+        1 => structures().prop_map(|factories| CommandKind::GroupFactories { factories }),
+        1 => (structures(), structure_handle())
+            .prop_map(|(factories, group_of)| CommandKind::JoinGroup { factories, group_of }),
+        1 => structures().prop_map(|factories| CommandKind::LeaveGroup { factories }),
+        1 => (structures(), point())
+            .prop_map(|(structures, pos)| CommandKind::SetRally { structures, pos }),
+        2 => structures().prop_map(|structures| CommandKind::Upgrade { structures }),
+        1 => structures().prop_map(|structures| CommandKind::Cancel { structures }),
+        3 => (structure_type(), point()).prop_map(|(structure_type, pos)| {
+            CommandKind::DebugStructure {
+                structure_type,
+                pos,
+            }
+        }),
+        1 => (units(), structure_handle()).prop_map(|(units, h)| CommandKind::Attack {
+            units,
+            target: Target::Structure(h),
+        }),
+    ]
 }
 
 fn kind() -> impl Strategy<Value = CommandKind> {
@@ -55,7 +149,10 @@ fn kind() -> impl Strategy<Value = CommandKind> {
         2 => (prop::collection::vec(handle(), 0..12), target())
             .prop_map(|(units, target)| CommandKind::AttackMove { units, target }),
         2 => (prop::collection::vec(handle(), 0..12), handle())
-            .prop_map(|(units, target)| CommandKind::Attack { units, target }),
+            .prop_map(|(units, target)| CommandKind::Attack {
+                units,
+                target: Target::Unit(target),
+            }),
         1 => prop::collection::vec(handle(), 0..4)
             .prop_map(|units| CommandKind::DebugKill { units }),
         1 => (point(), (coord(), coord())).prop_map(|(pos, (w, h))| {
@@ -63,7 +160,22 @@ fn kind() -> impl Strategy<Value = CommandKind> {
         }),
         1 => prop::collection::vec(structure_handle(), 0..3)
             .prop_map(|structures| CommandKind::DebugRemoveStructure { structures }),
+        8 => economy_kind(),
     ]
+}
+
+/// Deposits on a grid over the map, some under the box.
+fn map_info() -> Arc<MapInfo> {
+    let mut deposits = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            deposits.push(Vec2::new(40.0 + 80.0 * x as f32, 40.0 + 80.0 * y as f32));
+        }
+    }
+    Arc::new(MapInfo {
+        starts: vec![Vec2::new(60.0, 60.0), Vec2::new(260.0, 260.0)],
+        deposits,
+    })
 }
 
 /// A closed box of structures round (250, 250), placed by player 4 so the
@@ -86,10 +198,47 @@ fn walls() -> Vec<Command> {
     .collect()
 }
 
+/// Each of players 0 to 3 starts with two engineers (unit slots 0 to 7)
+/// and a land factory (structure slots 0 to 3), so random handles often
+/// name them.
+fn opening() -> Vec<Command> {
+    let mut out = Vec::new();
+    for p in 0..4u8 {
+        let base = Vec2::new(
+            60.0 + 200.0 * f32::from(p % 2),
+            60.0 + 200.0 * f32::from(p / 2),
+        );
+        let kinds = [
+            CommandKind::DebugSpawn {
+                pos: base,
+                unit_type: UnitTypeId::ENGINEER_T1,
+            },
+            CommandKind::DebugSpawn {
+                pos: base + Vec2::new(10.0, 0.0),
+                unit_type: UnitTypeId::ENGINEER_T3,
+            },
+            CommandKind::DebugStructure {
+                structure_type: StructureTypeId::LAND_FACTORY_T1,
+                pos: base + Vec2::new(0.0, 40.0),
+            },
+        ];
+        for (seq, kind) in kinds.into_iter().enumerate() {
+            out.push(Command {
+                tick: 0,
+                player: p,
+                seq: seq as u32,
+                kind,
+            });
+        }
+    }
+    out
+}
+
 fn commands() -> impl Strategy<Value = Vec<Command>> {
     // Random commands start at tick 1, after the box is in place.
     prop::collection::vec((1..TICKS, 0u8..4, kind()), 0..200).prop_map(|cmds| {
-        let mut out = walls();
+        let mut out = opening();
+        out.extend(walls());
         out.extend(
             cmds.into_iter()
                 .enumerate()
@@ -110,8 +259,8 @@ proptest! {
     #[test]
     fn invariants_hold_every_tick(seed in any::<u64>(), cmds in commands()) {
         let map = Arc::new(Heightmap::generate_test_map(seed, MAP_SAMPLES, MAP_SAMPLES));
-        let mut a = Sim::new(seed, map.clone());
-        let mut b = Sim::new(seed, map);
+        let mut a = Sim::with_map(seed, map.clone(), map_info());
+        let mut b = Sim::with_map(seed, map, map_info());
         for c in &cmds {
             a.insert_command(c.clone()).unwrap();
             b.insert_command(c.clone()).unwrap();
@@ -127,7 +276,7 @@ proptest! {
         }
 
         // Every finite spawn of a known type applies, and every death
-        // leaves a wreck.
+        // leaves a wreck. Factories add units of their own.
         let spawns = cmds
             .iter()
             .filter(|c| matches!(
@@ -137,9 +286,17 @@ proptest! {
             ))
             .count() as u64;
         let stats = a.stats();
-        prop_assert_eq!(stats.spawned, spawns);
-        prop_assert_eq!(a.wrecks().len() as u64, stats.died);
+        prop_assert_eq!(stats.spawned, spawns + stats.produced);
+        prop_assert_eq!(a.wrecks().len() as u64, stats.wrecks_created - stats.wrecks_removed);
+        prop_assert_eq!(stats.wrecks_created, stats.died + stats.structures_destroyed);
         prop_assert_eq!(a.units().len() as u64, stats.spawned - stats.died);
         prop_assert!(stats.structures_placed >= 4, "the box was placed");
+        // No player holds more than its stores allow, and nothing is
+        // negative.
+        for p in 0..4u8 {
+            let e = a.economy().player(p).unwrap();
+            prop_assert!(e.mass >= 0.0 && e.mass <= e.mass_capacity);
+            prop_assert!(e.energy >= 0.0 && e.energy <= e.energy_capacity);
+        }
     }
 }

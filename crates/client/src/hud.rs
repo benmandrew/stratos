@@ -8,10 +8,11 @@ use sim::PhaseTimings;
 
 use crate::Game;
 use crate::camera::RtsCamera;
-use crate::demo::UNIT_CAP;
 use crate::overlay::Overlays;
-use crate::select::Selection;
+use crate::select::{Mode, Selection};
+use crate::ui::{BAR_ROW_PX, Control};
 use crate::view::{PLAYER_COLOURS, UnitViews};
+use sim::UNIT_CAP;
 
 /// Simulation speeds that `+` and `-` step through.
 const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 4.0, 8.0];
@@ -23,7 +24,7 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Speed(NORMAL_SPEED))
             .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (time_controls, update_hud).chain());
+            .add_systems(Update, (time_controls, toggle_hud, update_hud).chain());
     }
 }
 
@@ -34,19 +35,40 @@ struct Speed(usize);
 #[derive(Component)]
 struct HudText;
 
+/// The debug HUD's root, which F4 shows and hides.
+#[derive(Component)]
+struct HudRoot;
+
+/// F4 shows or hides the debug HUD.
+fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Single<&mut Visibility, With<HudRoot>>) {
+    if keys.just_pressed(KeyCode::F4) {
+        **hud = match **hud {
+            Visibility::Hidden => Visibility::Inherited,
+            _ => Visibility::Hidden,
+        };
+    }
+}
+
 #[derive(Component)]
 struct PlayerText(usize);
 
-fn spawn_hud(mut commands: Commands) {
+fn spawn_hud(mut commands: Commands, control: Res<Control>, options: Res<crate::Options>) {
+    let rows = if control.player.is_some() { 1.0 } else { 2.0 };
     let font = |size: f32| TextFont {
         font_size: FontSize::Px(size),
         ..default()
     };
     commands
         .spawn((
+            HudRoot,
+            if control.player.is_some() || options.no_hud {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            },
             Node {
                 position_type: PositionType::Absolute,
-                top: px(10),
+                top: px(rows * BAR_ROW_PX + 14.0),
                 left: px(10),
                 padding: UiRect::all(px(8)),
                 flex_direction: FlexDirection::Column,
@@ -57,7 +79,11 @@ fn spawn_hud(mut commands: Commands) {
         ))
         .with_children(|hud| {
             hud.spawn((
-                Text::new("Strategos - scripted demo"),
+                Text::new(if control.player.is_some() {
+                    "Strategos - blue against the scripted red player"
+                } else {
+                    "Strategos - scripted demo"
+                }),
                 font(16.0),
                 TextColor(Color::WHITE),
             ));
@@ -78,9 +104,9 @@ fn spawn_hud(mut commands: Commands) {
             hud.spawn((
                 Text::new(
                     "WASD/arrows/edges pan | wheel zoom | left-click/drag select | \
-                     right-click move, or attack a unit | Q then right-click, or \
-                     Ctrl+right-click: attack-move\n\
-                     Space pause | +/- speed | . step | F1-F3 overlays",
+                     right-click: move, attack, reclaim a wreck, repair, rally\n\
+                     Q attack-move | R area reclaim | T reclaim patrol | Shift queues | \
+                     Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel",
                 ),
                 font(12.0),
                 TextColor(Color::srgb(0.65, 0.65, 0.65)),
@@ -134,9 +160,11 @@ fn update_hud(
     let stats = &game.demo.stats;
     for (mut t, &PlayerText(p)) in &mut players {
         t.0 = format!(
-            "Player {} ({}): {} units incl. {} aircraft (cap {UNIT_CAP}), {} lost, {} waves",
+            "Player {} ({}): T{} factories, {} units incl. {} aircraft (cap {UNIT_CAP}), \
+             {} lost, {} waves",
             p + 1,
             ["blue", "red"][p],
+            stats.tier[p],
             views.counts[p],
             views.aircraft[p],
             stats.losses[p],
@@ -203,10 +231,11 @@ fn update_hud(
         "{} selected   {} orders issued{}",
         selection.ids.len(),
         selection.orders,
-        if selection.attack_move {
-            "   ATTACK-MOVE: right-click a target point"
-        } else {
-            ""
+        match selection.mode {
+            Some(Mode::AttackMove) => "   ATTACK-MOVE: right-click a target point",
+            Some(Mode::AreaReclaim) => "   AREA RECLAIM: right-click the centre",
+            Some(Mode::PatrolReclaim) => "   RECLAIM PATROL: right-click the far end",
+            None => "",
         },
     );
     let _ = write!(s, "Overlays:");

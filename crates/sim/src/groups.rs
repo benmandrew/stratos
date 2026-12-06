@@ -10,7 +10,7 @@ use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::nav::{FlowTarget, Path};
 use crate::unit_types::Layer;
-use crate::units::{UnitHandle, write_handle};
+use crate::units::{Target, write_target};
 
 /// Planned route shared by the group's members of one clearance class that
 /// start in one sector region.
@@ -35,8 +35,9 @@ pub struct Group {
     pub heading: f32,
     /// The slowest member's top speed.
     pub speed: f32,
-    /// For an attack order, the unit attacked. The goal follows it.
-    pub attack: Option<UnitHandle>,
+    /// For an attack order, the unit or structure attacked. The goal
+    /// follows a unit.
+    pub attack: Option<Target>,
     pub routes: Vec<Route>,
 }
 
@@ -69,7 +70,7 @@ impl Groups {
         goal: Vec2,
         heading: f32,
         speed: f32,
-        attack: Option<UnitHandle>,
+        attack: Option<Target>,
     ) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
@@ -92,7 +93,7 @@ impl Groups {
             h.write_u32x2(g.id, g.layer as u32);
             h.write_f32x2(g.goal.x, g.goal.y);
             h.write_f32x2(g.heading, g.speed);
-            write_handle(h, g.attack);
+            write_target(h, g.attack);
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {
                 h.write_u8(r.class);

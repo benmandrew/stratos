@@ -11,21 +11,22 @@
 //! share one sequence, counted in log order.
 
 use crate::math::{Vec2, Vec3};
+use crate::projectiles::WeaponRef;
+use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, StructureHandle};
 use crate::unit_types::UnitTypeId;
-use crate::units::{EntityId, UnitHandle};
+use crate::units::{EntityId, Target, UnitHandle};
+use crate::wrecks::WreckHandle;
 
 /// A projectile a weapon fired, for phase 6 to create.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NewProjectile {
     pub owner: u8,
-    /// The shooter's type and weapon slot, which give the weapon.
-    pub unit_type: UnitTypeId,
-    pub slot: u8,
+    pub weapon: WeaponRef,
     pub origin: Vec3,
     pub vel: Vec3,
-    /// The unit a homing missile steers towards.
-    pub target: Option<UnitHandle>,
+    /// What a homing missile steers towards.
+    pub target: Option<Target>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +37,8 @@ pub enum EventKind {
         owner: u8,
         unit_type: UnitTypeId,
         pos: Vec2,
+        /// Where the new unit walks to: a factory's rally point.
+        rally: Option<Vec2>,
     },
     /// Remove a unit, leaving a wreck. Ignored if the unit is already
     /// gone.
@@ -46,11 +49,32 @@ pub enum EventKind {
     /// Create a projectile. The target is [`EntityId::NONE`], as for
     /// spawns; the source is the shooter.
     SpawnProjectile(NewProjectile),
-    /// Create a structure. The target is [`EntityId::NONE`], as for
-    /// spawns. Refused if it overlaps another structure.
-    PlaceStructure { owner: u8, footprint: Footprint },
-    /// Remove a structure. Ignored if it is already gone.
-    RemoveStructure { structure: StructureHandle },
+    /// Create a structure: a construction site, or a finished structure
+    /// if `complete`. The target is [`EntityId::NONE`], as for spawns.
+    /// Refused if it overlaps another structure or the owner is at the
+    /// structure cap. A site placed by an engineer becomes its work.
+    PlaceStructure {
+        owner: u8,
+        stype: StructureTypeId,
+        footprint: Footprint,
+        complete: bool,
+        engineer: Option<UnitHandle>,
+    },
+    /// Remove a structure without a wreck. With `refund`, its owner gets
+    /// back the resources spent on it, up to the storage caps. Ignored if
+    /// it is already gone.
+    RemoveStructure {
+        structure: StructureHandle,
+        refund: bool,
+    },
+    /// Take health from a structure; at zero it is destroyed and leaves a
+    /// wreck. Ignored if it is already gone.
+    DamageStructure {
+        structure: StructureHandle,
+        amount: f32,
+    },
+    /// Remove a wreck whose mass has all been reclaimed.
+    RemoveWreck { wreck: WreckHandle },
 }
 
 #[derive(Clone, Debug, PartialEq)]

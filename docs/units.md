@@ -28,3 +28,26 @@ Provisional values, chosen to fit the design decisions in [game-design.md](game-
 | Heavy gunship | 3 | 5,000 | 16 | 880 | 10,000 | 90 | beam: instant, 150 m, 24 per tick for 10 ticks, 1.5 s |
 
 A bomb's range is the distance at which the bomber picks a target; it releases when the predicted landing point is on the target.
+
+## Structures
+
+Work is in seconds at build rate 1. For upgrades it is the time to upgrade from the tier below. The source of truth is `crates/sim/src/structure_types.rs`.
+
+| Structure | Mass | Energy | Work (s) | Health | Effect |
+|---|---|---|---|---|---|
+| Mass extractor T1 / T2 / T3 | 50 / 600 / 2,000 | 300 / 3,600 / 16,000 | 10 / upgrade 60 / upgrade 120 | 600 / 1,500 / 3,500 | 2 / 6 / 18 mass/s |
+| Energy generator T1 / T2 / T3 | 75 / 500 / 2,000 | 750 / 4,000 / 16,000 | 12 / 60 / 240 | 500 / 2,000 / 5,000 | 20 / 150 / 750 energy/s |
+| Mass storage | 150 | 600 | 15 | — | +1,000 mass capacity |
+| Energy storage | 120 | 900 | 15 | — | +8,000 energy capacity |
+| Land factory T1 / T2 / T3 | 240 / 900 / 2,600 | 1,800 / 7,000 / 22,000 | 60 / upgrade 90 / upgrade 180 | 4,000 / 9,000 / 20,000 | |
+| Air factory T1 / T2 / T3 | 260 / 1,000 / 2,800 | 2,400 / 9,000 / 26,000 | 60 / upgrade 90 / upgrade 180 | 3,500 / 8,000 / 18,000 | |
+| Point defence T1 / T2 | 160 / 600 | 900 / 4,000 | 25 / 80 | 2,500 / 7,000 | |
+| Anti-air turret T1 / T2 | 120 / 450 | 700 / 3,000 | 20 / 60 | 1,500 / 4,500 | |
+
+## Economy
+
+- Engineers build at rate 1, 2.5 and 6 by tier. Factories build 1.5× faster per tier above the unit's tier.
+- Reclaim yields 5 mass/s per unit of build rate.
+- Repair heals 50 health/s per unit of build rate, at half the proportional build cost.
+- A new construction site starts at 10% health. Turrets fire only when complete.
+- Extractors snap to a deposit within 40 m. Engineers build from 15 m away.

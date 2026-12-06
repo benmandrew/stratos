@@ -1,0 +1,1151 @@
+//! The gameplay interface: the economy bar along the top, the selection
+//! panel, the engineers' build menu with its placement ghost, and the
+//! factory panel. Buttons are plain UI nodes, hit-tested against the
+//! cursor here rather than through Bevy's picking.
+//!
+//! - The economy bar shows mass and energy, stored against capacity with
+//!   income and spending, efficiency, unit and structure counts, and a
+//!   stall warning. With `--play` it shows blue only; the spectator demo
+//!   shows both players.
+//! - With engineers selected, the build menu lists what they can build,
+//!   with costs. Clicking a type starts placing it: a ghost follows the
+//!   cursor, green where the site is valid and red where not, and a
+//!   left-click orders the build. Shift-click queues it and keeps placing.
+//!   Right-click or Escape stops.
+//! - With factories selected, the factory panel shows their group: what
+//!   each factory builds and how far along, the shared queue, and buttons
+//!   by tier with costs. A left-click queues one (Shift: five), a
+//!   right-click removes one. Repeat, Group, Upgrade and Clear act on the
+//!   selected factories. Other structures that upgrade, such as
+//!   extractors, get an Upgrade button.
+
+use std::fmt::Write;
+
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use sim::{CommandKind, Layer, StructureTypeId, UNIT_TYPES, UnitTypeId};
+
+use crate::camera::{RtsCamera, ground_at};
+use crate::demo::PLAYERS;
+use crate::select::{Selection, send};
+use crate::view::PLAYER_COLOURS;
+use crate::{Game, Options};
+
+/// Text colours.
+const DIM: Color = Color::srgb(0.6, 0.6, 0.6);
+const BRIGHT: Color = Color::srgb(0.92, 0.92, 0.92);
+const MASS: Color = Color::srgb(0.4, 0.9, 0.45);
+const ENERGY: Color = Color::srgb(1.0, 0.85, 0.25);
+const WARN: Color = Color::srgb(1.0, 0.3, 0.25);
+const PANEL: Color = Color::srgba(0.02, 0.03, 0.05, 0.78);
+const BUTTON: Color = Color::srgb(0.16, 0.19, 0.24);
+const BUTTON_LOCKED: Color = Color::srgb(0.1, 0.11, 0.13);
+const BUTTON_ON: Color = Color::srgb(0.2, 0.42, 0.3);
+/// Width of the resource bars, in pixels.
+const BAR_PX: f32 = 150.0;
+/// Height of the economy bar for one player, in pixels.
+pub const BAR_ROW_PX: f32 = 26.0;
+
+pub struct UiPlugin;
+
+impl Plugin for UiPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Placing>()
+            .init_resource::<UiPointer>()
+            .init_resource::<PanelKey>()
+            .add_systems(Startup, (spawn_top_bar, spawn_panels, spawn_ghost))
+            .add_systems(PostStartup, preplace)
+            .add_systems(
+                Update,
+                (track_pointer, click_buttons, place_structure)
+                    .chain()
+                    .in_set(UiInput),
+            )
+            .add_systems(
+                Update,
+                (
+                    update_top_bar,
+                    update_selection_panel,
+                    (rebuild_command_panel, update_command_panel).chain(),
+                    draw_ghost,
+                ),
+            );
+    }
+}
+
+/// Systems that read the pointer for the interface; world clicks run
+/// after them.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UiInput;
+
+/// Which player the viewer controls: blue with `--play`, none in the
+/// spectator demo, where orders go out as their owners.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct Control {
+    pub player: Option<u8>,
+}
+
+/// The pointer and the interface this frame.
+#[derive(Resource, Default)]
+pub struct UiPointer {
+    /// Over a panel.
+    pub over: bool,
+    /// A press this frame was used by the interface.
+    pub consumed: bool,
+}
+
+/// The structure being placed, if any, and where its ghost is.
+#[derive(Resource, Default)]
+pub struct Placing {
+    pub stype: Option<StructureTypeId>,
+    pub pos: Option<sim::Vec2>,
+}
+
+/// What a button does.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Build(StructureTypeId),
+    Queue(UnitTypeId),
+    Repeat,
+    Group,
+    Upgrade,
+    Clear,
+}
+
+/// Marks a panel that takes the pointer.
+#[derive(Component)]
+struct Panel;
+
+#[derive(Component)]
+struct CommandPanel;
+
+#[derive(Component)]
+struct SelectionText;
+
+/// Economy bar parts, by player.
+#[derive(Component)]
+enum Eco {
+    MassFill(usize),
+    EnergyFill(usize),
+    MassText(usize),
+    EnergyText(usize),
+    Info(usize),
+    Stall(usize),
+}
+
+/// Factory panel parts updated every frame.
+#[derive(Component)]
+enum Live {
+    Header,
+    Queue,
+    Count(UnitTypeId),
+    RepeatLabel,
+    UpgradeLabel,
+}
+
+/// The translucent box that shows where a structure would go.
+#[derive(Component)]
+struct Ghost;
+
+#[derive(Resource)]
+struct GhostMaterials {
+    valid: Handle<StandardMaterial>,
+    invalid: Handle<StandardMaterial>,
+}
+
+fn font(size: f32) -> TextFont {
+    TextFont {
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}
+
+/// The players the economy bar shows.
+fn shown_players(control: &Control) -> Vec<usize> {
+    match control.player {
+        Some(p) => vec![usize::from(p)],
+        None => (0..PLAYERS).collect(),
+    }
+}
+
+fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
+    let bar = |commands: &mut ChildSpawnerCommands, fill: Eco, colour: Color| {
+        commands
+            .spawn((
+                Node {
+                    width: px(BAR_PX),
+                    height: px(9),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.12, 0.13, 0.15)),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    Node {
+                        width: percent(0),
+                        height: percent(100),
+                        ..default()
+                    },
+                    BackgroundColor(colour),
+                    fill,
+                ));
+            });
+    };
+    commands
+        .spawn((
+            Panel,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(0),
+                left: px(0),
+                right: px(0),
+                padding: UiRect::axes(px(12), px(3)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(PANEL),
+        ))
+        .with_children(|top| {
+            for p in shown_players(&control) {
+                top.spawn(Node {
+                    height: px(BAR_ROW_PX - 6.0),
+                    align_items: AlignItems::Center,
+                    column_gap: px(10),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((
+                        Text::new(format!("Player {}", p + 1)),
+                        font(14.0),
+                        TextColor(PLAYER_COLOURS[p]),
+                        Node {
+                            width: px(70),
+                            ..default()
+                        },
+                    ));
+                    row.spawn((Text::new("Mass"), font(13.0), TextColor(MASS)));
+                    bar(row, Eco::MassFill(p), MASS);
+                    row.spawn((
+                        Text::default(),
+                        font(13.0),
+                        TextColor(BRIGHT),
+                        Eco::MassText(p),
+                        Node {
+                            width: px(215),
+                            ..default()
+                        },
+                    ));
+                    row.spawn((Text::new("Energy"), font(13.0), TextColor(ENERGY)));
+                    bar(row, Eco::EnergyFill(p), ENERGY);
+                    row.spawn((
+                        Text::default(),
+                        font(13.0),
+                        TextColor(BRIGHT),
+                        Eco::EnergyText(p),
+                        Node {
+                            width: px(240),
+                            ..default()
+                        },
+                    ));
+                    row.spawn((Text::default(), font(13.0), TextColor(DIM), Eco::Info(p)));
+                    row.spawn((Text::default(), font(14.0), TextColor(WARN), Eco::Stall(p)));
+                });
+            }
+        });
+}
+
+fn spawn_panels(mut commands: Commands) {
+    commands.spawn((
+        Panel,
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(10),
+            left: px(10),
+            width: px(330),
+            min_height: px(60),
+            padding: UiRect::all(px(8)),
+            ..default()
+        },
+        BackgroundColor(PANEL),
+        children![(
+            Text::default(),
+            font(13.0),
+            TextColor(BRIGHT),
+            SelectionText
+        )],
+    ));
+    commands.spawn((
+        Panel,
+        CommandPanel,
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(10),
+            left: px(350),
+            max_width: px(1240),
+            padding: UiRect::all(px(8)),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(5),
+            ..default()
+        },
+        BackgroundColor(PANEL),
+        Visibility::Hidden,
+    ));
+}
+
+fn spawn_ghost(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let ghost = |c: Color| StandardMaterial {
+        base_color: c.with_alpha(0.35),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    };
+    let materials = GhostMaterials {
+        valid: materials.add(ghost(Color::srgb(0.3, 1.0, 0.4))),
+        invalid: materials.add(ghost(Color::srgb(1.0, 0.25, 0.2))),
+    };
+    commands.spawn((
+        Ghost,
+        Mesh3d(meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)).translated_by(Vec3::Y * 0.5))),
+        MeshMaterial3d(materials.valid.clone()),
+        Transform::default(),
+        Visibility::Hidden,
+    ));
+    commands.insert_resource(materials);
+}
+
+/// `--ghost`: starts placing a structure, with its ghost on the first
+/// valid site for blue near the centre of the view.
+fn preplace(
+    mut placing: ResMut<Placing>,
+    options: Res<Options>,
+    rts: Res<RtsCamera>,
+    game: Res<Game>,
+) {
+    let Some(stype) = options.ghost else {
+        return;
+    };
+    placing.stype = Some(stype);
+    let mut spots: Vec<sim::Vec2> = (-8..=8)
+        .flat_map(|i| (-8..=8).map(move |j| sim::Vec2::new(i as f32, j as f32) * 20.0))
+        .collect();
+    spots.sort_by(|a, b| a.length().total_cmp(&b.length()));
+    let near = rts.focus + sim::Vec2::new(0.0, -80.0);
+    placing.pos = spots
+        .into_iter()
+        .map(|d| near + d)
+        .find(|&p| game.sim.check_site(0, stype, p).is_some())
+        .or(Some(near));
+}
+
+/// Notes whether the pointer is over a panel, and clears last frame's
+/// press.
+fn track_pointer(
+    mut pointer: ResMut<UiPointer>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    panels: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<Panel>>,
+) {
+    pointer.consumed = false;
+    pointer.over = false;
+    let Some(cursor) = window
+        .single()
+        .ok()
+        .and_then(Window::physical_cursor_position)
+    else {
+        return;
+    };
+    pointer.over = panels
+        .iter()
+        .any(|(node, t, vis)| vis.get() && node.contains_point(*t, cursor));
+}
+
+/// The owner of the selection, if the viewer may order it: blue with
+/// `--play`, and in the spectator demo the owner of the first selected
+/// unit or structure.
+fn selection_owner(game: &Game, selection: &Selection, control: &Control) -> Option<u8> {
+    if let Some(p) = control.player {
+        return Some(p);
+    }
+    let units = game.sim.units();
+    let s = game.sim.structures();
+    selection
+        .unit_rows(game)
+        .first()
+        .map(|&i| units.owners()[i])
+        .or_else(|| {
+            selection
+                .structure_rows(game)
+                .first()
+                .map(|&j| s.owners()[j])
+        })
+}
+
+/// Runs the action of the button under the cursor on a press.
+#[allow(clippy::too_many_arguments)]
+fn click_buttons(
+    mut pointer: ResMut<UiPointer>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    buttons: Query<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        &InheritedVisibility,
+        &Action,
+    )>,
+    mut selection: ResMut<Selection>,
+    mut placing: ResMut<Placing>,
+    mut game: ResMut<Game>,
+    control: Res<Control>,
+) {
+    let left = mouse.just_pressed(MouseButton::Left);
+    let right = mouse.just_pressed(MouseButton::Right);
+    if !left && !right {
+        return;
+    }
+    let Some(cursor) = window
+        .single()
+        .ok()
+        .and_then(Window::physical_cursor_position)
+    else {
+        return;
+    };
+    let Some(&action) = buttons
+        .iter()
+        .find(|(node, t, vis, _)| vis.get() && node.contains_point(**t, cursor))
+        .map(|(_, _, _, a)| a)
+    else {
+        return;
+    };
+    pointer.consumed = true;
+    let Some(player) = selection_owner(&game, &selection, &control) else {
+        return;
+    };
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let s = game.sim.structures();
+    let rows = selection.structure_rows(&game);
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|&&j| s.owners()[j] == player)
+        .map(|&j| s.handle_at(j))
+        .collect();
+    let factories: Vec<_> = rows
+        .iter()
+        .filter(|&&j| s.owners()[j] == player && s.types()[j].def().kind.is_factory())
+        .map(|&j| s.handle_at(j))
+        .collect();
+    let group = rows
+        .iter()
+        .find(|&&j| s.types()[j].def().kind.is_factory())
+        .and_then(|&j| game.sim.factory_groups().get(s.factories()[j].group));
+    let repeat = group.is_some_and(|g| g.repeat);
+    let queued: Vec<UnitTypeId> = group.map(|g| g.queue.clone()).unwrap_or_default();
+    let count = if shift { 5 } else { 1 };
+    let kind = match action {
+        Action::Build(t) => {
+            if left {
+                placing.stype = Some(t);
+            }
+            return;
+        }
+        Action::Queue(unit_type) if left => CommandKind::QueueUnits {
+            factories,
+            unit_type,
+            count,
+        },
+        Action::Queue(unit_type) => CommandKind::DequeueUnits {
+            factories,
+            unit_type,
+            count,
+        },
+        Action::Repeat => CommandKind::SetRepeat {
+            factories,
+            repeat: !repeat,
+        },
+        Action::Group => CommandKind::GroupFactories { factories },
+        Action::Upgrade => CommandKind::Upgrade { structures: mine },
+        Action::Clear => {
+            let mut types: Vec<UnitTypeId> = queued;
+            types.sort_unstable();
+            types.dedup();
+            for unit_type in types {
+                let kind = CommandKind::DequeueUnits {
+                    factories: factories.clone(),
+                    unit_type,
+                    count: sim::factories::MAX_QUEUE as u32,
+                };
+                send(&mut game, &mut selection, player, kind);
+            }
+            return;
+        }
+    };
+    send(&mut game, &mut selection, player, kind);
+}
+
+/// While placing: the ghost follows the cursor; a left-click orders the
+/// selected engineers to build there (Shift: queued, and placing goes
+/// on); a right-click or Escape stops.
+#[allow(clippy::too_many_arguments)]
+fn place_structure(
+    mut pointer: ResMut<UiPointer>,
+    mut placing: ResMut<Placing>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &Transform)>,
+    mut selection: ResMut<Selection>,
+    mut game: ResMut<Game>,
+    control: Res<Control>,
+) {
+    let Some(stype) = placing.stype else {
+        return;
+    };
+    let engineers: Vec<usize> = {
+        let units = game.sim.units();
+        selection
+            .unit_rows(&game)
+            .into_iter()
+            .filter(|&i| units.types()[i].def().is_engineer())
+            .collect()
+    };
+    if engineers.is_empty() || keys.just_pressed(KeyCode::Escape) {
+        placing.stype = None;
+        return;
+    }
+    let Some(cursor) = window.single().ok().and_then(Window::cursor_position) else {
+        return;
+    };
+    let (cam, transform) = *camera;
+    placing.pos = ground_at(cam, transform, cursor, game.sim.heightmap());
+    if pointer.over || pointer.consumed {
+        return;
+    }
+    if mouse.just_pressed(MouseButton::Right) {
+        placing.stype = None;
+        pointer.consumed = true;
+        return;
+    }
+    if !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    pointer.consumed = true;
+    let Some(pos) = placing.pos else {
+        return;
+    };
+    let Some(player) = selection_owner(&game, &selection, &control) else {
+        return;
+    };
+    let units = game.sim.units();
+    let builders: Vec<_> = engineers
+        .iter()
+        .filter(|&&i| units.owners()[i] == player)
+        .map(|&i| units.handle_at(i))
+        .collect();
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if game.sim.check_site(player, stype, pos).is_none() {
+        return;
+    }
+    send(
+        &mut game,
+        &mut selection,
+        player,
+        CommandKind::Build {
+            units: builders,
+            structure_type: stype,
+            pos,
+            queue: shift,
+        },
+    );
+    if !shift {
+        placing.stype = None;
+    }
+}
+
+/// Shows the ghost over the footprint the structure would take, green if
+/// the site is valid for the controlling player and red if not.
+fn draw_ghost(
+    placing: Res<Placing>,
+    game: Res<Game>,
+    selection: Res<Selection>,
+    control: Res<Control>,
+    materials: Res<GhostMaterials>,
+    ghost: Single<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        With<Ghost>,
+    >,
+    mut gizmos: Gizmos,
+) {
+    let (mut transform, mut visibility, mut material) = ghost.into_inner();
+    let (Some(stype), Some(pos)) = (placing.stype, placing.pos) else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let player = selection_owner(&game, &selection, &control).unwrap_or(0);
+    let def = stype.def();
+    let site = game.sim.check_site(player, stype, pos);
+    let (lo, hi) = match site {
+        Some(fp) => fp.bounds(),
+        None => {
+            let half = sim::Vec2::new(def.size_m(), def.size_m()) * 0.5;
+            (pos - half, pos + half)
+        }
+    };
+    let map = game.sim.heightmap();
+    let centre = (lo + hi) * 0.5;
+    let corners = [
+        lo,
+        hi,
+        sim::Vec2::new(lo.x, hi.y),
+        sim::Vec2::new(hi.x, lo.y),
+    ];
+    let ground = corners.map(|c| map.sample(c));
+    let bottom = ground.iter().copied().fold(f32::INFINITY, f32::min) - 1.0;
+    let top = ground.iter().copied().fold(f32::NEG_INFINITY, f32::max) + def.height;
+    let size = hi - lo;
+    *transform = Transform::from_translation(Vec3::new(centre.x, bottom, -centre.y))
+        .with_scale(Vec3::new(size.x, top - bottom, size.y));
+    *visibility = Visibility::Visible;
+    material.0 = if site.is_some() {
+        materials.valid.clone()
+    } else {
+        materials.invalid.clone()
+    };
+    let colour = if site.is_some() {
+        Color::srgb(0.4, 1.0, 0.5)
+    } else {
+        Color::srgb(1.0, 0.35, 0.3)
+    };
+    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    gizmos.rect(
+        Isometry3d::new(Vec3::new(centre.x, top - def.height + 0.5, -centre.y), flat),
+        Vec2::new(size.x, size.y),
+        colour,
+    );
+}
+
+fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Option<&mut Text>)>) {
+    for (part, node, text) in &mut parts {
+        let p = match part {
+            Eco::MassFill(p)
+            | Eco::EnergyFill(p)
+            | Eco::MassText(p)
+            | Eco::EnergyText(p)
+            | Eco::Info(p)
+            | Eco::Stall(p) => *p,
+        };
+        let Some(e) = game.sim.economy().player(p as u8) else {
+            continue;
+        };
+        match (part, node, text) {
+            (Eco::MassFill(_), Some(mut n), _) => {
+                n.width = percent(100.0 * e.mass / e.mass_capacity.max(1.0));
+            }
+            (Eco::EnergyFill(_), Some(mut n), _) => {
+                n.width = percent(100.0 * e.energy / e.energy_capacity.max(1.0));
+            }
+            (Eco::MassText(_), _, Some(mut t)) => {
+                t.0 = format!(
+                    "{:.0} / {:.0}  +{:.1}  -{:.1}/s",
+                    e.mass, e.mass_capacity, e.mass_income, e.mass_expense
+                );
+            }
+            (Eco::EnergyText(_), _, Some(mut t)) => {
+                t.0 = format!(
+                    "{:.0} / {:.0}  +{:.0}  -{:.0}/s",
+                    e.energy, e.energy_capacity, e.energy_income, e.energy_expense
+                );
+            }
+            (Eco::Info(_), _, Some(mut t)) => {
+                t.0 = format!(
+                    "efficiency {:.0}%   units {} / {}   structures {} / {}",
+                    e.efficiency * 100.0,
+                    e.units,
+                    sim::UNIT_CAP,
+                    e.structures,
+                    sim::STRUCTURE_CAP
+                );
+            }
+            (Eco::Stall(_), _, Some(mut t)) => {
+                let mass = e.mass_demand > 0.0 && e.mass <= 1.0 && e.mass_demand > e.mass_income;
+                let energy =
+                    e.energy_demand > 0.0 && e.energy <= 1.0 && e.energy_demand > e.energy_income;
+                t.0 = match (e.stalled(), mass, energy) {
+                    (false, _, _) => String::new(),
+                    (true, true, true) => "STALL: mass and energy".into(),
+                    (true, false, true) => "STALL: energy".into(),
+                    _ => "STALL: mass".into(),
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Summarises the selection: unit counts by type, or a structure's state.
+fn update_selection_panel(
+    game: Res<Game>,
+    selection: Res<Selection>,
+    mut text: Single<&mut Text, With<SelectionText>>,
+) {
+    let s = &mut text.0;
+    s.clear();
+    let units = game.sim.units();
+    let rows = selection.unit_rows(&game);
+    let structures = game.sim.structures();
+    let srows = selection.structure_rows(&game);
+    if rows.is_empty() && srows.is_empty() {
+        s.push_str("Nothing selected.\nLeft-click or drag to select.");
+        return;
+    }
+    if !rows.is_empty() {
+        let mut counts = [0usize; UNIT_TYPES.len()];
+        let mut health = 0.0;
+        let mut max = 0.0;
+        let mut working = 0;
+        for &i in &rows {
+            let t = units.types()[i];
+            counts[usize::from(t.0)] += 1;
+            health += units.health()[i];
+            max += t.def().health;
+            working += usize::from(!units.work()[i].is_idle());
+        }
+        let _ = writeln!(
+            s,
+            "{} units, health {:.0}%",
+            rows.len(),
+            100.0 * health / max
+        );
+        let mut listed = 0;
+        for (k, &n) in counts.iter().enumerate() {
+            if n > 0 && listed < 6 {
+                let _ = writeln!(s, "  {n} x {}", UNIT_TYPES[k].name);
+                listed += 1;
+            }
+        }
+        let engineers = rows
+            .iter()
+            .filter(|&&i| units.types()[i].def().is_engineer())
+            .count();
+        if engineers > 0 {
+            let _ = write!(s, "{engineers} engineers, {working} working");
+        }
+        return;
+    }
+    let j = srows[0];
+    let def = structures.types()[j].def();
+    if srows.len() > 1 {
+        let _ = writeln!(s, "{} structures; first:", srows.len());
+    }
+    let _ = writeln!(
+        s,
+        "{}   health {:.0} / {:.0}",
+        def.name,
+        structures.health()[j],
+        def.health
+    );
+    let build = structures.build_progress()[j];
+    if build < 1.0 {
+        let _ = writeln!(s, "under construction: {:.0}%", build * 100.0);
+    }
+    if let Some(u) = structures.upgrades()[j] {
+        let _ = writeln!(s, "upgrading: {:.0}%", u * 100.0);
+    }
+    if def.mass_income > 0.0 || def.energy_income > 0.0 {
+        let _ = writeln!(
+            s,
+            "produces {:.0} mass/s, {:.0} energy/s",
+            def.mass_income, def.energy_income
+        );
+    }
+    if def.mass_storage > 0.0 || def.energy_storage > 0.0 {
+        let _ = writeln!(
+            s,
+            "stores {:.0} mass, {:.0} energy",
+            def.mass_storage, def.energy_storage
+        );
+    }
+    if let Some(w) = def.weapons.first() {
+        let _ = writeln!(s, "weapon range {:.0} m, {:.0} dps", w.range, w.dps());
+    }
+}
+
+/// What the command panel shows; it is rebuilt when this changes.
+#[derive(Resource, Default, Clone, PartialEq, Debug)]
+enum PanelKey {
+    #[default]
+    None,
+    Build {
+        tier: u8,
+    },
+    Factory {
+        layer: Layer,
+        upgrade: Option<StructureTypeId>,
+    },
+    Upgrade {
+        to: StructureTypeId,
+    },
+}
+
+/// The panel the selection calls for: the build menu for engineers, the
+/// factory panel for factories, an upgrade button for other structures
+/// that upgrade.
+fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey {
+    let units = game.sim.units();
+    let s = game.sim.structures();
+    let owner = selection_owner(game, selection, control);
+    let own = |o: u8| owner == Some(o);
+    let tier = selection
+        .unit_rows(game)
+        .into_iter()
+        .filter(|&i| own(units.owners()[i]) && units.types()[i].def().is_engineer())
+        .map(|i| units.types()[i].def().tier)
+        .max();
+    if let Some(tier) = tier {
+        return PanelKey::Build { tier };
+    }
+    if !selection.ids.is_empty() {
+        return PanelKey::None;
+    }
+    let rows: Vec<usize> = selection
+        .structure_rows(game)
+        .into_iter()
+        .filter(|&j| own(s.owners()[j]) && s.is_complete(j))
+        .collect();
+    let Some(&first) = rows.first() else {
+        return PanelKey::None;
+    };
+    let def = s.types()[first].def();
+    let upgrade = rows.iter().find_map(|&j| s.types()[j].def().upgrade_to);
+    match def.kind.builds() {
+        Some(layer) => PanelKey::Factory { layer, upgrade },
+        None => def
+            .upgrade_to
+            .map_or(PanelKey::None, |to| PanelKey::Upgrade { to }),
+    }
+}
+
+fn button(
+    parent: &mut ChildSpawnerCommands,
+    action: Action,
+    label: &str,
+    cost: Option<(f32, f32)>,
+) {
+    parent
+        .spawn((
+            action,
+            Node {
+                width: px(104),
+                min_height: px(38),
+                padding: UiRect::all(px(4)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+            BackgroundColor(BUTTON),
+            BorderColor::all(Color::srgb(0.3, 0.34, 0.4)),
+        ))
+        .with_children(|b| {
+            b.spawn((Text::new(label), font(12.0), TextColor(BRIGHT)));
+            if let Some((mass, energy)) = cost {
+                b.spawn((
+                    Text::new(format!("{mass:.0} m  {energy:.0} e")),
+                    font(11.0),
+                    TextColor(DIM),
+                ));
+            }
+            if let Action::Queue(t) = action {
+                b.spawn((
+                    Text::default(),
+                    font(12.0),
+                    TextColor(Color::srgb(0.5, 0.9, 1.0)),
+                    Live::Count(t),
+                ));
+            }
+        });
+}
+
+fn rebuild_command_panel(
+    mut commands: Commands,
+    game: Res<Game>,
+    selection: Res<Selection>,
+    control: Res<Control>,
+    mut key: ResMut<PanelKey>,
+    panel: Single<(Entity, &mut Visibility), With<CommandPanel>>,
+) {
+    let new = panel_for(&game, &selection, &control);
+    if *key == new {
+        return;
+    }
+    *key = new.clone();
+    let (entity, mut visibility) = panel.into_inner();
+    commands.entity(entity).despawn_children();
+    *visibility = if new == PanelKey::None {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    let row = || Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: px(5),
+        row_gap: px(5),
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    commands.entity(entity).with_children(|panel| match new {
+        PanelKey::None => {}
+        PanelKey::Build { tier } => {
+            panel.spawn((
+                Text::new(format!(
+                    "Build (engineers up to T{tier}): click, then left-click to place; \
+                     Shift queues"
+                )),
+                font(13.0),
+                TextColor(BRIGHT),
+            ));
+            for t in 1..=tier {
+                panel.spawn(row()).with_children(|r| {
+                    r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
+                    for stype in StructureTypeId::buildable().filter(|s| s.def().tier == t) {
+                        let def = stype.def();
+                        button(
+                            r,
+                            Action::Build(stype),
+                            def.name,
+                            Some((def.mass, def.energy)),
+                        );
+                    }
+                });
+            }
+        }
+        PanelKey::Factory { layer, upgrade } => {
+            panel.spawn((
+                Text::default(),
+                font(13.0),
+                TextColor(BRIGHT),
+                Live::Header,
+                Node {
+                    max_width: px(1220),
+                    ..default()
+                },
+            ));
+            for t in 1..=3u8 {
+                panel.spawn(row()).with_children(|r| {
+                    r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
+                    for (k, def) in UNIT_TYPES.iter().enumerate() {
+                        if def.layer == layer && def.tier == t {
+                            let id = UnitTypeId(k as u8);
+                            button(r, Action::Queue(id), def.name, Some((def.mass, def.energy)));
+                        }
+                    }
+                });
+            }
+            panel.spawn(row()).with_children(|r| {
+                r.spawn((
+                    Action::Repeat,
+                    Node {
+                        padding: UiRect::axes(px(8), px(5)),
+                        ..default()
+                    },
+                    BackgroundColor(BUTTON),
+                    children![(
+                        Text::default(),
+                        font(12.0),
+                        TextColor(BRIGHT),
+                        Live::RepeatLabel
+                    )],
+                ));
+                for (action, label) in [
+                    (Action::Group, "Group selected"),
+                    (Action::Clear, "Clear queue"),
+                ] {
+                    r.spawn((
+                        action,
+                        Node {
+                            padding: UiRect::axes(px(8), px(5)),
+                            ..default()
+                        },
+                        BackgroundColor(BUTTON),
+                        children![(Text::new(label), font(12.0), TextColor(BRIGHT))],
+                    ));
+                }
+                if upgrade.is_some() {
+                    r.spawn((
+                        Action::Upgrade,
+                        Node {
+                            padding: UiRect::axes(px(8), px(5)),
+                            ..default()
+                        },
+                        BackgroundColor(BUTTON),
+                        children![(
+                            Text::default(),
+                            font(12.0),
+                            TextColor(BRIGHT),
+                            Live::UpgradeLabel
+                        )],
+                    ));
+                }
+            });
+            panel.spawn((
+                Text::default(),
+                font(12.0),
+                TextColor(Color::srgb(0.75, 0.85, 0.95)),
+                Live::Queue,
+                Node {
+                    max_width: px(1220),
+                    ..default()
+                },
+            ));
+        }
+        PanelKey::Upgrade { to } => {
+            let def = to.def();
+            panel.spawn(row()).with_children(|r| {
+                r.spawn((
+                    Action::Upgrade,
+                    Node {
+                        padding: UiRect::axes(px(8), px(5)),
+                        ..default()
+                    },
+                    BackgroundColor(BUTTON),
+                    children![(
+                        Text::new(format!(
+                            "Upgrade to {} ({:.0} m {:.0} e, {:.0} s)",
+                            def.name, def.mass, def.energy, def.upgrade_secs
+                        )),
+                        font(12.0),
+                        TextColor(BRIGHT)
+                    )],
+                ));
+            });
+        }
+    });
+}
+
+/// Updates the factory panel: the group's state and queue, queue counts
+/// on the buttons, and the repeat and upgrade labels. Buttons for units
+/// above the group's tier are dimmed; their orders wait for an upgrade.
+#[allow(clippy::type_complexity)]
+fn update_command_panel(
+    game: Res<Game>,
+    selection: Res<Selection>,
+    key: Res<PanelKey>,
+    mut live: Query<(&Live, &mut Text)>,
+    mut buttons: Query<(&Action, &mut BackgroundColor)>,
+) {
+    let PanelKey::Factory { .. } = *key else {
+        return;
+    };
+    let s = game.sim.structures();
+    let rows = selection.structure_rows(&game);
+    let Some(&first) = rows.iter().find(|&&j| s.types()[j].def().kind.is_factory()) else {
+        return;
+    };
+    let gid = s.factories()[first].group;
+    let Some(group) = game.sim.factory_groups().get(gid) else {
+        return;
+    };
+    let members: Vec<usize> = (0..s.len())
+        .filter(|&j| s.factories()[j].group == gid && s.owners()[j] == s.owners()[first])
+        .collect();
+    let top_tier = members
+        .iter()
+        .filter(|&&j| s.is_complete(j))
+        .map(|&j| s.types()[j].def().tier)
+        .max()
+        .unwrap_or(0);
+    let def = s.types()[first].def();
+    for (live, mut text) in &mut live {
+        let t = &mut text.0;
+        match live {
+            Live::Header => {
+                t.clear();
+                let _ = write!(
+                    t,
+                    "{} group {gid}: {} factories, top tier T{top_tier}. Left-click queues \
+                     (Shift: 5), right-click removes; right-click the ground for a rally point.",
+                    if def.kind.builds() == Some(Layer::Air) {
+                        "Air"
+                    } else {
+                        "Land"
+                    },
+                    members.len(),
+                );
+                t.push('\n');
+                for (k, &j) in members.iter().enumerate().take(10) {
+                    let f = &s.factories()[j];
+                    let tier = s.types()[j].def().tier;
+                    let sep = if k > 0 { "  |  " } else { "" };
+                    let _ = match (s.upgrades()[j], f.current) {
+                        (Some(u), _) => write!(t, "{sep}T{tier} upgrading {:.0}%", u * 100.0),
+                        (None, Some(c)) => write!(
+                            t,
+                            "{sep}T{tier} {} {:.0}%",
+                            c.def().name,
+                            f.progress * 100.0
+                        ),
+                        (None, None) if !s.is_complete(j) => write!(t, "{sep}T{tier} being built"),
+                        (None, None) => write!(t, "{sep}T{tier} idle"),
+                    };
+                }
+                if members.len() > 10 {
+                    t.push_str("  |  ...");
+                }
+            }
+            Live::Queue => {
+                t.clear();
+                let _ = write!(t, "Queue ({}): ", group.queue.len());
+                let mut runs: Vec<(UnitTypeId, usize)> = Vec::new();
+                for &u in &group.queue {
+                    match runs.last_mut() {
+                        Some((last, n)) if *last == u => *n += 1,
+                        _ => runs.push((u, 1)),
+                    }
+                }
+                for (k, (u, n)) in runs.iter().enumerate().take(12) {
+                    let _ = write!(t, "{}{} x{n}", if k > 0 { ", " } else { "" }, u.def().name);
+                }
+                if runs.len() > 12 {
+                    t.push_str(", ...");
+                }
+                if group.queue.is_empty() {
+                    t.push_str("empty");
+                }
+            }
+            Live::Count(u) => {
+                let n = group.queue.iter().filter(|&&q| q == *u).count();
+                t.clear();
+                if n > 0 {
+                    let _ = write!(t, "queued {n}");
+                }
+            }
+            Live::RepeatLabel => {
+                t.clear();
+                let _ = write!(t, "Repeat: {}", if group.repeat { "on" } else { "off" });
+            }
+            Live::UpgradeLabel => {
+                t.clear();
+                let next = rows.iter().find_map(|&j| s.types()[j].def().upgrade_to);
+                if let Some(to) = next {
+                    let d = to.def();
+                    let _ = write!(
+                        t,
+                        "Upgrade to T{} ({:.0} m {:.0} e, {:.0} s)",
+                        d.tier, d.mass, d.energy, d.upgrade_secs
+                    );
+                }
+            }
+        }
+    }
+    for (action, mut bg) in &mut buttons {
+        bg.0 = match action {
+            Action::Queue(u) if u.def().tier > top_tier => BUTTON_LOCKED,
+            Action::Repeat if group.repeat => BUTTON_ON,
+            _ => BUTTON,
+        };
+    }
+}

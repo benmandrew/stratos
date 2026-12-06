@@ -213,6 +213,130 @@ impl SpatialGrid {
     }
 }
 
+/// Side of a structure-grid cell, in metres. Structures are few and up to
+/// 320 m across, and weapon ranges reach 1 km, so cells are coarser than
+/// the unit grid's.
+pub const STRUCTURE_CELL_M: f32 = 128.0;
+
+/// Targetable structures by grid cell, for target searches and hit tests.
+/// A structure is listed in every cell its footprint overlaps. Rebuilt
+/// every tick from the structure columns, in dense-row order, so queries
+/// visit structures in a fixed order. Derived data, not hashed.
+#[derive(Clone, Debug)]
+pub struct StructureGrid {
+    cols: u32,
+    rows: u32,
+    inv_cell: f32,
+    starts: Vec<u32>,
+    /// Dense structure row of each entry.
+    pub entries: Vec<u32>,
+    /// The first grid cell (column, row) each entry's structure covers,
+    /// for visiting each structure once per query.
+    first: Vec<(u32, u32)>,
+    /// Scratch: (cell range) per structure.
+    spans: Vec<Option<(u32, u32, u32, u32)>>,
+}
+
+impl StructureGrid {
+    pub fn new(extent: Vec2) -> Self {
+        let cols = (extent.x / STRUCTURE_CELL_M) as u32 + 1;
+        let rows = (extent.y / STRUCTURE_CELL_M) as u32 + 1;
+        Self {
+            cols,
+            rows,
+            inv_cell: 1.0 / STRUCTURE_CELL_M,
+            starts: vec![0; cols as usize * rows as usize + 1],
+            entries: Vec::new(),
+            first: Vec::new(),
+            spans: Vec::new(),
+        }
+    }
+
+    fn col_row(&self, p: Vec2) -> (u32, u32) {
+        let c = ((p.x.max(0.0) * self.inv_cell) as u32).min(self.cols - 1);
+        let r = ((p.y.max(0.0) * self.inv_cell) as u32).min(self.rows - 1);
+        (c, r)
+    }
+
+    /// Lists every structure for which `include(row)` holds, by the cells
+    /// its rectangle `bounds(row)` overlaps.
+    pub fn rebuild(
+        &mut self,
+        n: usize,
+        bounds: impl Fn(usize) -> (Vec2, Vec2),
+        include: impl Fn(usize) -> bool,
+    ) {
+        self.spans.clear();
+        self.starts.fill(0);
+        for i in 0..n {
+            if !include(i) {
+                self.spans.push(None);
+                continue;
+            }
+            let (lo, hi) = bounds(i);
+            let (c0, r0) = self.col_row(lo);
+            let (c1, r1) = self.col_row(hi);
+            self.spans.push(Some((c0, r0, c1, r1)));
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    self.starts[(r * self.cols + c) as usize + 1] += 1;
+                }
+            }
+        }
+        let mut acc = 0;
+        for s in &mut self.starts {
+            acc += *s;
+            *s = acc;
+        }
+        let total = acc as usize;
+        self.entries.resize(total, 0);
+        self.first.resize(total, (0, 0));
+        for (i, span) in self.spans.iter().enumerate() {
+            let Some((c0, r0, c1, r1)) = *span else {
+                continue;
+            };
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let k = (r * self.cols + c) as usize;
+                    let at = self.starts[k] as usize;
+                    self.starts[k] += 1;
+                    self.entries[at] = i as u32;
+                    self.first[at] = (c0, r0);
+                }
+            }
+        }
+        let n = self.starts.len();
+        self.starts.copy_within(0..n - 1, 1);
+        self.starts[0] = 0;
+    }
+
+    /// Calls `f(row)` once for each listed structure whose rectangle may
+    /// lie within `reach` of `p` (every structure in the cells overlapping
+    /// the square of half-side `reach`), in a fixed order.
+    pub fn for_each_near(&self, p: Vec2, reach: f32, mut f: impl FnMut(usize)) {
+        let (c0, r0) = self.col_row(p - Vec2::new(reach, reach));
+        let (c1, r1) = self.col_row(p + Vec2::new(reach, reach));
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let k = (r * self.cols + c) as usize;
+                for e in self.starts[k] as usize..self.starts[k + 1] as usize {
+                    // A structure spanning several cells is visited from
+                    // the first cell of the query it covers.
+                    let (fc, fr) = self.first[e];
+                    if fc.max(c0) == c && fr.max(r0) == r {
+                        f(self.entries[e] as usize);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether no structure is listed.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Turns counts into exclusive prefix sums in place, in parallel chunks.
 fn prefix_sum(v: &mut [u32]) {
     let sums: Vec<u32> = v

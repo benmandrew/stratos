@@ -76,6 +76,16 @@ A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell 
 - **Damage.** Queued as events and resolved in phase 6. A unit at zero health dies there and leaves a wreck.
 - **Cost.** At 16,000 units in two opposing forces, with up to 4,373 projectiles in flight, the mean tick is 4.8 ms on 8 threads and the worst 51 ms (`cargo run --release -p sim --example bench`). The worst tick is the route planner when many orders arrive at once.
 
+## Economy and building
+
+- **Economy phase.** Phase 7 adds income, sums each player's demand, computes the efficiency per resource as min(1, (stored + income) / demand), and drains every consumer at the lower efficiency, in a fixed order.
+- **Structures.** Typed, with health, build progress and upgrade progress. A site under construction exists from placement with partial health and blocks the navigation grid. `Sim::check_site` validates footprint, deposit and cap for both commands and the UI ghost.
+- **Engineers.** Each engineer holds one job (build, repair, reclaim, area reclaim, patrol reclaim) and walks into range before working. Co-building rates add.
+- **Factories.** A factory group owns one queue; each idle member takes the next item its tier allows. Factories spread their exit points so new units do not stack.
+- **Replanning.** A structure change invalidates cached flow fields in the sectors it touches, and replans only the group routes through those sectors.
+- **Maps.** The test-map generator places mass deposits symmetrically for 2 to 8 start positions: a cluster near each base and contested ones between.
+- **Cost.** In the economy benchmark (8 players with about 150 structures each, engineers working, and the 16,000-unit combat load) the mean tick is 5.8 ms and the economy phase 34 µs.
+
 ## Wrecks
 
 Wrecks have their own dense storage and need no per-tick update. Each wreck holds a mass value that drains as engineers reclaim it. Wrecks do not block movement or fire, so a death never changes the navigation grid.

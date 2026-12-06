@@ -9,7 +9,7 @@ use bevy::ui::IsDefaultUiCamera;
 use bevy::window::PrimaryWindow;
 use sim::Heightmap;
 
-use crate::{Game, Options, StartZoom, VIEW_SIZE, to_ground};
+use crate::{Focus, Game, Options, StartZoom, VIEW_SIZE, to_ground};
 
 /// Closest and farthest camera distances from the focus point, in metres.
 pub const MIN_DIST: f32 = 60.0;
@@ -94,8 +94,11 @@ fn spawn_camera(
             dist: 12_500.0,
         },
         StartZoom::Close => RtsCamera {
-            focus: game.demo.hotspot().unwrap_or(extent * 0.5),
-            dist: 450.0,
+            focus: match options.focus {
+                Focus::Base => game.demo.players[0].base - sim::Vec2::new(0.0, 60.0),
+                Focus::Hotspot => game.demo.hotspot().unwrap_or(extent * 0.5),
+            },
+            dist: options.distance,
         },
     };
     let mut camera = commands.spawn((

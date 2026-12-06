@@ -7,9 +7,11 @@
 //! whole or in part, and never panics.
 
 use crate::math::Vec2;
+use crate::structure_types::StructureTypeId;
 use crate::structures::StructureHandle;
 use crate::unit_types::UnitTypeId;
-use crate::units::UnitHandle;
+use crate::units::{Target, UnitHandle};
+use crate::wrecks::WreckHandle;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command {
@@ -47,14 +49,110 @@ pub enum CommandKind {
         units: Vec<UnitHandle>,
         target: Vec2,
     },
-    /// Close in on one enemy unit and fire at it. The units move towards
-    /// it until it is in range of a weapon that can hit it, and follow it
-    /// if it moves. Weapons that cannot hit it fire at will. Ignored if
-    /// the target is dead, stale or the player's own; the units stop when
-    /// it dies.
+    /// Close in on one enemy unit or structure and fire at it. The units
+    /// move towards it until it is in range of a weapon that can hit it,
+    /// and follow a unit if it moves. Weapons that cannot hit it fire at
+    /// will. Ignored if the target is dead, stale or the player's own; the
+    /// units stop when it dies. Move orders clear engineers' jobs.
     Attack {
         units: Vec<UnitHandle>,
-        target: UnitHandle,
+        target: Target,
+    },
+    /// Stop: clear move orders and engineers' jobs.
+    Stop { units: Vec<UnitHandle> },
+    /// Engineers build a structure of a type centred on `pos`, after the
+    /// jobs they hold if `queue` is set, otherwise instead of them.
+    /// Extractors snap to the nearest deposit within
+    /// [`DEPOSIT_SNAP_M`](crate::sim::DEPOSIT_SNAP_M). Refused if the type
+    /// is not buildable, the footprint is off the map, on blocked terrain,
+    /// over another structure or (for anything but an extractor) over a
+    /// deposit, or the player is at the structure cap. Engineers of a
+    /// lower tier than the type are skipped. Engineers given the same
+    /// build co-build it.
+    Build {
+        units: Vec<UnitHandle>,
+        structure_type: StructureTypeId,
+        pos: Vec2,
+        queue: bool,
+    },
+    /// Engineers repair a unit or structure of the player's, or help build
+    /// an unfinished one.
+    Repair {
+        units: Vec<UnitHandle>,
+        target: Target,
+        queue: bool,
+    },
+    /// Engineers reclaim a wreck's mass.
+    Reclaim {
+        units: Vec<UnitHandle>,
+        wreck: WreckHandle,
+        queue: bool,
+    },
+    /// Engineers reclaim every wreck within `radius` metres of `centre`
+    /// (at most [`MAX_AREA_RADIUS_M`](crate::sim::MAX_AREA_RADIUS_M)).
+    AreaReclaim {
+        units: Vec<UnitHandle>,
+        centre: Vec2,
+        radius: f32,
+        queue: bool,
+    },
+    /// Engineers patrol between where each stands and `to`, reclaiming
+    /// wrecks they pass.
+    PatrolReclaim {
+        units: Vec<UnitHandle>,
+        to: Vec2,
+        queue: bool,
+    },
+    /// Add `count` units of a type to the queue of the factory group of
+    /// each listed factory, spread over the groups: each item goes to the
+    /// group with the fewest queued items whose factories can build the
+    /// type's layer, ties to the lower group ID. Groups are capped at
+    /// [`MAX_QUEUE`](crate::factories::MAX_QUEUE) items.
+    QueueUnits {
+        factories: Vec<StructureHandle>,
+        unit_type: UnitTypeId,
+        count: u32,
+    },
+    /// Remove up to `count` units of a type from the back of the listed
+    /// factories' group queues.
+    DequeueUnits {
+        factories: Vec<StructureHandle>,
+        unit_type: UnitTypeId,
+        count: u32,
+    },
+    /// Turn repeat on or off for the listed factories' groups.
+    SetRepeat {
+        factories: Vec<StructureHandle>,
+        repeat: bool,
+    },
+    /// Put the listed factories in one new group, whose queue joins their
+    /// old groups' queues in group order.
+    GroupFactories { factories: Vec<StructureHandle> },
+    /// Move the listed factories into the group of `group_of`.
+    JoinGroup {
+        factories: Vec<StructureHandle>,
+        group_of: StructureHandle,
+    },
+    /// Give each listed factory a group of its own, with an empty queue.
+    LeaveGroup { factories: Vec<StructureHandle> },
+    /// Set where the listed factories send new units.
+    SetRally {
+        structures: Vec<StructureHandle>,
+        pos: Vec2,
+    },
+    /// Upgrade the listed factories and extractors to their next tier. A
+    /// busy factory finishes its current unit first.
+    Upgrade { structures: Vec<StructureHandle> },
+    /// For each listed structure: remove it if unfinished, else stop its
+    /// upgrade, else drop the unit its factory is building. The resources
+    /// spent come back, up to the caps.
+    Cancel { structures: Vec<StructureHandle> },
+    /// Debug: place a finished structure of a type for the player, centred
+    /// on `pos`, with the same checks as [`Build`](Self::Build) but no
+    /// engineer, cost or tier.
+    DebugStructure {
+        structure_type: StructureTypeId,
+        pos: Vec2,
     },
     /// Debug: spawn one unit of a type for the player at a point, clamped
     /// to the map. A land unit on a cell it cannot stand in moves to the
@@ -62,10 +160,10 @@ pub enum CommandKind {
     DebugSpawn { pos: Vec2, unit_type: UnitTypeId },
     /// Debug: destroy units the player owns. Each leaves a wreck.
     DebugKill { units: Vec<UnitHandle> },
-    /// Debug: place a structure for the player, centred on `pos`, of
+    /// Debug: place an obstacle for the player, centred on `pos`, of
     /// `size` metres rounded to whole navigation cells (1 to 32 cells a
     /// side). Refused if it would overlap another structure. Land units
-    /// under it move to the nearest open cell.
+    /// under it move to the nearest open cell. Obstacles cannot be hit.
     DebugPlaceStructure { pos: Vec2, size: Vec2 },
     /// Debug: remove structures the player owns.
     DebugRemoveStructure { structures: Vec<StructureHandle> },

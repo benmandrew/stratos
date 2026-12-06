@@ -1,17 +1,28 @@
-//! Selection and orders. Any player's units can be selected, for
-//! inspection. A right-click orders the selected units, through the command
-//! log, as their owners; the order takes effect on the next tick. On the
-//! ground it is a move; on a unit, an attack on it by the selected units of
-//! other players. Pressing Q first, or holding Ctrl, makes it an
-//! attack-move.
+//! Selection and orders. In the spectator demo any player's units and
+//! structures can be selected, and orders go through the command log as
+//! their owners. With `--play` only blue's can be selected. Orders take
+//! effect on the next tick.
+//!
+//! A left-click selects the unit nearest the cursor, or else the
+//! structure under it; a drag selects the units in the box, or else the
+//! structures. Shift adds to the selection.
+//!
+//! A right-click with units selected gives the order that fits what is
+//! under the cursor: a wreck is reclaimed by the engineers; an unfinished
+//! or damaged own structure is built or repaired by them; an enemy unit or
+//! structure is attacked; the ground is a move. Q (or Ctrl held) makes the
+//! next order an attack-move, R an area reclaim round the point and T a
+//! patrol that reclaims on the way. Shift queues engineer jobs. With only
+//! structures selected, a right-click sets the factories' rally point.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use sim::{Command, CommandKind};
+use sim::{Command, CommandKind, Target};
 
 use crate::camera::{RtsCamera, ground_at};
+use crate::ui::{Control, Placing, UiInput, UiPointer};
 use crate::view::{ICON_PX, PLAYER_COLOURS, drawn_position};
 use crate::{Game, Options, to_world};
 
@@ -22,6 +33,8 @@ const CLICK_PX: f32 = 14.0;
 /// Command sequence numbers for the viewer's own orders start here, so
 /// they sort after the scripted players' orders in the same tick and win.
 const USER_SEQ_BASE: u32 = 1 << 31;
+/// Radius of an area reclaim, in metres.
+pub const AREA_RECLAIM_M: f32 = 120.0;
 
 pub struct SelectPlugin;
 
@@ -32,20 +45,73 @@ impl Plugin for SelectPlugin {
             .add_systems(PostStartup, preselect)
             .add_systems(
                 Update,
-                (select_units, arm_attack_move, order_units, draw_selection),
+                (
+                    (select_units, arm_modes, order_units).after(UiInput),
+                    draw_selection,
+                ),
             );
     }
 }
 
-/// Selected units, by simulation entity ID.
+/// What the next right-click does, armed by a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    AttackMove,
+    AreaReclaim,
+    PatrolReclaim,
+}
+
+/// Selected units and structures, by simulation entity ID.
 #[derive(Resource, Default)]
 pub struct Selection {
     pub ids: HashSet<u64>,
+    pub structures: BTreeSet<u64>,
     drag_start: Option<Vec2>,
     /// Orders issued so far, for sequence numbers and the HUD.
     pub orders: u32,
-    /// Q was pressed: the next right-click is an attack-move.
-    pub attack_move: bool,
+    /// The armed order for the next right-click.
+    pub mode: Option<Mode>,
+}
+
+impl Selection {
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty() && self.structures.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.structures.clear();
+    }
+
+    /// Dense rows of the selected units, in row order.
+    pub fn unit_rows(&self, game: &Game) -> Vec<usize> {
+        let units = game.sim.units();
+        (0..units.len())
+            .filter(|&i| self.ids.contains(&units.ids()[i].0))
+            .collect()
+    }
+
+    /// Dense rows of the selected structures, in row order.
+    pub fn structure_rows(&self, game: &Game) -> Vec<usize> {
+        let s = game.sim.structures();
+        (0..s.len())
+            .filter(|&j| self.structures.contains(&s.ids()[j].0))
+            .collect()
+    }
+}
+
+/// Inserts an order from the viewer for the next tick.
+pub fn send(game: &mut Game, selection: &mut Selection, player: u8, kind: CommandKind) {
+    let cmd = Command {
+        tick: game.sim.current_tick(),
+        player,
+        seq: USER_SEQ_BASE + selection.orders,
+        kind,
+    };
+    selection.orders += 1;
+    game.sim
+        .insert_command(cmd)
+        .expect("orders are for the next tick");
 }
 
 #[derive(Component)]
@@ -72,22 +138,75 @@ fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     config.line.width = 1.5;
 }
 
-/// `--select`: selects every unit near the starting camera focus.
+/// `--select`, `--select-engineers` and `--select-factories`: selects
+/// every unit near the starting camera focus, blue's engineers, or blue's
+/// land factories.
 fn preselect(
     mut selection: ResMut<Selection>,
     options: Res<Options>,
     rts: Res<RtsCamera>,
     game: Res<Game>,
 ) {
-    let Some(radius) = options.select_radius else {
-        return;
-    };
     let units = game.sim.units();
-    for i in 0..units.len() {
-        if (units.positions()[i].xy() - rts.focus).length() <= radius {
-            selection.ids.insert(units.ids()[i].0);
+    if let Some(radius) = options.select_radius {
+        for i in 0..units.len() {
+            if (units.positions()[i].xy() - rts.focus).length() <= radius {
+                selection.ids.insert(units.ids()[i].0);
+            }
         }
     }
+    if options.select_engineers {
+        for i in 0..units.len() {
+            if units.owners()[i] == 0 && units.types()[i].def().is_engineer() {
+                selection.ids.insert(units.ids()[i].0);
+            }
+        }
+    }
+    if options.select_factories {
+        let s = game.sim.structures();
+        for j in 0..s.len() {
+            let kind = s.types()[j].def().kind;
+            if s.owners()[j] == 0 && kind == sim::StructureKind::LandFactory {
+                selection.structures.insert(s.ids()[j].0);
+            }
+        }
+    }
+}
+
+/// The structure under a viewport point: the one whose footprint holds the
+/// ground point there, or else the one whose top is nearest on screen.
+fn structure_at(
+    game: &Game,
+    cam: &Camera,
+    transform: &Transform,
+    cursor: Vec2,
+    allowed: impl Fn(u8) -> bool,
+) -> Option<usize> {
+    let s = game.sim.structures();
+    let ground = ground_at(cam, transform, cursor, game.sim.heightmap());
+    let global = GlobalTransform::from(*transform);
+    let mut best: Option<(f32, usize)> = None;
+    for j in 0..s.len() {
+        if !allowed(s.owners()[j]) || s.types()[j].def().kind == sim::StructureKind::Block {
+            continue;
+        }
+        let d = if ground.is_some_and(|g| s.footprints()[j].distance(g) <= 0.0) {
+            0.0
+        } else {
+            let Ok(at) = cam.world_to_viewport(&global, to_world(s.aim_point(j))) else {
+                continue;
+            };
+            let d = at.distance(cursor);
+            if d > CLICK_PX * 1.5 {
+                continue;
+            }
+            d
+        };
+        if best.is_none_or(|b| d < b.0) {
+            best = Some((d, j));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -96,14 +215,19 @@ fn select_units(
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&Camera, &GlobalTransform)>,
+    camera: Single<(&Camera, &Transform)>,
+    global: Single<&GlobalTransform, With<Camera>>,
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
+    control: Res<Control>,
+    pointer: Res<UiPointer>,
+    placing: Res<Placing>,
     mut select_box: Single<(&mut Node, &mut Visibility), With<SelectBox>>,
 ) {
     let cursor = window.cursor_position();
     if mouse.just_pressed(MouseButton::Left) {
-        selection.drag_start = cursor;
+        let blocked = pointer.over || pointer.consumed || placing.stype.is_some();
+        selection.drag_start = if blocked { None } else { cursor };
     }
     let (Some(start), Some(end)) = (selection.drag_start, cursor) else {
         *select_box.1 = Visibility::Hidden;
@@ -133,47 +257,82 @@ fn select_units(
     selection.drag_start = None;
     *select_box.1 = Visibility::Hidden;
 
-    let (cam, cam_transform) = *camera;
+    let (cam, transform) = *camera;
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if !shift {
-        selection.ids.clear();
+        selection.clear();
     }
+    let allowed = |owner: u8| control.player.is_none_or(|p| p == owner);
     let units = game.sim.units();
+    let s = game.sim.structures();
     let screen = |i: usize| {
-        cam.world_to_viewport(cam_transform, drawn_position(&game, &fixed, i))
+        cam.world_to_viewport(*global, drawn_position(&game, &fixed, i))
             .ok()
     };
     if dragging {
+        let before = selection.ids.len();
         for i in 0..units.len() {
-            if screen(i).is_some_and(|s| s.cmpge(lo).all() && s.cmple(hi).all()) {
+            if allowed(units.owners()[i])
+                && screen(i).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())
+            {
                 selection.ids.insert(units.ids()[i].0);
+            }
+        }
+        if selection.ids.len() == before {
+            for j in 0..s.len() {
+                let at = cam.world_to_viewport(*global, to_world(s.aim_point(j)));
+                if allowed(s.owners()[j])
+                    && s.types()[j].def().kind != sim::StructureKind::Block
+                    && at.is_ok_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())
+                {
+                    selection.structures.insert(s.ids()[j].0);
+                }
             }
         }
     } else {
         let nearest = (0..units.len())
+            .filter(|&i| allowed(units.owners()[i]))
             .filter_map(|i| Some((i, screen(i)?.distance(end))))
             .filter(|&(_, d)| d <= CLICK_PX)
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, _)) = nearest {
             selection.ids.insert(units.ids()[i].0);
+        } else if let Some(j) = structure_at(&game, cam, transform, end, allowed) {
+            selection.structures.insert(s.ids()[j].0);
         }
     }
 }
 
-/// Q arms an attack-move for the next right-click; Escape disarms it.
-fn arm_attack_move(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) {
-    if keys.just_pressed(KeyCode::KeyQ) && !selection.ids.is_empty() {
-        selection.attack_move = true;
+/// Q arms an attack-move for the next right-click, R an area reclaim and
+/// T a reclaiming patrol; Escape disarms.
+fn arm_modes(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) {
+    if selection.ids.is_empty() || keys.just_pressed(KeyCode::Escape) {
+        selection.mode = None;
+        return;
     }
-    if keys.just_pressed(KeyCode::Escape) || selection.ids.is_empty() {
-        selection.attack_move = false;
+    for (key, mode) in [
+        (KeyCode::KeyQ, Mode::AttackMove),
+        (KeyCode::KeyR, Mode::AreaReclaim),
+        (KeyCode::KeyT, Mode::PatrolReclaim),
+    ] {
+        if keys.just_pressed(key) {
+            selection.mode = Some(mode);
+        }
     }
 }
 
-/// Right-click: each owner of selected units gets one command for the next
-/// tick. On a unit, the selected units of other players attack it; on the
-/// ground, they all move there, or attack-move if armed with Q or with
-/// Ctrl held.
+/// What a right-click landed on.
+#[derive(Clone, Copy)]
+enum Under {
+    Unit(usize),
+    Structure(usize),
+    Wreck(usize),
+    Ground,
+}
+
+/// Right-click: each owner of selected units gets the order that fits
+/// what is under the cursor, for the next tick. With only structures
+/// selected, it sets their rally point.
 #[allow(clippy::too_many_arguments)]
 fn order_units(
     mut selection: ResMut<Selection>,
@@ -183,17 +342,57 @@ fn order_units(
     camera: Single<(&Camera, &Transform)>,
     global: Single<&GlobalTransform, With<Camera>>,
     fixed: Res<Time<Fixed>>,
+    rts: Res<RtsCamera>,
+    pointer: Res<UiPointer>,
     mut game: ResMut<Game>,
 ) {
-    if !mouse.just_pressed(MouseButton::Right) || selection.ids.is_empty() {
+    if !mouse.just_pressed(MouseButton::Right) || selection.is_empty() {
+        return;
+    }
+    if pointer.over || pointer.consumed {
         return;
     }
     let Some(cursor) = window.cursor_position() else {
         return;
     };
     let (cam, transform) = *camera;
+    let ground = ground_at(cam, transform, cursor, game.sim.heightmap());
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+
+    // Only structures: set the rally point of the factories among them.
+    if selection.ids.is_empty() {
+        let Some(pos) = ground else {
+            return;
+        };
+        let s = game.sim.structures();
+        let mut by_owner: BTreeMap<u8, Vec<_>> = BTreeMap::new();
+        for j in selection.structure_rows(&game) {
+            if s.types()[j].def().kind.is_factory() {
+                by_owner
+                    .entry(s.owners()[j])
+                    .or_default()
+                    .push(s.handle_at(j));
+            }
+        }
+        for (player, structures) in by_owner {
+            send(
+                &mut game,
+                &mut selection,
+                player,
+                CommandKind::SetRally { structures, pos },
+            );
+        }
+        return;
+    }
+
     let units = game.sim.units();
-    let on_unit = (0..units.len())
+    let on_screen = |p: sim::Vec3| {
+        cam.world_to_viewport(*global, to_world(p))
+            .ok()
+            .map(|s| s.distance(cursor))
+            .filter(|&d| d <= CLICK_PX)
+    };
+    let nearest_unit = (0..units.len())
         .filter_map(|i| {
             let s = cam
                 .world_to_viewport(*global, drawn_position(&game, &fixed, i))
@@ -203,63 +402,132 @@ fn order_units(
         .filter(|&(_, d)| d <= CLICK_PX)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i);
+    let w = game.sim.wrecks();
+    let nearest_wreck = if rts.is_strategic() {
+        None
+    } else {
+        (0..w.len())
+            .filter_map(|k| Some((k, on_screen(w.positions()[k])?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    };
+    let under = if let Some(i) = nearest_unit {
+        Under::Unit(i)
+    } else if let Some(j) = structure_at(&game, cam, transform, cursor, |_| true) {
+        Under::Structure(j)
+    } else if let Some(k) = nearest_wreck {
+        Under::Wreck(k)
+    } else {
+        Under::Ground
+    };
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let attack_move = selection.attack_move || ctrl;
-    let ground = ground_at(cam, transform, cursor, game.sim.heightmap());
-    let mut by_owner: BTreeMap<u8, Vec<_>> = BTreeMap::new();
-    for i in 0..units.len() {
-        if selection.ids.contains(&units.ids()[i].0) {
-            by_owner
-                .entry(units.owners()[i])
-                .or_default()
-                .push(units.handle_at(i));
+    let mode = if ctrl {
+        Some(Mode::AttackMove)
+    } else {
+        selection.mode
+    };
+    let point = match under {
+        Under::Unit(i) => Some(units.positions()[i].xy()),
+        Under::Wreck(k) => Some(w.positions()[k].xy()),
+        Under::Structure(_) | Under::Ground => ground,
+    };
+    let Some(point) = point else {
+        return;
+    };
+
+    // Engineers and the rest, by owner, in row order.
+    let mut by_owner: BTreeMap<u8, (Vec<_>, Vec<_>)> = BTreeMap::new();
+    for i in selection.unit_rows(&game) {
+        let entry = by_owner.entry(units.owners()[i]).or_default();
+        if units.types()[i].def().is_engineer() {
+            entry.0.push(units.handle_at(i));
+        } else {
+            entry.1.push(units.handle_at(i));
         }
     }
+    let s = game.sim.structures();
     let mut cmds = Vec::new();
-    for (player, list) in by_owner {
-        let kind = match (on_unit, ground) {
-            (Some(j), _) if units.owners()[j] != player && !attack_move => CommandKind::Attack {
-                units: list,
-                target: units.handle_at(j),
+    for (player, (engineers, others)) in by_owner {
+        let all: Vec<_> = engineers.iter().chain(&others).copied().collect();
+        let engineer_job = match (mode, under) {
+            (Some(Mode::AreaReclaim), _) => Some(CommandKind::AreaReclaim {
+                units: engineers.clone(),
+                centre: point,
+                radius: AREA_RECLAIM_M,
+                queue: shift,
+            }),
+            (Some(Mode::PatrolReclaim), _) => Some(CommandKind::PatrolReclaim {
+                units: engineers.clone(),
+                to: point,
+                queue: shift,
+            }),
+            (None, Under::Wreck(k)) => Some(CommandKind::Reclaim {
+                units: engineers.clone(),
+                wreck: w.handle_at(k),
+                queue: shift,
+            }),
+            (None, Under::Structure(j))
+                if s.owners()[j] == player
+                    && (!s.is_complete(j) || s.health()[j] < s.types()[j].def().health) =>
+            {
+                Some(CommandKind::Repair {
+                    units: engineers.clone(),
+                    target: Target::Structure(s.handle_at(j)),
+                    queue: shift,
+                })
+            }
+            (None, Under::Unit(i))
+                if units.owners()[i] == player
+                    && units.health()[i] < units.types()[i].def().health =>
+            {
+                Some(CommandKind::Repair {
+                    units: engineers.clone(),
+                    target: Target::Unit(units.handle_at(i)),
+                    queue: shift,
+                })
+            }
+            _ => None,
+        };
+        // Engineers with a job take it; everything else moves or fights.
+        let movers = match &engineer_job {
+            Some(_) if !engineers.is_empty() => others,
+            _ => all,
+        };
+        if let Some(job) = engineer_job.filter(|_| !engineers.is_empty()) {
+            cmds.push((player, job));
+        }
+        if movers.is_empty() {
+            continue;
+        }
+        let kind = match (mode, under) {
+            (Some(Mode::AttackMove), _) => CommandKind::AttackMove {
+                units: movers,
+                target: point,
             },
-            (Some(j), _) if attack_move => CommandKind::AttackMove {
-                units: list,
-                target: units.positions()[j].xy(),
+            (_, Under::Unit(i)) if units.owners()[i] != player => CommandKind::Attack {
+                units: movers,
+                target: Target::Unit(units.handle_at(i)),
             },
-            (_, Some(target)) if attack_move => CommandKind::AttackMove {
-                units: list,
-                target,
+            (_, Under::Structure(j)) if s.owners()[j] != player => CommandKind::Attack {
+                units: movers,
+                target: Target::Structure(s.handle_at(j)),
             },
-            (_, Some(target)) => CommandKind::Move {
-                units: list,
-                target,
+            _ => CommandKind::Move {
+                units: movers,
+                target: point,
             },
-            (Some(j), None) => CommandKind::Move {
-                units: list,
-                target: units.positions()[j].xy(),
-            },
-            (None, None) => continue,
         };
         cmds.push((player, kind));
     }
-    selection.attack_move = false;
-    let tick = game.sim.current_tick();
+    selection.mode = None;
     for (player, kind) in cmds {
-        let cmd = Command {
-            tick,
-            player,
-            seq: USER_SEQ_BASE + selection.orders,
-            kind,
-        };
-        selection.orders += 1;
-        game.sim
-            .insert_command(cmd)
-            .expect("orders are for the next tick");
+        send(&mut game, &mut selection, player, kind);
     }
 }
 
 /// A ring round each selected unit: on the ground when close, facing the
-/// camera around the icon when zoomed out.
+/// camera around the icon when zoomed out. A rectangle round each selected
+/// structure, with a line to its rally point.
 fn draw_selection(
     selection: Res<Selection>,
     game: Res<Game>,
@@ -268,7 +536,7 @@ fn draw_selection(
     camera: Single<(&Camera, &Transform)>,
     mut gizmos: Gizmos,
 ) {
-    if selection.ids.is_empty() {
+    if selection.is_empty() {
         return;
     }
     let units = game.sim.units();
@@ -276,6 +544,7 @@ fn draw_selection(
     let (cam, camera) = *camera;
     let px_per_m = crate::camera::metres_per_px(cam);
     let ground = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let map = game.sim.heightmap();
     for i in 0..units.len() {
         if !selection.ids.contains(&units.ids()[i].0) {
             continue;
@@ -292,9 +561,30 @@ fn draw_selection(
                 .circle(Isometry3d::new(p + Vec3::Y, ground), 11.0, colour)
                 .resolution(16);
             if let Some(t) = units.targets()[i] {
-                let goal = to_world(t.extend(game.sim.heightmap().sample(t)));
+                let goal = to_world(t.extend(map.sample(t)));
                 gizmos.line(p + Vec3::Y, goal + Vec3::Y, colour.with_alpha(0.3));
             }
+        }
+    }
+    let s = game.sim.structures();
+    for j in selection.structure_rows(&game) {
+        let colour = PLAYER_COLOURS[usize::from(s.owners()[j])].mix(&Color::WHITE, 0.6);
+        let (lo, hi) = s.footprints()[j].bounds();
+        let centre = (lo + hi) * 0.5;
+        let z = s.heights()[j] + 1.0;
+        let at = Vec3::new(centre.x, z, -centre.y);
+        let size = hi - lo + sim::Vec2::new(6.0, 6.0);
+        gizmos.rect(
+            Isometry3d::new(at, ground),
+            Vec2::new(size.x, size.y),
+            colour,
+        );
+        if let Some(rally) = s.factories()[j].rally {
+            let goal = to_world(rally.extend(map.sample(rally))) + Vec3::Y;
+            gizmos.line(at, goal, colour.with_alpha(0.5));
+            gizmos
+                .circle(Isometry3d::new(goal, ground), 8.0, colour)
+                .resolution(12);
         }
     }
 }

@@ -23,8 +23,9 @@ use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::SpatialGrid;
+use crate::structures::Structures;
 use crate::unit_types::{Layer, MAX_RADIUS, UnitTypeId};
-use crate::units::{Combat, MoveState, NO_ROUTE, Order, Units, move_flags};
+use crate::units::{Combat, MoveState, NO_ROUTE, Order, Target, Units, move_flags};
 
 /// Height aircraft cruise at above the terrain, in metres.
 pub const CRUISE_ALTITUDE_M: f32 = 60.0;
@@ -318,6 +319,7 @@ impl Sim {
             dest,
             combat,
             slots,
+            structures: &self.structures,
         };
         (
             pos.par_iter_mut(),
@@ -406,6 +408,7 @@ struct MoveCtx<'a> {
     dest: &'a [Vec2],
     combat: &'a [Combat],
     slots: &'a SlotTable,
+    structures: &'a Structures,
 }
 
 /// The columns of one unit that the movement pass writes.
@@ -510,9 +513,16 @@ impl MoveCtx<'_> {
         if row.target.is_some() && *row.order == Order::Move {
             return None;
         }
-        let h = self.combat[i].weapons.iter().find_map(|w| w.target)?;
-        let j = self.slots.resolve(h.index, h.generation)?;
-        Some(centre(self.prev[j], self.types[j].def()).xy())
+        match self.combat[i].weapons.iter().find_map(|w| w.target)? {
+            Target::Unit(h) => {
+                let j = self.slots.resolve(h.index, h.generation)?;
+                Some(centre(self.prev[j], self.types[j].def()).xy())
+            }
+            Target::Structure(h) => {
+                let j = self.structures.dense_index(h)?;
+                Some(self.structures.footprint[j].centre())
+            }
+        }
     }
 
     fn move_land(&self, mut row: Row) {

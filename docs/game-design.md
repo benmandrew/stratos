@@ -51,6 +51,13 @@ Design calls Claude made while the user was away, for review.
 - **Wreck value.** A wreck holds 80% of the unit's mass cost.
 - **Orders.** *Move* fires at will while moving. *Attack-move* stops at weapon range to fight enemies met on the way, then continues. *Attack* targets one unit.
 - **Target choice.** A unit keeps its current target while it stays valid and in range; otherwise it picks the nearest enemy its weapons can hit.
+- **Stall rule.** Each tick, for each resource, efficiency is the lesser of 1 and (stored + income) / demand. Every consumer progresses at the lower of the two efficiencies.
+- **Build times.** A unit's build time is measured at a factory of its own tier; each tier above that builds it 1.5× faster. Engineers add build rates when co-building: T1 1×, T2 2.5×, T3 6× the T1 rate.
+- **Match start.** Until the commander arrives in M7, each player starts with 3 T1 engineers, 500 mass and 5,000 energy of storage (full), and a base income of 1 mass/s and 20 energy/s.
+- **Extractors upgrade.** Mass extractors upgrade in place from T1 to T3, and stop producing while upgrading.
+- **Repair.** Engineers repair units and structures, at a resource cost proportional to the health restored.
+- **Structures.** Mass extractor, energy generator (T1, T2, T3), mass storage, energy storage, land factory, air factory, point defence (T1, T2) and anti-air turret (T1, T2). Engineers build structures up to their own tier.
+- **Structure cap.** Structures do not count toward the 2,000-unit cap; each player may have up to 1,000 structures.
 - **No line of sight.** Units fire at targets behind terrain, and the terrain absorbs the shot.
 - **Unit stats.** Every unit's health, speed, costs, build time and weapons are provisional values chosen to fit the tier-efficiency and match-length decisions. They are listed in [units.md](units.md).
 

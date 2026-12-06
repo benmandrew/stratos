@@ -1,26 +1,36 @@
 //! Combat: target acquisition (phase 2), weapons fire (phase 4), and the
 //! hit tests that weapons and projectiles share.
 //!
-//! Both passes run in parallel over units. Each unit writes only its own
-//! combat row. Shots, hits and damage go out as events, numbered per
-//! shooter, for phase 6 to apply in sorted order. Every unit is visible to
-//! every player until intel lands in M6.
+//! Both passes run in parallel over units, then over turrets. Each
+//! shooter writes only its own combat row. Shots, hits and damage go out
+//! as events, numbered per shooter, for phase 6 to apply in sorted order.
+//! Every unit and structure is visible to every player until intel lands
+//! in M6.
+//!
+//! Targets are units or structures. A structure is a box over its
+//! footprint; shots hit the box, and ranges are measured to its nearest
+//! point. Weapons prefer threats: the nearest enemy unit or armed
+//! structure, and only when none is in range the nearest other
+//! structure.
 
 use rayon::prelude::*;
 
 use crate::events::{Event, EventKind, NewProjectile};
 use crate::heightmap::Heightmap;
-use crate::math::Vec3;
+use crate::math::{Vec2, Vec3};
+use crate::projectiles::{WeaponRef, WeaponSource};
 use crate::rng::{rand_u64, stream, unit_f32};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
-use crate::spatial::{MAX_STEP_M, SpatialGrid};
+use crate::spatial::{MAX_STEP_M, SpatialGrid, StructureGrid};
+use crate::structure_types::StructureTypeId;
+use crate::structures::{Footprint, StructureHandle, Structures};
 use crate::unit_types::{
     GRAVITY, Layer, MAX_RADIUS, Targets, UnitType, UnitTypeId, Weapon, WeaponKind,
 };
-use crate::units::{Combat, EntityId, Order, UnitHandle, Units};
+use crate::units::{Combat, EntityId, Order, Target, UnitHandle, Units};
 
-/// Each unit looks for new targets once in this many ticks, on the tick
+/// Each shooter looks for new targets once in this many ticks, on the tick
 /// where `(tick + entity ID) % SCAN_PERIOD == 0`.
 pub const SCAN_PERIOD: u64 = 5;
 
@@ -67,14 +77,87 @@ fn in_band(w: &Weapon, d2: f32) -> bool {
     d2 <= w.range * w.range && d2 >= w.min_range * w.min_range
 }
 
+/// A unit or structure, by dense row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
+    Unit(usize),
+    Structure(usize),
+}
+
 /// The first thing a segment meets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     /// Fraction of the segment travelled, in `[0, 1]`.
     pub t: f32,
     pub point: Vec3,
-    /// The dense row of the unit hit, or `None` for terrain.
-    pub unit: Option<usize>,
+    /// The unit or structure hit, or `None` for terrain.
+    pub(crate) row: Option<Row>,
+}
+
+/// Read-only view of the structures for hit tests and targeting.
+pub(crate) struct StructView<'a> {
+    pub grid: &'a StructureGrid,
+    pub id: &'a [EntityId],
+    pub slot: &'a [u32],
+    pub slots: &'a SlotTable,
+    pub owner: &'a [u8],
+    pub footprint: &'a [Footprint],
+    pub stype: &'a [StructureTypeId],
+    pub z: &'a [f32],
+}
+
+impl<'a> StructView<'a> {
+    pub fn of(s: &'a Structures, grid: &'a StructureGrid) -> Self {
+        Self {
+            grid,
+            id: &s.id,
+            slot: &s.slot,
+            slots: &s.slots,
+            owner: &s.owner,
+            footprint: &s.footprint,
+            stype: &s.stype,
+            z: &s.z,
+        }
+    }
+
+    pub fn resolve(&self, h: StructureHandle) -> Option<usize> {
+        self.slots.resolve(h.index, h.generation)
+    }
+
+    pub fn handle(&self, j: usize) -> StructureHandle {
+        let index = self.slot[j];
+        StructureHandle {
+            index,
+            generation: self.slots.generation(index),
+        }
+    }
+
+    pub fn bounds(&self, j: usize) -> (Vec3, Vec3) {
+        let (lo, hi) = self.footprint[j].bounds();
+        let z = self.z[j];
+        (lo.extend(z), hi.extend(z + self.stype[j].def().height))
+    }
+
+    /// The box centre, where weapons aim.
+    pub fn aim(&self, j: usize) -> Vec3 {
+        let (lo, hi) = self.bounds(j);
+        (lo + hi) * 0.5
+    }
+
+    /// Squared distance from `p` to the nearest point of the box.
+    pub fn dist2(&self, j: usize, p: Vec3) -> f32 {
+        let (lo, hi) = self.bounds(j);
+        let q = Vec3::new(
+            p.x.max(lo.x).min(hi.x),
+            p.y.max(lo.y).min(hi.y),
+            p.z.max(lo.z).min(hi.z),
+        );
+        (q - p).length_squared()
+    }
+
+    pub fn armed(&self, j: usize) -> bool {
+        !self.stype[j].def().weapons.is_empty()
+    }
 }
 
 /// Read-only view of the world for hit tests, after movement. The grid
@@ -91,11 +174,20 @@ pub(crate) struct World<'a> {
     pub types: &'a [UnitTypeId],
     pub owner: &'a [u8],
     pub slots: &'a SlotTable,
+    pub st: StructView<'a>,
 }
 
 impl World<'_> {
     pub fn resolve(&self, h: UnitHandle) -> Option<usize> {
         self.slots.resolve(h.index, h.generation)
+    }
+
+    /// The row of a live target.
+    pub fn resolve_target(&self, t: Target) -> Option<Row> {
+        match t {
+            Target::Unit(h) => self.resolve(h).map(Row::Unit),
+            Target::Structure(h) => self.st.resolve(h).map(Row::Structure),
+        }
     }
 
     pub fn centre(&self, j: usize) -> Vec3 {
@@ -107,19 +199,102 @@ impl World<'_> {
         (self.pos[j] - self.prev[j]) / TICK_SECONDS
     }
 
-    /// The first enemy of `owner`, in a layer `targets` covers, or terrain
-    /// cell, that the segment from `a` to `b` meets. Friendly units are
+    /// Where weapons aim at a target.
+    pub fn aim(&self, r: Row) -> Vec3 {
+        match r {
+            Row::Unit(j) => self.centre(j),
+            Row::Structure(j) => self.st.aim(j),
+        }
+    }
+
+    pub fn row_velocity(&self, r: Row) -> Vec3 {
+        match r {
+            Row::Unit(j) => self.velocity(j),
+            Row::Structure(_) => Vec3::ZERO,
+        }
+    }
+
+    pub fn row_layer(&self, r: Row) -> Layer {
+        match r {
+            Row::Unit(j) => self.types[j].def().layer,
+            Row::Structure(_) => Layer::Land,
+        }
+    }
+
+    pub fn row_owner(&self, r: Row) -> u8 {
+        match r {
+            Row::Unit(j) => self.owner[j],
+            Row::Structure(j) => self.st.owner[j],
+        }
+    }
+
+    pub fn row_target(&self, r: Row) -> Target {
+        match r {
+            Row::Unit(j) => Target::Unit(handle_of_row(self.slot, self.slots, j)),
+            Row::Structure(j) => Target::Structure(self.st.handle(j)),
+        }
+    }
+
+    /// Squared distance from `p` to a target, for range checks: to a
+    /// unit's centre, or to the nearest point of a structure's box.
+    pub fn dist2(&self, r: Row, p: Vec3) -> f32 {
+        match r {
+            Row::Unit(j) => (self.centre(j) - p).length_squared(),
+            Row::Structure(j) => self.st.dist2(j, p),
+        }
+    }
+
+    /// How far off a bomb may land and still hit: half the smaller side
+    /// of a structure, zero for a unit.
+    fn slack(&self, r: Row) -> f32 {
+        match r {
+            Row::Unit(_) => 0.0,
+            Row::Structure(j) => {
+                let f = self.st.footprint[j];
+                0.5 * f.w.min(f.h) as f32 * crate::nav::CELL_M
+            }
+        }
+    }
+
+    /// The damage event for a hit on a target.
+    pub fn damage(&self, r: Row, amount: f32) -> (EntityId, EventKind) {
+        match r {
+            Row::Unit(j) => (
+                self.id[j],
+                EventKind::Damage {
+                    unit: handle_of_row(self.slot, self.slots, j),
+                    amount,
+                },
+            ),
+            Row::Structure(j) => (
+                self.st.id[j],
+                EventKind::DamageStructure {
+                    structure: self.st.handle(j),
+                    amount,
+                },
+            ),
+        }
+    }
+
+    /// The first enemy of `owner`, in a layer `targets` covers, enemy
+    /// structure, if `targets` covers land, or terrain cell, that the
+    /// segment from `a` to `b` meets. Friendly units and structures are
     /// passed through. Aircraft count as hit within `fuse` metres of their
     /// bounding sphere: shells with a proximity fuse burst beside them.
-    /// Ties between units go to the lower entity ID.
+    /// Ties go to the lower entity ID.
     pub fn cast(&self, a: Vec3, b: Vec3, targets: Targets, owner: u8, fuse: f32) -> Option<Hit> {
         let d = b - a;
         let len = d.length();
         let terrain = self.terrain_hit(a, b, len);
         let limit = terrain.unwrap_or(1.0);
-        let mut best: Option<(f32, EntityId, usize)> = None;
+        let mut best: Option<(f32, EntityId, Row)> = None;
         let mid = ((a + b) * 0.5).xy();
         let reach = len * 0.5 + MAX_RADIUS + MAX_STEP_M + fuse;
+        let mut offer = |s: f32, id: EntityId, r: Row| {
+            if s <= limit && best.is_none_or(|(bs, bid, _)| (s, id) < (bs, bid)) {
+                best = Some((s, id, r));
+            }
+        };
         for layer in [Layer::Land, Layer::Air] {
             if !targets.hits(layer) {
                 continue;
@@ -135,29 +310,32 @@ impl World<'_> {
                 }
                 let j = g.rows[e] as usize;
                 let t = self.types[j].def();
-                let Some(s) = segment_sphere(a, d, centre(self.pos[j], t), t.radius + margin)
-                else {
-                    return;
-                };
-                if s > limit {
+                if let Some(s) = segment_sphere(a, d, centre(self.pos[j], t), t.radius + margin) {
+                    offer(s, self.id[j], Row::Unit(j));
+                }
+            });
+        }
+        if targets.hits(Layer::Land) && !self.st.grid.is_empty() {
+            self.st.grid.for_each_near(mid, len * 0.5, |j| {
+                if self.st.owner[j] == owner {
                     return;
                 }
-                let key = (s, self.id[j]);
-                if best.is_none_or(|(bs, bid, _)| key < (bs, bid)) {
-                    best = Some((s, self.id[j], j));
+                let (lo, hi) = self.st.bounds(j);
+                if let Some(s) = segment_box(a, d, lo, hi) {
+                    offer(s, self.st.id[j], Row::Structure(j));
                 }
             });
         }
         match (best, terrain) {
-            (Some((s, _, j)), _) => Some(Hit {
+            (Some((s, _, r)), _) => Some(Hit {
                 t: s,
                 point: a + d * s,
-                unit: Some(j),
+                row: Some(r),
             }),
             (None, Some(s)) => Some(Hit {
                 t: s,
                 point: a + d * s,
-                unit: None,
+                row: None,
             }),
             (None, None) => None,
         }
@@ -192,15 +370,15 @@ impl World<'_> {
     }
 
     /// Calls `f(row)` for every enemy of `owner`, in a layer `targets`
-    /// covers, whose bounding sphere reaches within `radius` of `p`, in a
-    /// fixed order.
+    /// covers, whose bounding sphere, or box for a structure, reaches
+    /// within `radius` of `p`, in a fixed order.
     pub fn for_each_in_blast(
         &self,
         p: Vec3,
         radius: f32,
         targets: Targets,
         owner: u8,
-        mut f: impl FnMut(usize),
+        mut f: impl FnMut(Row),
     ) {
         let reach = radius + MAX_RADIUS + MAX_STEP_M;
         for layer in [Layer::Land, Layer::Air] {
@@ -216,11 +394,47 @@ impl World<'_> {
                 let t = self.types[j].def();
                 let r = radius + t.radius;
                 if (centre(self.pos[j], t) - p).length_squared() <= r * r {
-                    f(j);
+                    f(Row::Unit(j));
+                }
+            });
+        }
+        if targets.hits(Layer::Land) && !self.st.grid.is_empty() {
+            self.st.grid.for_each_near(p.xy(), radius, |j| {
+                if self.st.owner[j] != owner && self.st.dist2(j, p) <= radius * radius {
+                    f(Row::Structure(j));
                 }
             });
         }
     }
+}
+
+/// Where the segment `a + d·s`, `s` in `[0, 1]`, enters a box, or 0 if
+/// it starts inside.
+pub fn segment_box(a: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (a, d, lo, hi) in [
+        (a.x, d.x, lo.x, hi.x),
+        (a.y, d.y, lo.y, hi.y),
+        (a.z, d.z, lo.z, hi.z),
+    ] {
+        if d.abs() < 1e-9 {
+            if a < lo || a > hi {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let (mut ta, mut tb) = ((lo - a) * inv, (hi - a) * inv);
+        if ta > tb {
+            std::mem::swap(&mut ta, &mut tb);
+        }
+        t0 = t0.max(ta);
+        t1 = t1.min(tb);
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
 }
 
 /// Where the segment `a + d·s`, `s` in `[0, 1]`, enters a sphere, or 0 if
@@ -333,17 +547,47 @@ impl Out {
     }
 }
 
+/// One shooter: a unit or a turret.
+struct Shooter<'a> {
+    id: EntityId,
+    owner: u8,
+    /// The centre of a unit's bounding sphere, or a turret's guns.
+    me: Vec3,
+    /// Velocity over the last tick.
+    vel: Vec3,
+    weapons: &'a [Weapon],
+    source: WeaponSource,
+}
+
+/// Borrows the structure columns a [`StructView`] reads, leaving the
+/// combat column free.
+macro_rules! struct_view {
+    ($s:expr, $grid:expr) => {
+        StructView {
+            grid: $grid,
+            id: &$s.id,
+            slot: &$s.slot,
+            slots: &$s.slots,
+            owner: &$s.owner,
+            footprint: &$s.footprint,
+            stype: &$s.stype,
+            z: &$s.z,
+        }
+    };
+}
+
 impl Sim {
-    /// Phase 2: checks each weapon's target and, on the unit's scan tick,
-    /// looks for a new one. A weapon keeps its target while it is alive
-    /// and in range. Under an attack order, weapons that can hit the
-    /// ordered unit aim only at it.
+    /// Phase 2: checks each weapon's target and, on the shooter's scan
+    /// tick, looks for a new one. A weapon keeps its target while it is
+    /// alive and in range. Under an attack order, weapons that can hit the
+    /// ordered target aim only at it. Units first, then turrets.
     pub(crate) fn acquire_targets(&mut self) {
         let tick = u64::from(self.tick);
         let Units {
             id,
             slot,
             pos,
+            prev_pos,
             owner,
             unit_type,
             order,
@@ -351,63 +595,79 @@ impl Sim {
             slots,
             ..
         } = &mut self.units;
-        let grid = &self.spatial;
-        let (id, slot, pos, owner, unit_type, order, slots) =
-            (&*id, &*slot, &*pos, &*owner, &*unit_type, &*order, &*slots);
+        let s = &self.structures;
+        let world = World {
+            grid: &self.spatial,
+            map: &self.heightmap,
+            id,
+            slot,
+            pos,
+            prev: prev_pos,
+            types: unit_type,
+            owner,
+            slots,
+            st: struct_view!(s, &self.structure_grid),
+        };
+        let order = &*order;
         combat
             .par_iter_mut()
             .enumerate()
             .with_min_len(MIN_LEN)
             .for_each(|(i, c)| {
-                let t = unit_type[i].def();
+                let t = world.types[i].def();
                 if t.weapons.is_empty() {
                     return;
                 }
-                let me = centre(pos[i], t);
-                let mine = owner[i];
-                let scan = (tick + id[i].0).is_multiple_of(SCAN_PERIOD);
                 let forced = match order[i] {
-                    Order::Attack(h) => slots.resolve(h.index, h.generation).map(|j| (h, j)),
+                    Order::Attack(h) => world.resolve_target(h).map(|r| (h, r)),
                     _ => None,
                 };
-                // Whether row `j` is a target `w` may keep.
-                let valid = |w: &Weapon, j: usize| {
-                    let tj = unit_type[j].def();
-                    owner[j] != mine
-                        && w.targets.hits(tj.layer)
-                        && in_band(w, (centre(pos[j], tj) - me).length_squared())
-                };
-                let mut engaged = false;
-                for (w, ws) in t.weapons.iter().zip(&mut c.weapons) {
-                    if let Some((h, j)) = forced
-                        && w.targets.hits(unit_type[j].def().layer)
-                    {
-                        ws.target = valid(w, j).then_some(h);
-                        engaged |= ws.target.is_some();
-                        continue;
-                    }
-                    let kept = ws
-                        .target
-                        .and_then(|h| slots.resolve(h.index, h.generation))
-                        .is_some_and(|j| valid(w, j));
-                    if !kept {
-                        ws.target = None;
-                        if scan {
-                            ws.target = nearest_target(grid, id, slot, slots, w, me, mine);
-                        }
-                    }
-                    if forced.is_none() {
-                        engaged |= ws.target.is_some();
-                    }
+                let scan = (tick + world.id[i].0).is_multiple_of(SCAN_PERIOD);
+                acquire(
+                    &world,
+                    world.centre(i),
+                    world.owner[i],
+                    t.weapons,
+                    forced,
+                    scan,
+                    c,
+                );
+            });
+
+        let u = &self.units;
+        let s = &mut self.structures;
+        let world = World {
+            grid: &self.spatial,
+            map: &self.heightmap,
+            id: &u.id,
+            slot: &u.slot,
+            pos: &u.pos,
+            prev: &u.prev_pos,
+            types: &u.unit_type,
+            owner: &u.owner,
+            slots: &u.slots,
+            st: struct_view!(s, &self.structure_grid),
+        };
+        let build = &s.build;
+        s.combat
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(MIN_LEN)
+            .for_each(|(j, c)| {
+                let t = world.st.stype[j].def();
+                if t.weapons.is_empty() || build[j] < 1.0 {
+                    return;
                 }
-                c.engaged = engaged;
+                let scan = (tick + world.st.id[j].0).is_multiple_of(SCAN_PERIOD);
+                let me = turret_guns(&world.st, j);
+                acquire(&world, me, world.st.owner[j], t.weapons, None, scan, c);
             });
     }
 
     /// Phase 4: each weapon counts down its reload and fires at its target
     /// if it is ready and the target is still in range after movement.
     /// Projectiles are queued for phase 6 to create; instant hits queue
-    /// their damage at once.
+    /// their damage at once. Units first, then turrets.
     pub(crate) fn fire_weapons(&mut self) {
         let seed = self.seed;
         let tick = self.tick;
@@ -422,6 +682,7 @@ impl Sim {
             slots,
             ..
         } = &mut self.units;
+        let s = &self.structures;
         let world = World {
             grid: &self.spatial,
             map: &self.heightmap,
@@ -432,16 +693,67 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
+            st: struct_view!(s, &self.structure_grid),
         };
         let out = combat
             .par_iter_mut()
             .enumerate()
             .with_min_len(MIN_LEN)
             .fold(Out::default, |mut out, (i, c)| {
-                fire_unit(&world, seed, tick, i, c, &mut out);
+                let t = world.types[i].def();
+                if !t.weapons.is_empty() {
+                    let sh = Shooter {
+                        id: world.id[i],
+                        owner: world.owner[i],
+                        me: world.centre(i),
+                        vel: world.velocity(i),
+                        weapons: t.weapons,
+                        source: WeaponSource::Unit(world.types[i]),
+                    };
+                    fire(&world, seed, tick, &sh, c, &mut out);
+                }
                 out
             })
             .reduce(Out::default, Out::merge);
+
+        let u = &self.units;
+        let s = &mut self.structures;
+        let world = World {
+            grid: &self.spatial,
+            map: &self.heightmap,
+            id: &u.id,
+            slot: &u.slot,
+            pos: &u.pos,
+            prev: &u.prev_pos,
+            types: &u.unit_type,
+            owner: &u.owner,
+            slots: &u.slots,
+            st: struct_view!(s, &self.structure_grid),
+        };
+        let build = &s.build;
+        let turrets = s
+            .combat
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(MIN_LEN)
+            .fold(Out::default, |mut out, (j, c)| {
+                let st = world.st.stype[j];
+                let t = st.def();
+                if !t.weapons.is_empty() && build[j] >= 1.0 {
+                    let sh = Shooter {
+                        id: world.st.id[j],
+                        owner: world.st.owner[j],
+                        me: turret_guns(&world.st, j),
+                        vel: Vec3::ZERO,
+                        weapons: t.weapons,
+                        source: WeaponSource::Structure(st),
+                    };
+                    fire(&world, seed, tick, &sh, c, &mut out);
+                }
+                out
+            })
+            .reduce(Out::default, Out::merge);
+        let out = out.merge(turrets);
         self.events.merge([out.events]);
         self.beams = out.beams;
         self.beams.sort_unstable_by_key(|b| (b.source, b.slot));
@@ -449,17 +761,59 @@ impl Sim {
     }
 }
 
-/// The nearest enemy of `mine` that `w` can hit from `me`, by distance
-/// and then entity ID.
-fn nearest_target(
-    grid: &SpatialGrid,
-    id: &[EntityId],
-    slot: &[u32],
-    slots: &SlotTable,
-    w: &Weapon,
+/// Where a turret's guns sit: over its centre, near the top.
+fn turret_guns(st: &StructView, j: usize) -> Vec3 {
+    let c = st.footprint[j].centre();
+    c.extend(st.z[j] + st.stype[j].def().gun_height())
+}
+
+/// Checks and refreshes one shooter's weapon targets.
+fn acquire(
+    world: &World,
     me: Vec3,
     mine: u8,
-) -> Option<UnitHandle> {
+    weapons: &[Weapon],
+    forced: Option<(Target, Row)>,
+    scan: bool,
+    c: &mut Combat,
+) {
+    // Whether `r` is a target `w` may keep.
+    let valid = |w: &Weapon, r: Row| {
+        world.row_owner(r) != mine
+            && w.targets.hits(world.row_layer(r))
+            && in_band(w, world.dist2(r, me))
+    };
+    let mut engaged = false;
+    for (w, ws) in weapons.iter().zip(&mut c.weapons) {
+        if let Some((h, r)) = forced
+            && w.targets.hits(world.row_layer(r))
+        {
+            ws.target = valid(w, r).then_some(h);
+            engaged |= ws.target.is_some();
+            continue;
+        }
+        let kept = ws
+            .target
+            .and_then(|h| world.resolve_target(h))
+            .is_some_and(|r| valid(w, r));
+        if !kept {
+            ws.target = None;
+            if scan {
+                ws.target = nearest_target(world, w, me, mine);
+            }
+        }
+        if forced.is_none() {
+            engaged |= ws.target.is_some();
+        }
+    }
+    c.engaged = engaged;
+}
+
+/// The best target `w` can hit from `me` for player `mine`: the nearest
+/// enemy unit or armed structure, by distance and then entity ID; if
+/// there is none in range, the nearest other enemy structure.
+fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Target> {
+    let grid = world.grid;
     let mut best: Option<(f32, EntityId, u32)> = None;
     let r2 = w.range * w.range;
     let min2 = w.min_range * w.min_range;
@@ -487,24 +841,46 @@ fn nearest_target(
             if d2 > r2 || d2 < min2 {
                 return bound;
             }
-            let key = (d2, id[row as usize]);
+            let key = (d2, world.id[row as usize]);
             if best.is_none_or(|(bd, bid, _)| key < (bd, bid)) {
                 best = Some((d2, key.1, row));
             }
             best.map_or(r2, |b| b.0)
         });
     }
-    Some(handle_of_row(slot, slots, best?.2 as usize))
+    let unit = best.map(|(d2, id, row)| (d2, id, Row::Unit(row as usize)));
+    if !w.targets.hits(Layer::Land) || world.st.grid.is_empty() {
+        return unit.map(|u| world.row_target(u.2));
+    }
+    // Armed structures compete with units; unarmed ones only win when
+    // nothing armed is in range.
+    let mut found: Option<(u8, f32, EntityId, usize)> = None;
+    world.st.grid.for_each_near(me.xy(), w.range, |j| {
+        if world.st.owner[j] == mine {
+            return;
+        }
+        let d2 = world.st.dist2(j, me);
+        if d2 > r2 || d2 < min2 {
+            return;
+        }
+        let key = (u8::from(!world.st.armed(j)), d2, world.st.id[j]);
+        if found.is_none_or(|(c, d, id, _)| key < (c, d, id)) {
+            found = Some((key.0, key.1, key.2, j));
+        }
+    });
+    let pick = match (unit, found) {
+        (Some(u), Some((0, d2, id, j))) if (d2, id) < (u.0, u.1) => Row::Structure(j),
+        (Some(u), _) => u.2,
+        (None, Some((_, _, _, j))) => Row::Structure(j),
+        (None, None) => return None,
+    };
+    Some(world.row_target(pick))
 }
 
-fn fire_unit(world: &World, seed: u64, tick: u32, i: usize, c: &mut Combat, out: &mut Out) {
-    let t = world.types[i].def();
-    if t.weapons.is_empty() {
-        return;
-    }
-    let me = centre(world.pos[i], t);
-    let mine = world.owner[i];
-    let source = world.id[i];
+fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: &mut Out) {
+    let me = sh.me;
+    let mine = sh.owner;
+    let source = sh.id;
     let mut seq = 0u32;
     let mut push = |out: &mut Out, target: EntityId, kind: EventKind| {
         out.events.push(Event {
@@ -515,47 +891,49 @@ fn fire_unit(world: &World, seed: u64, tick: u32, i: usize, c: &mut Combat, out:
         });
         seq += 1;
     };
-    for (slot, (w, ws)) in t.weapons.iter().zip(&mut c.weapons).enumerate() {
+    for (slot, (w, ws)) in sh.weapons.iter().zip(&mut c.weapons).enumerate() {
         ws.reload = ws.reload.saturating_sub(1);
         let in_range = ws.target.and_then(|h| {
-            let j = world.resolve(h)?;
-            in_band(w, (world.centre(j) - me).length_squared()).then_some((h, j))
+            let r = world.resolve_target(h)?;
+            in_band(w, world.dist2(r, me)).then_some((h, r))
         });
         if ws.beam > 0 {
             match in_range {
-                Some((_, j)) => {
+                Some((_, r)) => {
                     ws.beam -= 1;
-                    fire_ray(world, seed, tick, i, slot, w, me, j, out, &mut push);
+                    fire_ray(world, seed, tick, sh, slot, w, r, out, &mut push);
                 }
                 None => ws.beam = 0,
             }
             continue;
         }
-        let Some((h, j)) = in_range else {
+        let Some((h, r)) = in_range else {
             continue;
         };
         if ws.reload > 0 {
             continue;
         }
-        let r = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
-        let aim = world.centre(j);
-        let new = |origin: Vec3, vel: Vec3, target: Option<UnitHandle>| NewProjectile {
+        let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
+        let aim = world.aim(r);
+        let new = |origin: Vec3, vel: Vec3, target: Option<Target>| NewProjectile {
             owner: mine,
-            unit_type: world.types[i],
-            slot: slot as u8,
+            weapon: WeaponRef {
+                source: sh.source,
+                slot: slot as u8,
+            },
             origin,
             vel,
             target,
         };
         let shot = match w.kind {
             WeaponKind::Direct => {
-                let v = world.velocity(j);
+                let v = world.row_velocity(r);
                 let at = intercept_time(me, aim, v, w.speed).map_or(aim, |s| aim + v * s);
                 let vel = (at - me).normalize_or_zero() * w.speed;
-                Some(new(me, apply_spread(vel, w.spread, r), None))
+                Some(new(me, apply_spread(vel, w.spread, rnd), None))
             }
             WeaponKind::Ballistic => {
-                let v = world.velocity(j);
+                let v = world.row_velocity(r);
                 // Lead by the flight time, refined once.
                 let mut at = aim;
                 let mut vel = None;
@@ -565,30 +943,30 @@ fn fire_unit(world: &World, seed: u64, tick: u32, i: usize, c: &mut Combat, out:
                         at = aim + Vec3::new(v.x, v.y, 0.0) * time;
                     }
                 }
-                vel.map(|(vel, _)| new(me, apply_spread(vel, w.spread, r), None))
+                vel.map(|(vel, _)| new(me, apply_spread(vel, w.spread, rnd), None))
             }
             WeaponKind::Homing { .. } => {
                 let to = (aim - me).normalize_or_zero();
-                let loft = match world.types[j].def().layer {
+                let loft = match world.row_layer(r) {
                     Layer::Land => MISSILE_LOFT,
                     Layer::Air => 0.0,
                 };
                 let dir = (to + Vec3::new(0.0, 0.0, loft)).normalize_or_zero() * w.speed;
-                Some(new(me, apply_spread(dir, w.spread, r), Some(h)))
+                Some(new(me, apply_spread(dir, w.spread, rnd), Some(h)))
             }
             WeaponKind::Bomb => {
-                let vel = world.velocity(i);
+                let vel = sh.vel;
                 let drop = me.z - aim.z;
                 let fall = (2.0 * drop.max(0.0) / GRAVITY).sqrt();
                 let landing = me.xy() + vel.xy() * fall;
-                let target = aim.xy() + world.velocity(j).xy() * fall;
-                let tolerance = (0.5 * w.damage_radius).max(3.0);
+                let target: Vec2 = aim.xy() + world.row_velocity(r).xy() * fall;
+                let tolerance = (0.5 * w.damage_radius).max(3.0) + world.slack(r);
                 ((landing - target).length_squared() <= tolerance * tolerance)
                     .then(|| new(me, vel, None))
             }
             WeaponKind::Instant { beam_ticks } => {
                 ws.beam = beam_ticks - 1;
-                fire_ray(world, seed, tick, i, slot, w, me, j, out, &mut push);
+                fire_ray(world, seed, tick, sh, slot, w, r, out, &mut push);
                 None
             }
         };
@@ -603,47 +981,40 @@ fn fire_unit(world: &World, seed: u64, tick: u32, i: usize, c: &mut Combat, out:
     }
 }
 
-/// Casts an instant-hit ray from `me` at row `j`, out to the weapon's
-/// range, and queues damage for what it meets first.
+/// Casts an instant-hit ray from the shooter at a target, out to the
+/// weapon's range, and queues damage for what it meets first.
 #[allow(clippy::too_many_arguments)]
 fn fire_ray(
     world: &World,
     seed: u64,
     tick: u32,
-    i: usize,
+    sh: &Shooter,
     slot: usize,
     w: &Weapon,
-    me: Vec3,
-    j: usize,
+    r: Row,
     out: &mut Out,
     push: &mut impl FnMut(&mut Out, EntityId, EventKind),
 ) {
-    let source = world.id[i];
-    let r = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
-    let dir = apply_spread((world.centre(j) - me).normalize_or_zero(), w.spread, r);
+    let me = sh.me;
+    let source = sh.id;
+    let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
+    let dir = apply_spread((world.aim(r) - me).normalize_or_zero(), w.spread, rnd);
     let end = me + dir * w.range;
-    let hit = world.cast(me, end, w.targets, world.owner[i], 0.0);
+    let hit = world.cast(me, end, w.targets, sh.owner, 0.0);
     let to = hit.map_or(end, |h| h.point);
     out.beams.push(Beam {
         from: me,
         to,
-        owner: world.owner[i],
+        owner: sh.owner,
         source,
         slot: slot as u8,
     });
     let Some(hit) = hit else {
         return;
     };
-    if let Some(k) = hit.unit {
-        let unit = handle_of_row(world.slot, world.slots, k);
-        push(
-            out,
-            world.id[k],
-            EventKind::Damage {
-                unit,
-                amount: w.damage,
-            },
-        );
+    if let Some(row) = hit.row {
+        let (target, kind) = world.damage(row, w.damage);
+        push(out, target, kind);
     }
     out.impacts.push(Impact {
         pos: to,

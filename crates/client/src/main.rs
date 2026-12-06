@@ -12,6 +12,7 @@ mod hud;
 mod overlay;
 mod select;
 mod terrain;
+mod ui;
 mod view;
 
 use std::collections::VecDeque;
@@ -25,7 +26,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{ExitCondition, WindowResolution};
 use bevy::winit::WinitPlugin;
-use sim::{Heightmap, PhaseTimings, Sim};
+use sim::{PhaseTimings, Sim, generate_skirmish_map};
 
 use crate::demo::Demo;
 use crate::overlay::Overlays;
@@ -34,8 +35,9 @@ use crate::overlay::Overlays;
 const SEED: u64 = 0x5EED_0002;
 /// A 10 km test map at 10 m spacing.
 const MAP_SAMPLES: u32 = 1_001;
-/// Default fast-forward: 5 minutes of game time.
-const DEFAULT_START_TICK: u32 = 3_000;
+/// Default fast-forward for the spectator demo: 18 minutes of game time,
+/// when both sides have T3 factories and their waves are fighting.
+const DEFAULT_START_TICK: u32 = 10_800;
 /// Ticks kept for the mean tick time in the HUD.
 const TICK_TIME_WINDOW: usize = 100;
 /// Frames to wait before taking a `--screenshot`.
@@ -63,19 +65,58 @@ pub struct Options {
     pub select_radius: Option<f32>,
     /// Overlays on at start.
     pub overlays: Overlays,
+    /// Player 1 is controlled from the viewer instead of the script.
+    pub play: bool,
+    /// Where a close start looks.
+    pub focus: Focus,
+    /// Camera distance for a close start, in metres.
+    pub distance: f32,
+    /// Start with player 1's engineers selected.
+    pub select_engineers: bool,
+    /// Start with player 1's land factories selected.
+    pub select_factories: bool,
+    /// Start placing a structure of this type, with its ghost at the
+    /// centre of the view.
+    pub ghost: Option<sim::StructureTypeId>,
+    /// Start with the debug HUD hidden.
+    pub no_hud: bool,
+}
+
+/// What a close start looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    /// The heaviest fighting.
+    Hotspot,
+    /// Player 1's base.
+    Base,
 }
 
 const USAGE: &str = "\
-Usage: client [--start-tick N] [--zoom strategic|close] [--select METRES]
+Usage: client [--play] [--start-tick N] [--zoom strategic|close]
+              [--focus base|hotspot] [--distance METRES] [--select METRES]
+              [--select-engineers] [--select-factories] [--ghost TYPE] [--no-hud]
               [--overlay LIST] [--screenshot PATH]
        client --headless N
 
+  --play             Play blue (player 1) against the scripted red player,
+                     with the build menu, factory panel and orders. Without
+                     it both sides are scripted and the viewer spectates.
   --start-tick N     Fast-forward the demo to tick N before showing it
-                     (default 3000, 5 minutes of game time).
+                     (default 10800, 18 minutes of game time; 0 with
+                     --play).
   --zoom MODE        Start the camera over the whole map (strategic, the
                      default) or close to the ground over the fighting.
+  --focus WHERE      Start close to the ground over blue's base or the
+                     heaviest fighting (the default for --zoom close).
+  --distance METRES  Camera distance for a close start (default 450).
   --select METRES    Start with every unit within METRES of the centre of
                      the view selected.
+  --select-engineers Start with blue's engineers selected.
+  --select-factories Start with blue's land factories selected.
+  --ghost TYPE       Start placing a structure, such as t1-land-factory or
+                     t1-energy-generator, with its ghost at the centre of
+                     the view.
+  --no-hud           Start with the debug HUD hidden (F4 shows it).
   --overlay LIST     Start with debug overlays on: a comma-separated list
                      of blocked, sectors and flow, or all. F1, F2 and F3
                      toggle them while running.
@@ -84,6 +125,13 @@ Usage: client [--start-tick N] [--zoom strategic|close] [--select METRES]
                      Works while the display is locked or asleep.
   --headless N       Run the demo to tick N without a window, printing
                      statistics every 300 ticks.";
+
+/// A structure type by its name in lower case with dashes, such as
+/// `t1-land-factory`.
+fn structure_by_slug(slug: &str) -> Option<sim::StructureTypeId> {
+    sim::StructureTypeId::buildable()
+        .find(|t| t.def().name.replace(' ', "-").eq_ignore_ascii_case(slug))
+}
 
 impl Options {
     fn from_args() -> Result<Self, String> {
@@ -94,12 +142,21 @@ impl Options {
             headless: None,
             select_radius: None,
             overlays: Overlays::default(),
+            play: false,
+            focus: Focus::Hotspot,
+            distance: 450.0,
+            select_engineers: false,
+            select_factories: false,
+            ghost: None,
+            no_hud: false,
         };
+        let mut explicit_start = false;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{a} needs a value"));
             match a.as_str() {
                 "--start-tick" => {
+                    explicit_start = true;
                     let v = value()?;
                     o.start_tick = v.parse().map_err(|_| format!("bad tick: {v}"))?;
                 }
@@ -120,12 +177,37 @@ impl Options {
                     o.select_radius = Some(v.parse().map_err(|_| format!("bad radius: {v}"))?);
                 }
                 "--overlay" => o.overlays = Overlays::parse(&value()?)?,
+                "--play" => o.play = true,
+                "--focus" => {
+                    o.zoom = StartZoom::Close;
+                    o.focus = match value()?.as_str() {
+                        "base" => Focus::Base,
+                        "hotspot" => Focus::Hotspot,
+                        f => return Err(format!("unknown focus: {f}")),
+                    }
+                }
+                "--distance" => {
+                    let v = value()?;
+                    o.distance = v.parse().map_err(|_| format!("bad distance: {v}"))?;
+                }
+                "--select-engineers" => o.select_engineers = true,
+                "--no-hud" => o.no_hud = true,
+                "--select-factories" => o.select_factories = true,
+                "--ghost" => {
+                    let v = value()?;
+                    o.ghost = Some(
+                        structure_by_slug(&v).ok_or_else(|| format!("unknown structure: {v}"))?,
+                    );
+                }
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
                 }
                 _ => return Err(format!("unknown argument: {a}")),
             }
+        }
+        if o.play && !explicit_start {
+            o.start_tick = 0;
         }
         Ok(o)
     }
@@ -143,11 +225,13 @@ pub struct Game {
 }
 
 impl Game {
-    fn new() -> Self {
-        let map = Arc::new(Heightmap::generate_test_map(SEED, MAP_SAMPLES, MAP_SAMPLES));
-        let demo = Demo::new(SEED, map.extent());
+    fn new(play: bool) -> Self {
+        let (map, info) = generate_skirmish_map(SEED, MAP_SAMPLES, demo::PLAYERS);
+        let map = Arc::new(map);
+        let mut demo = Demo::new(SEED, map.extent(), &info);
+        demo.scripted[0] = !play;
         Self {
-            sim: Sim::new(SEED, map),
+            sim: Sim::new_match(SEED, map, Arc::new(info), demo::PLAYERS),
             demo,
             last_tick: Duration::ZERO,
             last_demo: Duration::ZERO,
@@ -213,7 +297,7 @@ fn main() -> AppExit {
     };
 
     let t = Instant::now();
-    let mut game = Game::new();
+    let mut game = Game::new(options.play);
     println!(
         "map: {MAP_SAMPLES} × {MAP_SAMPLES} samples in {:.2?}",
         t.elapsed()
@@ -268,6 +352,9 @@ fn main() -> AppExit {
         .insert_resource(game)
         .insert_resource(options.clone())
         .insert_resource(options.overlays)
+        .insert_resource(ui::Control {
+            player: options.play.then_some(0),
+        })
         .add_systems(FixedUpdate, run_tick)
         .add_plugins((
             terrain::TerrainPlugin,
@@ -277,6 +364,7 @@ fn main() -> AppExit {
             overlay::OverlayPlugin,
             hud::HudPlugin,
             fx::FxPlugin,
+            ui::UiPlugin,
         ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);
@@ -291,28 +379,36 @@ fn run_headless(game: &mut Game, end: u32) {
         game.step();
         let tick = game.sim.current_tick();
         if tick.is_multiple_of(300) || tick == end {
-            let units = game.sim.units();
-            let mut counts = [0; demo::PLAYERS];
-            let mut field = [0; demo::PLAYERS];
-            for (i, &o) in units.owners().iter().enumerate() {
-                let p = usize::from(o);
-                counts[p] += 1;
-                let base = game.demo.players[p].base;
-                if (units.positions()[i].xy() - base).length() > 2_500.0 {
-                    field[p] += 1;
-                }
-            }
             let s = &game.demo.stats;
             println!(
-                "tick {tick:5}: units {counts:?}, in field {field:?}, in contact {}, \
-                 lost {:?}, waves {:?}, projectiles {}, wrecks {}, mean tick {:.2?}",
+                "tick {tick:5}: in contact {}, lost {:?}, waves {:?}, wrecks {}, mean tick {:.2?}",
                 s.in_contact,
                 s.losses,
                 s.waves,
-                game.sim.projectiles().len(),
                 game.sim.wrecks().len(),
                 game.mean_tick()
             );
+            #[allow(clippy::needless_range_loop)]
+            for p in 0..demo::PLAYERS {
+                let e = game.sim.economy().player(p as u8).expect("demo player");
+                println!(
+                    "  p{p}: T{} mass {:.0}/{:.0} +{:.1} -{:.1}/s, energy {:.0}/{:.0} +{:.0} -{:.0}/s, \
+                     eff {:.2}, {} units, {} structures",
+                    s.tier[p],
+                    e.mass,
+                    e.mass_capacity,
+                    e.mass_income,
+                    e.mass_expense,
+                    e.energy,
+                    e.energy_capacity,
+                    e.energy_income,
+                    e.energy_expense,
+                    e.efficiency,
+                    e.units,
+                    e.structures,
+                );
+                println!("      {}", demo::describe_side(&game.sim, p));
+            }
         }
     }
     println!(

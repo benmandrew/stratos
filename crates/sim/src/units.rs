@@ -8,9 +8,11 @@
 //! to it stop resolving. Only phase 6 inserts or removes units, in sorted
 //! event order, so the dense order is deterministic.
 
+use crate::engineers::Work;
 use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
 use crate::slots::SlotTable;
+use crate::structures::StructureHandle;
 use crate::unit_types::{MAX_WEAPONS, UnitTypeId};
 
 /// A stable entity ID, never reused within a match. Used as a sort key.
@@ -31,6 +33,30 @@ impl EntityId {
 pub struct UnitHandle {
     pub index: u32,
     pub generation: u32,
+}
+
+/// Something weapons can aim at and engineers can repair: a unit or a
+/// structure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    Unit(UnitHandle),
+    Structure(StructureHandle),
+}
+
+impl Target {
+    pub fn unit(self) -> Option<UnitHandle> {
+        match self {
+            Self::Unit(h) => Some(h),
+            Self::Structure(_) => None,
+        }
+    }
+
+    pub fn structure(self) -> Option<StructureHandle> {
+        match self {
+            Self::Unit(_) => None,
+            Self::Structure(h) => Some(h),
+        }
+    }
 }
 
 /// Initial values for a new unit.
@@ -85,15 +111,15 @@ pub enum Order {
     Move,
     /// Move, but stop to fight enemies met on the way, then go on.
     AttackMove,
-    /// Close in on one enemy unit and fire at it.
-    Attack(UnitHandle),
+    /// Close in on one enemy unit or structure and fire at it.
+    Attack(Target),
 }
 
 /// One weapon's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WeaponState {
-    /// The unit the weapon aims at, if any.
-    pub target: Option<UnitHandle>,
+    /// The unit or structure the weapon aims at, if any.
+    pub target: Option<Target>,
     /// Ticks until the weapon can fire again.
     pub reload: u16,
     /// Ticks of a sustained beam still to come.
@@ -147,6 +173,8 @@ pub struct Units {
     pub(crate) health: Vec<f32>,
     pub(crate) order: Vec<Order>,
     pub(crate) combat: Vec<Combat>,
+    /// Engineers' jobs; empty for other types.
+    pub(crate) work: Vec<Work>,
 
     // Sparse indirection.
     pub(crate) slots: SlotTable,
@@ -238,6 +266,11 @@ impl Units {
         &self.combat
     }
 
+    /// Engineers' job queues and current work.
+    pub fn work(&self) -> &[Work] {
+        &self.work
+    }
+
     /// Appends a unit and returns its handle. Reuses the most recently
     /// freed slot, if any.
     pub(crate) fn insert(&mut self, u: NewUnit) -> UnitHandle {
@@ -256,6 +289,7 @@ impl Units {
         self.health.push(u.unit_type.def().health);
         self.order.push(Order::Move);
         self.combat.push(Combat::default());
+        self.work.push(Work::default());
         UnitHandle { index, generation }
     }
 
@@ -280,6 +314,7 @@ impl Units {
         self.health.swap_remove(i);
         self.order.swap_remove(i);
         self.combat.swap_remove(i);
+        self.work.swap_remove(i);
         if i < self.len() {
             // The former last row now sits at `i`.
             self.slots.repoint(self.slot[i], i);
@@ -313,16 +348,11 @@ impl Units {
             Order::AttackMove => h.write_u8(1),
             Order::Attack(t) => {
                 h.write_u8(2);
-                write_handle(h, Some(*t));
+                write_target(h, Some(*t));
             }
         });
-        h.write_column(&self.combat, |h, c| {
-            for w in &c.weapons {
-                write_handle(h, w.target);
-                h.write_u32x2(u32::from(w.reload), u32::from(w.beam));
-            }
-            h.write_u8(u8::from(c.engaged));
-        });
+        h.write_column(&self.combat, write_combat);
+        h.write_column(&self.work, |h, w| w.hash_into(h));
         self.slots.hash_into(h);
     }
 
@@ -343,6 +373,7 @@ impl Units {
             self.health.len(),
             self.order.len(),
             self.combat.len(),
+            self.work.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(format!("column lengths {lens:?} differ from {n}"));
@@ -365,11 +396,27 @@ pub(crate) fn write_vec3(h: &mut StateHasher, v: &Vec3) {
     h.write_f32(v.z);
 }
 
-pub(crate) fn write_handle(h: &mut StateHasher, t: Option<UnitHandle>) {
+/// Writes an optional target: a tag word, then the handle.
+pub(crate) fn write_target(h: &mut StateHasher, t: Option<Target>) {
     match t {
         None => h.write_u64(u64::MAX),
-        Some(t) => h.write_u32x2(t.index, t.generation),
+        Some(Target::Unit(u)) => {
+            h.write_u8(0);
+            h.write_u32x2(u.index, u.generation);
+        }
+        Some(Target::Structure(s)) => {
+            h.write_u8(1);
+            h.write_u32x2(s.index, s.generation);
+        }
     }
+}
+
+pub(crate) fn write_combat(h: &mut StateHasher, c: &Combat) {
+    for w in &c.weapons {
+        write_target(h, w.target);
+        h.write_u32x2(u32::from(w.reload), u32::from(w.beam));
+    }
+    h.write_u8(u8::from(c.engaged));
 }
 
 #[cfg(test)]
