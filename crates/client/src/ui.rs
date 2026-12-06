@@ -26,7 +26,6 @@ use bevy::window::PrimaryWindow;
 use sim::{CommandKind, Layer, StructureTypeId, UNIT_TYPES, UnitTypeId};
 
 use crate::camera::{RtsCamera, ground_at};
-use crate::demo::PLAYERS;
 use crate::select::{Selection, send};
 use crate::view::PLAYER_COLOURS;
 use crate::{Game, Options};
@@ -65,6 +64,7 @@ impl Plugin for UiPlugin {
                 Update,
                 (
                     update_top_bar,
+                    update_opponents,
                     update_selection_panel,
                     (rebuild_command_panel, update_command_panel).chain(),
                     draw_ghost,
@@ -78,11 +78,20 @@ impl Plugin for UiPlugin {
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UiInput;
 
-/// Which player the viewer controls: blue with `--play`, none in the
-/// spectator demo, where orders go out as their owners.
+/// Which player the viewer controls: blue with `--play` or a skirmish,
+/// none when spectating, where orders go out as their owners.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct Control {
     pub player: Option<u8>,
+    /// Players in the match.
+    pub players: usize,
+}
+
+impl Control {
+    /// Rows of the economy bar.
+    pub fn bar_rows(&self) -> usize {
+        shown_players(self).len() + usize::from(self.player.is_some() && self.players > 1)
+    }
 }
 
 /// The pointer and the interface this frame.
@@ -133,6 +142,11 @@ enum Eco {
     Stall(usize),
 }
 
+/// The row that names a player's opponents, when one player is in
+/// control.
+#[derive(Component)]
+struct Opponents;
+
 /// Factory panel parts updated every frame.
 #[derive(Component)]
 enum Live {
@@ -161,10 +175,10 @@ fn font(size: f32) -> TextFont {
 }
 
 /// The players the economy bar shows.
-fn shown_players(control: &Control) -> Vec<usize> {
+pub fn shown_players(control: &Control) -> Vec<usize> {
     match control.player {
         Some(p) => vec![usize::from(p)],
-        None => (0..PLAYERS).collect(),
+        None => (0..control.players).collect(),
     }
 }
 
@@ -217,7 +231,7 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                     row.spawn((
                         Text::new(format!("Player {}", p + 1)),
                         font(14.0),
-                        TextColor(PLAYER_COLOURS[p]),
+                        TextColor(PLAYER_COLOURS[p.min(PLAYER_COLOURS.len() - 1)]),
                         Node {
                             width: px(70),
                             ..default()
@@ -231,7 +245,7 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                         TextColor(BRIGHT),
                         Eco::MassText(p),
                         Node {
-                            width: px(215),
+                            width: px(245),
                             ..default()
                         },
                     ));
@@ -251,7 +265,53 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                     row.spawn((Text::default(), font(14.0), TextColor(WARN), Eco::Stall(p)));
                 });
             }
+            if control.player.is_some() && control.players > 1 {
+                top.spawn(Node {
+                    height: px(BAR_ROW_PX - 6.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_child((
+                    Text::default(),
+                    font(13.0),
+                    TextColor(DIM),
+                    Opponents,
+                ));
+            }
         });
+}
+
+/// Names each opponent, who plays it and whether it is out.
+fn update_opponents(
+    game: Res<Game>,
+    control: Res<Control>,
+    mut text: Query<&mut Text, With<Opponents>>,
+) {
+    let Some(me) = control.player else {
+        return;
+    };
+    for mut t in &mut text {
+        t.0.clear();
+        t.0.push_str("Opponents:");
+        for q in (0..game.players as u8).filter(|&q| q != me) {
+            let who = match game.player_kind(q) {
+                crate::PlayerKind::Ai(d) => format!(" (AI {})", d.name()),
+                crate::PlayerKind::Scripted => " (scripted)".to_owned(),
+                crate::PlayerKind::Human => String::new(),
+            };
+            let out = if game.sim.match_state().is_defeated(q) {
+                ", defeated"
+            } else {
+                ""
+            };
+            let _ = write!(
+                t.0,
+                "   Player {} {}{who}{out}",
+                q + 1,
+                crate::view::player_name(q)
+            );
+        }
+    }
 }
 
 fn spawn_panels(mut commands: Commands) {

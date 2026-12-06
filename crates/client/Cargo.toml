@@ -3,10 +3,11 @@ name = "client"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Bevy viewer for Strategos, with a scripted two-player demo."
+description = "Bevy viewer for Strategos: skirmishes against AI players, and a scripted demo."
 publish = false
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "keyboard", "mouse"] }
 libm.workspace = true
+ai = { path = "../ai" }
 sim = { path = "../sim" }

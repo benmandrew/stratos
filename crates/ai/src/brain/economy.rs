@@ -1,0 +1,835 @@
+//! The strategic layer: economy, factories, engineers and upgrades.
+
+use sim::{
+    Active, CommandKind, Footprint, Job, Layer, OwnStructureInfo, StructureKind,
+    StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2,
+};
+
+use super::{Brain, stream};
+
+/// Production mixes by tier: land, then air. A group draws from every
+/// tier up to its highest, with its highest tier weighted up.
+const LAND_MIX: [&[(U, u32)]; 3] = [
+    &[
+        (U::LIGHT_TANK, 6),
+        (U::SCOUT, 1),
+        (U::LIGHT_ARTILLERY, 2),
+        (U::MOBILE_AA, 2),
+    ],
+    &[
+        (U::MAIN_BATTLE_TANK, 5),
+        (U::MISSILE_LAUNCHER, 2),
+        (U::MOBILE_FLAK, 2),
+    ],
+    &[
+        (U::ASSAULT_WALKER, 3),
+        (U::HEAVY_ARTILLERY, 1),
+        (U::HEAVY_AA, 1),
+        (U::SNIPER, 1),
+    ],
+];
+const AIR_MIX: [&[(U, u32)]; 3] = [
+    &[(U::INTERCEPTOR, 3), (U::LIGHT_BOMBER, 2), (U::AIR_SCOUT, 1)],
+    &[(U::GUNSHIP, 3), (U::INTERCEPTOR, 1)],
+    &[
+        (U::AIR_SUPERIORITY, 2),
+        (U::STRATEGIC_BOMBER, 2),
+        (U::HEAVY_GUNSHIP, 2),
+    ],
+];
+/// Weight factor of a group's highest tier in its mix.
+const TOP_TIER_WEIGHT: u32 = 3;
+/// A group's queue is topped up when it holds fewer than this many units
+/// per factory.
+const QUEUE_PER_FACTORY: usize = 2;
+/// Most scouts and air scouts kept at once.
+const MAX_SCOUTS: usize = 3;
+const MAX_AIR_SCOUTS: usize = 2;
+
+/// Upgrades in priority order, the next factory tier first: (from type,
+/// earliest tick, most structures of the kind at the higher tier). Ticks
+/// are at 10 per second.
+const UPGRADES: [(S, u32, usize); 6] = [
+    (S::LAND_FACTORY_T2, 5_400, 2),
+    (S::AIR_FACTORY_T2, 6_600, 1),
+    (S::MASS_EXTRACTOR_T1, 1_500, usize::MAX),
+    (S::LAND_FACTORY_T1, 2_400, 5),
+    (S::AIR_FACTORY_T1, 3_600, 2),
+    (S::MASS_EXTRACTOR_T2, 5_400, usize::MAX),
+];
+/// Mass kept in store before starting an upgrade.
+const UPGRADE_RESERVE: f32 = 150.0;
+/// Factories of each kind wanted from each tick on.
+const LAND_FACTORIES: [(usize, u32); 6] = [
+    (1, 0),
+    (2, 1_800),
+    (3, 3_600),
+    (4, 5_400),
+    (6, 7_200),
+    (8, 9_000),
+];
+const AIR_FACTORIES: [(usize, u32); 6] = [
+    (1, 3_000),
+    (2, 6_000),
+    (3, 8_400),
+    (4, 9_600),
+    (6, 13_200),
+    (8, 16_800),
+];
+/// More land factories are built while mass piles up, up to this many.
+const MAX_LAND_FACTORIES: usize = 48;
+/// Each this much mass income, in mass per second, allows one more set of
+/// factory upgrades: a factory drains about 7 mass/s.
+const UPGRADE_SET_INCOME: f32 = 100.0;
+/// Radar, turrets and strategic structures wanted from each tick on:
+/// (type, count, tick).
+const DEFENCES: [(S, usize, u32); 10] = [
+    (S::RADAR_T1, 1, 1_200),
+    (S::RADAR_T2, 1, 5_400),
+    (S::RADAR_T3, 1, 8_400),
+    (S::POINT_DEFENCE_T1, 2, 3_600),
+    (S::ANTI_AIR_T1, 2, 3_600),
+    (S::POINT_DEFENCE_T2, 2, 6_600),
+    (S::ANTI_AIR_T2, 2, 6_600),
+    (S::SHIELD_GENERATOR, 2, 9_000),
+    (S::ARTILLERY_T3, 1, 9_600),
+    (S::ARTILLERY_T3, 2, 13_200),
+];
+/// Extractors are built on deposits this far from the base, from each
+/// tick on.
+const EXPANSION: [(f32, u32); 4] = [
+    (450.0, 0),
+    (1_600.0, 1_800),
+    (3_200.0, 5_400),
+    (5_000.0, 10_800),
+];
+/// Engineers wanted of each tier: (base, extra per minute, most).
+const ENGINEERS: [(u32, u32, u32); 3] = [(5, 1, 12), (3, 0, 3), (4, 0, 4)];
+/// Land factories build only engineers until this tick.
+const ARMY_TICK: u32 = 1_200;
+/// Energy income wanted per unit of mass income, by the highest factory
+/// tier, plus a margin.
+const ENERGY_PER_MASS: [f32; 3] = [8.5, 11.0, 14.0];
+const ENERGY_MARGIN: f32 = 40.0;
+/// The commander builds and helps only this close to the base.
+pub(super) const BASE_RADIUS_M: f32 = 700.0;
+/// Spare engineers reclaim wrecks this close to the rally point.
+const RECLAIM_RADIUS_M: f32 = 700.0;
+
+/// Picks from a mix for a group whose highest tier is `tier`, with the
+/// random value `r`. `boost` multiplies the weight of anti-air types.
+fn pick(mix: [&[(U, u32)]; 3], tier: u8, r: u64, boost_aa: bool) -> U {
+    let top = usize::from(tier.clamp(1, 3));
+    let weighted = || {
+        mix[..top].iter().enumerate().flat_map(move |(k, list)| {
+            let f = if k + 1 == top { TOP_TIER_WEIGHT } else { 1 };
+            list.iter().map(move |&(t, w)| {
+                let aa = boost_aa && is_anti_air(t);
+                (t, w * f * if aa { 3 } else { 1 })
+            })
+        })
+    };
+    let total: u32 = weighted().map(|(_, w)| w).sum();
+    let mut k = (r % u64::from(total)) as u32;
+    for (t, w) in weighted() {
+        if k < w {
+            return t;
+        }
+        k -= w;
+    }
+    unreachable!("k is below the total weight")
+}
+
+/// Whether a type fights only aircraft.
+pub(super) fn is_anti_air(t: U) -> bool {
+    let w = t.def().weapons;
+    !w.is_empty() && w.iter().all(|w| !w.targets.hits(Layer::Land))
+}
+
+/// The first entry of a timetable whose tick has passed, counting from the
+/// end, as a value.
+fn scheduled<T: Copy + Default>(table: &[(T, u32)], tick: u32) -> T {
+    table
+        .iter()
+        .rev()
+        .find(|&&(_, t)| tick >= t)
+        .map_or_else(T::default, |&(v, _)| v)
+}
+
+fn complete(s: &OwnStructureInfo) -> bool {
+    s.info.build >= 1.0
+}
+
+fn upgrading(s: &OwnStructureInfo) -> bool {
+    s.upgrade.is_some() || s.factory.upgrade_pending
+}
+
+impl Brain<'_> {
+    /// The strategic layer, in order: upgrades, factories, engineers.
+    pub(super) fn economy(&mut self) {
+        let saving = self.start_upgrades();
+        self.run_factories(saving);
+        self.task_engineers();
+    }
+
+    /// Structures of a type, finished or not, plus planned ones.
+    fn count(&self, t: S) -> usize {
+        self.structures()
+            .iter()
+            .filter(|s| s.info.stype == t)
+            .count()
+            + self.planned.iter().filter(|p| p.0 == t).count()
+    }
+
+    /// Structures of a kind, finished or not, plus planned ones.
+    fn count_kind(&self, k: StructureKind) -> usize {
+        self.structures()
+            .iter()
+            .filter(|s| s.info.stype.def().kind == k)
+            .count()
+            + self.planned.iter().filter(|p| p.0.def().kind == k).count()
+    }
+
+    /// Mass and energy income per second once every site and planned
+    /// build is finished, with the income multiplier.
+    fn projected_income(&self) -> (f32, f32) {
+        let (mut m, mut e) = (0.0, 0.0);
+        for u in &self.s.units {
+            let d = u.info.unit_type.def();
+            m += d.mass_income;
+            e += d.energy_income;
+        }
+        let types = self
+            .structures()
+            .iter()
+            .map(|s| s.info.stype)
+            .chain(self.planned.iter().map(|p| p.0));
+        for t in types {
+            m += t.def().mass_income;
+            e += t.def().energy_income;
+        }
+        let k = self.s.income_multiplier;
+        (m * k, e * k)
+    }
+
+    /// Where to build a structure of type `t`: for an extractor, a free
+    /// deposit near `near` within `reach` of the base; otherwise the free
+    /// spot nearest an anchor that depends on the kind, on a grid spaced
+    /// to leave lanes between structures. `entity` keys the random choice
+    /// among the nearest deposits, so that one the AI cannot see is taken
+    /// does not hold an engineer for good.
+    fn site(&self, t: S, near: Vec2, reach: f32, entity: u64) -> Option<(Vec2, Footprint)> {
+        let def = t.def();
+        let map = &self.s.map;
+        if def.kind == StructureKind::MassExtractor {
+            let mut options: Vec<(f32, Vec2, Footprint)> = map
+                .info
+                .deposits
+                .iter()
+                .filter(|&&d| (d - self.base).length() <= reach)
+                .filter(|&&d| !self.threatened(d))
+                .filter_map(|&d| {
+                    let fp = map.site(t, d)?;
+                    self.clear(&fp)
+                        .then_some(((d - near).length_squared(), d, fp))
+                })
+                .collect();
+            options.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then(a.1.y.total_cmp(&b.1.y))
+                    .then(a.1.x.total_cmp(&b.1.x))
+            });
+            if options.is_empty() {
+                return None;
+            }
+            let k = self.rand(entity, stream::EXTRACTOR) % options.len().min(3) as u64;
+            let (_, d, fp) = options[k as usize];
+            return Some((d, fp));
+        }
+        let forward = self.forward;
+        let (anchor, spacing) = match def.kind {
+            StructureKind::LandFactory | StructureKind::AirFactory => {
+                (self.base + forward * 110.0, 110.0)
+            }
+            StructureKind::Turret => (self.base + forward * 420.0, 60.0),
+            // Shields over the factories and the base's core.
+            StructureKind::Shield => (self.base + forward * 60.0, 70.0),
+            StructureKind::Artillery => (self.base - forward * 320.0, 90.0),
+            _ => (self.base - forward * 150.0, (def.size_m() + 20.0).max(30.0)),
+        };
+        const REACH: i32 = 8;
+        let mut offsets: Vec<(i32, i32)> = (-REACH..=REACH)
+            .flat_map(|i| (-REACH..=REACH).map(move |j| (i, j)))
+            .collect();
+        offsets.sort_unstable_by_key(|&(i, j)| (i * i + j * j, i, j));
+        offsets.into_iter().find_map(|(i, j)| {
+            let pos = anchor + Vec2::new(i as f32, j as f32) * spacing;
+            let fp = map.site(t, pos)?;
+            self.clear(&fp).then_some((pos, fp))
+        })
+    }
+
+    /// Whether known enemy combat units or armed structures stand near a
+    /// point.
+    pub(super) fn threatened(&self, p: Vec2) -> bool {
+        const R: f32 = 500.0;
+        self.s.enemy_units.iter().any(|u| {
+            !u.unit_type.def().weapons.is_empty() && (u.pos.xy() - p).length_squared() < R * R
+        }) || self
+            .s
+            .enemy_structures
+            .iter()
+            .any(|s| !s.stype.def().weapons.is_empty() && (s.footprint.centre() - p).length() < R)
+    }
+
+    /// Starts at most one upgrade from the timetable, a few at a time,
+    /// while the economy keeps up and has mass in store. Returns whether a
+    /// factory upgrade is due but waits for mass, so that production
+    /// holds back.
+    fn start_upgrades(&mut self) -> bool {
+        let tick = self.tick;
+        let e = self.s.economy;
+        let pending: Vec<_> = self
+            .s
+            .pending
+            .iter()
+            .filter_map(|c| match &c.kind {
+                CommandKind::Upgrade { structures } => Some(structures.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if !pending.is_empty() {
+            return false;
+        }
+        let st = self.structures();
+        let running = st.iter().filter(|s| upgrading(s)).count();
+        let allowed = 1
+            + usize::from(e.mass_income >= 15.0)
+            + usize::from(e.mass_income >= 40.0)
+            + usize::from(e.mass_income >= 100.0)
+            + usize::from(e.mass >= 0.5 * e.mass_capacity);
+        let healthy = e.efficiency >= 0.9 && e.mass >= UPGRADE_RESERVE.min(0.5 * e.mass_capacity);
+        if running > allowed {
+            return false;
+        }
+        for &(from, after, most) in &UPGRADES {
+            if tick < after {
+                continue;
+            }
+            let kind = from.def().kind;
+            if running >= allowed && !kind.is_factory() {
+                continue;
+            }
+            let higher = st
+                .iter()
+                .filter(|s| {
+                    let def = s.info.stype.def();
+                    def.kind == kind
+                        && (def.tier > from.def().tier || (s.info.stype == from && upgrading(s)))
+                })
+                .count();
+            // Rich players upgrade more factories, to spend their income.
+            let most = if kind.is_factory() {
+                most * (1 + (e.mass_income / UPGRADE_SET_INCOME) as usize)
+            } else {
+                most
+            };
+            if higher >= most {
+                continue;
+            }
+            // Keep one factory of each kind producing.
+            if kind.is_factory() {
+                let producing = st
+                    .iter()
+                    .filter(|s| s.info.stype.def().kind == kind && complete(s) && !upgrading(s))
+                    .count();
+                if producing < 2
+                    && st
+                        .iter()
+                        .any(|s| upgrading(s) && s.info.stype.def().kind == kind)
+                {
+                    continue;
+                }
+            }
+            let base = self.base;
+            let best = st
+                .iter()
+                .filter(|s| s.info.stype == from && complete(s) && !upgrading(s))
+                .min_by(|a, b| {
+                    let d =
+                        |s: &OwnStructureInfo| (s.info.footprint.centre() - base).length_squared();
+                    d(a).total_cmp(&d(b)).then(a.info.id.cmp(&b.info.id))
+                });
+            if let Some(s) = best {
+                if !healthy {
+                    if kind.is_factory() {
+                        return true;
+                    }
+                    continue;
+                }
+                let structures = vec![s.info.handle];
+                self.push(CommandKind::Upgrade { structures });
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Groups each kind of factory into one group, sets rally points and
+    /// keeps the queues topped up.
+    fn run_factories(&mut self, saving: bool) {
+        let tick = self.tick;
+        let pending_admin = self.s.pending.iter().any(|c| {
+            matches!(
+                c.kind,
+                CommandKind::JoinGroup { .. } | CommandKind::SetRally { .. }
+            )
+        });
+        let pending_queue = self
+            .s
+            .pending
+            .iter()
+            .any(|c| matches!(c.kind, CommandKind::QueueUnits { .. }));
+        let enemy_air = self
+            .s
+            .enemy_units
+            .iter()
+            .filter(|u| u.unit_type.def().layer == Layer::Air)
+            .count();
+        let boost_aa = enemy_air >= 6 && 3 * enemy_air >= self.s.enemy_units.len();
+        let st = self.structures();
+        let e = self.s.economy;
+        for layer in [Layer::Land, Layer::Air] {
+            let rows: Vec<&OwnStructureInfo> = st
+                .iter()
+                .filter(|s| s.info.stype.def().kind.builds() == Some(layer))
+                .collect();
+            let Some(main) = rows.iter().find(|s| complete(s)) else {
+                continue;
+            };
+            let group = main.factory.group;
+            if !pending_admin {
+                let strays: Vec<_> = rows
+                    .iter()
+                    .filter(|s| s.factory.group != group)
+                    .map(|s| s.info.handle)
+                    .collect();
+                if !strays.is_empty() {
+                    self.push(CommandKind::JoinGroup {
+                        factories: strays,
+                        group_of: main.info.handle,
+                    });
+                }
+                let unrallied: Vec<_> = rows
+                    .iter()
+                    .filter(|s| s.factory.rally.is_none())
+                    .map(|s| s.info.handle)
+                    .collect();
+                if !unrallied.is_empty() {
+                    let side = Vec2::new(-self.forward.y, self.forward.x);
+                    let offset = if layer == Layer::Air { 150.0 } else { -60.0 };
+                    let pos = self.clamp(self.rally + side * offset);
+                    self.push(CommandKind::SetRally {
+                        structures: unrallied,
+                        pos,
+                    });
+                }
+            }
+            if pending_queue {
+                continue;
+            }
+            let finished: Vec<&OwnStructureInfo> =
+                rows.iter().copied().filter(|s| complete(s)).collect();
+            let tier = finished
+                .iter()
+                .map(|s| s.info.stype.def().tier)
+                .max()
+                .unwrap_or(1);
+            let Some(queue) = self
+                .s
+                .groups
+                .iter()
+                .find(|g| g.id == group)
+                .map(|g| &g.queue)
+            else {
+                continue;
+            };
+            let coming = |t: U| {
+                queue.iter().filter(|&&q| q == t).count()
+                    + rows.iter().filter(|s| s.factory.current == Some(t)).count()
+            };
+            let have = |t: U| {
+                self.s
+                    .units
+                    .iter()
+                    .filter(|u| u.info.unit_type == t)
+                    .count()
+            };
+            let handle = vec![main.info.handle];
+            let mut batch = Vec::new();
+            if layer == Layer::Land {
+                // Engineers first, at most two of a tier at a time.
+                let engineer = [U::ENGINEER_T1, U::ENGINEER_T2, U::ENGINEER_T3];
+                for (k, &(base, per_min, most)) in ENGINEERS.iter().enumerate() {
+                    if k + 1 > usize::from(tier) {
+                        break;
+                    }
+                    let on_way = coming(engineer[k]);
+                    let want = (base + per_min * tick / 600).min(most) as usize;
+                    let short = want.saturating_sub(have(engineer[k]) + on_way);
+                    for _ in 0..short.min(2usize.saturating_sub(on_way)) {
+                        batch.push(engineer[k]);
+                    }
+                }
+            }
+            // Combat units only once the base has its first extractors, and
+            // none while the economy stalls hard or saves for a factory
+            // upgrade: one per factory while it stalls a little, more while
+            // it keeps up, and more again while mass piles up.
+            let per_factory =
+                if tick < ARMY_TICK || saving || e.efficiency < 0.7 || e.units + 20 >= UNIT_CAP {
+                    0
+                } else if e.efficiency < 0.95 {
+                    1
+                } else if e.mass >= 0.8 * e.mass_capacity {
+                    QUEUE_PER_FACTORY + 2
+                } else {
+                    QUEUE_PER_FACTORY
+                };
+            let mix = if layer == Layer::Land {
+                LAND_MIX
+            } else {
+                AIR_MIX
+            };
+            let mut shares: Vec<u8> = Vec::new();
+            let missing = (per_factory * finished.len()).saturating_sub(queue.len());
+            for k in 0..missing {
+                shares.push(finished[k % finished.len()].info.stype.def().tier);
+            }
+            // An idle factory that can take nothing in the queue gets its
+            // share at once.
+            for s in &finished {
+                let ftier = s.info.stype.def().tier;
+                let idle = s.factory.current.is_none() && s.upgrade.is_none();
+                let stuck = !queue.iter().any(|q| q.def().tier <= ftier);
+                if per_factory > 0 && idle && stuck && !shares.contains(&ftier) {
+                    shares.extend(std::iter::repeat_n(ftier, per_factory));
+                }
+            }
+            let mut scouts = have(U::SCOUT) + coming(U::SCOUT);
+            let mut air_scouts = have(U::AIR_SCOUT) + coming(U::AIR_SCOUT);
+            for (k, ftier) in shares.into_iter().enumerate() {
+                let key = (k as u64) << 8 | u64::from(layer == Layer::Air);
+                let mut t = pick(mix, ftier, self.rand(key, stream::MIX), boost_aa);
+                // Scouts are capped; their share goes to the first type.
+                if t == U::SCOUT {
+                    scouts += 1;
+                    if scouts > MAX_SCOUTS {
+                        t = U::LIGHT_TANK;
+                    }
+                }
+                if t == U::AIR_SCOUT {
+                    air_scouts += 1;
+                    if air_scouts > MAX_AIR_SCOUTS {
+                        t = U::INTERCEPTOR;
+                    }
+                }
+                batch.push(t);
+            }
+            // One command per type, in first-seen order.
+            let mut counts: Vec<(U, u32)> = Vec::new();
+            for t in batch {
+                match counts.iter_mut().find(|c| c.0 == t) {
+                    Some(c) => c.1 += 1,
+                    None => counts.push((t, 1)),
+                }
+            }
+            for (unit_type, count) in counts {
+                self.push(CommandKind::QueueUnits {
+                    factories: handle.clone(),
+                    unit_type,
+                    count,
+                });
+            }
+        }
+    }
+
+    /// Gives each idle engineer a job: help to finish a site, start the
+    /// most urgent structure, or reclaim near the rally point.
+    fn task_engineers(&mut self) {
+        let s = self.s;
+        let st = &s.structures;
+        // Unfinished sites and the engineers on each.
+        let mut sites: Vec<(usize, usize)> = (0..st.len())
+            .filter(|&j| !complete(&st[j]))
+            .map(|j| (j, 0))
+            .collect();
+        let site_of = |h| st.iter().position(|x| x.info.handle == h);
+        let engineers: Vec<usize> = (0..s.units.len())
+            .filter(|&i| s.units[i].info.unit_type.def().is_engineer())
+            .collect();
+        for &i in &engineers {
+            let w = &s.units[i];
+            let on = match (w.active, w.jobs.first()) {
+                (Active::Build(h), _) => Some(h),
+                (_, Some(Job::Repair(Target::Structure(h)))) => Some(*h),
+                _ => None,
+            };
+            if let Some(j) = on.and_then(site_of)
+                && let Some(entry) = sites.iter_mut().find(|e| e.0 == j)
+            {
+                entry.1 += 1;
+            }
+        }
+        let wreck_near_rally = s
+            .wrecks
+            .iter()
+            .any(|w| (w.pos.xy() - self.rally).length() < RECLAIM_RADIUS_M);
+        // With energy gone, every builder moves to the unfinished
+        // generators: the flow economy shares energy among all builds, so
+        // only fewer builds finish the generators sooner.
+        let e = s.economy;
+        let crisis = e.energy < 0.1 * e.energy_capacity && e.energy_demand > e.energy_income;
+        let generators: Vec<usize> = sites
+            .iter()
+            .map(|&(j, _)| j)
+            .filter(|&j| st[j].info.stype.def().kind == StructureKind::EnergyGenerator)
+            .collect();
+        let on_generator = |i: usize| {
+            let w = &s.units[i];
+            match (w.active, w.jobs.first().copied()) {
+                (Active::Build(h), _) | (_, Some(Job::Repair(Target::Structure(h)))) => site_of(h)
+                    .is_some_and(|j| st[j].info.stype.def().kind == StructureKind::EnergyGenerator),
+                (_, Some(Job::Build { stype, .. })) => {
+                    stype.def().kind == StructureKind::EnergyGenerator
+                }
+                _ => false,
+            }
+        };
+        let lands = self.count_kind(StructureKind::LandFactory);
+        for i in engineers {
+            let u = &s.units[i];
+            if self.is_busy(u.info.handle) {
+                continue;
+            }
+            let here = u.info.pos.xy();
+            let commander = u.info.unit_type.is_commander();
+            let base = self.base;
+            let home = |at: Vec2| !commander || (at - base).length() < BASE_RADIUS_M;
+            if crisis && !on_generator(i) {
+                let nearest = generators
+                    .iter()
+                    .copied()
+                    .filter(|&j| home(st[j].info.footprint.centre()))
+                    .min_by(|&a, &b| {
+                        let d = |j: usize| (st[j].info.footprint.centre() - here).length_squared();
+                        d(a).total_cmp(&d(b))
+                            .then(st[a].info.id.cmp(&st[b].info.id))
+                    });
+                if let Some(j) = nearest {
+                    self.push(CommandKind::Repair {
+                        units: vec![u.info.handle],
+                        target: Target::Structure(st[j].info.handle),
+                        queue: false,
+                    });
+                    continue;
+                }
+            }
+            if !u.jobs.is_empty() {
+                continue;
+            }
+            let units = vec![u.info.handle];
+            let tier = u.info.unit_type.def().tier;
+            // The commander stays home. It builds ten times as fast as an
+            // engineer, so its demand alone can stall the economy: while
+            // the economy stalls it builds only power and extractors.
+            let afford = |t: S| {
+                !commander
+                    || e.efficiency >= 0.9
+                    || matches!(
+                        t.def().kind,
+                        StructureKind::EnergyGenerator | StructureKind::MassExtractor
+                    )
+                    || lands == 0
+            };
+            let reach = if commander {
+                BASE_RADIUS_M
+            } else {
+                f32::INFINITY
+            };
+            // Help to finish a large site, nearest first.
+            let help = sites
+                .iter_mut()
+                .filter(|(j, n)| {
+                    // Large sites take several helpers; abandoned ones one.
+                    let cells = st[*j].info.stype.def().cells as usize;
+                    (*n == 0 || (cells >= 3 && *n < 1 + cells / 2))
+                        && home(st[*j].info.footprint.centre())
+                        && afford(st[*j].info.stype)
+                        && (commander || (st[*j].info.footprint.centre() - here).length() < 2_500.0)
+                })
+                .min_by(|a, b| {
+                    let d = |j: usize| (st[j].info.footprint.centre() - here).length_squared();
+                    d(a.0).total_cmp(&d(b.0)).then(a.0.cmp(&b.0))
+                });
+            if let Some((j, n)) = help {
+                *n += 1;
+                self.push(CommandKind::Repair {
+                    units,
+                    target: Target::Structure(st[*j].info.handle),
+                    queue: false,
+                });
+                continue;
+            }
+            if let Some((structure_type, pos, fp)) = self
+                .next_build(tier, here, reach, u.info.id.0)
+                .filter(|b| home(b.1) && afford(b.0))
+            {
+                self.plan(structure_type, fp);
+                self.push(CommandKind::Build {
+                    units,
+                    structure_type,
+                    pos,
+                    queue: false,
+                });
+                continue;
+            }
+            if commander {
+                if u.move_target.is_none() && (here - base).length() > 0.5 * BASE_RADIUS_M {
+                    self.push(CommandKind::Move {
+                        units,
+                        target: base,
+                    });
+                }
+                continue;
+            }
+            if wreck_near_rally {
+                self.push(CommandKind::AreaReclaim {
+                    units,
+                    centre: self.rally,
+                    radius: RECLAIM_RADIUS_M,
+                    queue: false,
+                });
+            } else if u.move_target.is_none() && (here - base).length() > 1_200.0 {
+                // Idle far afield: come home, where the work is.
+                self.push(CommandKind::Move {
+                    units,
+                    target: base - self.forward * 100.0,
+                });
+            }
+        }
+    }
+
+    /// The most urgent structure for an engineer of `tier` at `here`, and
+    /// where to put it. Extractors are looked for at most `max_reach`
+    /// from the base.
+    fn next_build(
+        &self,
+        tier: u8,
+        here: Vec2,
+        max_reach: f32,
+        entity: u64,
+    ) -> Option<(S, Vec2, Footprint)> {
+        let e = &self.s.economy;
+        let tick = self.tick;
+        let try_build = |t: S| {
+            if t.def().tier > tier {
+                return None;
+            }
+            self.site(t, here, 0.0, entity)
+                .map(|(pos, fp)| (t, pos, fp))
+        };
+        let lands = self.count_kind(StructureKind::LandFactory);
+        if lands == 0 {
+            return try_build(S::LAND_FACTORY_T1);
+        }
+        let (mass, energy) = self.projected_income();
+        // Power ahead of demand: of what projected mass income needs, and
+        // of what consumers ask for now, unless they wait on mass anyway.
+        let top = self
+            .structures()
+            .iter()
+            .filter(|s| s.info.stype.def().kind.is_factory())
+            .map(|s| s.info.stype.def().tier)
+            .max()
+            .unwrap_or(1);
+        let per_mass = ENERGY_PER_MASS[usize::from(top.clamp(1, 3)) - 1];
+        let mass_bound = if e.mass < 0.05 * e.mass_capacity && e.mass_demand > 0.0 {
+            (e.mass_income / e.mass_demand).min(1.0)
+        } else {
+            1.0
+        };
+        let want = (per_mass * mass + ENERGY_MARGIN).max(1.1 * mass_bound * e.energy_demand);
+        let low_power = energy < want;
+        let generator = if tier >= 3 && mass >= 30.0 {
+            S::ENERGY_GENERATOR_T3
+        } else if tier >= 2 && mass >= 10.0 {
+            S::ENERGY_GENERATOR_T2
+        } else {
+            S::ENERGY_GENERATOR_T1
+        };
+        // Power before more mass once energy runs out: the commander
+        // builds fast enough to outrun its energy.
+        if low_power
+            && e.energy < 0.2 * e.energy_capacity
+            && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        // Storage before more extractors once mass overflows.
+        if e.mass >= 0.85 * e.mass_capacity
+            && e.mass_income >= 10.0
+            && self.count(S::MASS_STORAGE) < 4
+            && let Some(b) = try_build(S::MASS_STORAGE)
+        {
+            return Some(b);
+        }
+        let reach = scheduled(&EXPANSION, tick).min(max_reach);
+        if let Some((pos, fp)) = self.site(S::MASS_EXTRACTOR_T1, here, reach, entity) {
+            return Some((S::MASS_EXTRACTOR_T1, pos, fp));
+        }
+        let short = e.energy < 0.5 * e.energy_capacity || e.energy_demand > e.energy_income;
+        if short
+            && low_power
+            && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        let rich =
+            e.mass_income >= 40.0 && e.mass >= 0.8 * e.mass_capacity && lands < MAX_LAND_FACTORIES;
+        if ((lands < scheduled(&LAND_FACTORIES, tick) && mass >= 4.0 * lands as f32) || rich)
+            && let Some(b) = try_build(S::LAND_FACTORY_T1)
+        {
+            return Some(b);
+        }
+        if self.count_kind(StructureKind::AirFactory) < scheduled(&AIR_FACTORIES, tick)
+            && let Some(b) = try_build(S::AIR_FACTORY_T1)
+        {
+            return Some(b);
+        }
+        if e.energy >= 0.85 * e.energy_capacity
+            && e.energy_income >= 300.0
+            && self.count(S::ENERGY_STORAGE) < 2
+            && let Some(b) = try_build(S::ENERGY_STORAGE)
+        {
+            return Some(b);
+        }
+        for &(t, n, after) in &DEFENCES {
+            if tick >= after
+                && self.count(t) < n
+                && let Some(b) = try_build(t)
+            {
+                return Some(b);
+            }
+        }
+        // Spare mass and power: more power for the next tier's demand.
+        if e.mass >= 0.6 * e.mass_capacity
+            && energy < 1.3 * per_mass * mass
+            && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        None
+    }
+}

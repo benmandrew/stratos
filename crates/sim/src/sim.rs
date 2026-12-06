@@ -287,6 +287,20 @@ impl Sim {
         &self.economy
     }
 
+    /// Sets player `p`'s income multiplier, which scales the income of its
+    /// commander and producing structures (not reclaim). Part of the match
+    /// setup, like the seed: AI difficulty uses it. Ignored for a player
+    /// past [`MAX_PLAYERS`] or a multiplier that is negative or not
+    /// finite.
+    pub fn set_income_multiplier(&mut self, p: u8, multiplier: f32) {
+        if multiplier.is_finite()
+            && multiplier >= 0.0
+            && let Some(m) = self.economy.multiplier.get_mut(usize::from(p))
+        {
+            *m = multiplier;
+        }
+    }
+
     pub fn factory_groups(&self) -> &FactoryGroups {
         &self.factory_groups
     }
@@ -755,50 +769,15 @@ impl Sim {
     /// clear of other structures, an extractor on a deposit and nothing
     /// else over one, and the player below the structure cap.
     pub fn check_site(&self, player: u8, stype: StructureTypeId, pos: Vec2) -> Option<Footprint> {
-        let t = stype.get()?;
-        if !pos.is_finite() || usize::from(player) >= MAX_PLAYERS {
+        if usize::from(player) >= MAX_PLAYERS {
             return None;
         }
         let pe = self.economy.player(player)?;
         if pe.structures as usize >= STRUCTURE_CAP {
             return None;
         }
-        let extractor = t.kind == StructureKind::MassExtractor;
-        let footprint = if extractor {
-            let d = self.map_info.deposit_near(pos, DEPOSIT_SNAP_M)?;
-            MapInfo::deposit_footprint(d)
-        } else {
-            let size = Vec2::new(t.size_m(), t.size_m());
-            let fp = self.footprint(pos, size);
-            if fp.w != t.cells || fp.h != t.cells {
-                return None;
-            }
-            fp
-        };
-        let (cols, rows) = (self.nav.cols(), self.nav.rows());
-        if footprint.x0 + footprint.w > cols || footprint.y0 + footprint.h > rows {
-            return None;
-        }
-        if self.nav.has_structure(footprint) {
-            return None;
-        }
-        for y in footprint.y0..footprint.y0 + footprint.h {
-            for x in footprint.x0..footprint.x0 + footprint.w {
-                if self.nav.flags(y * cols + x) & crate::nav::cell_flags::TERRAIN != 0 {
-                    return None;
-                }
-            }
-        }
-        if !extractor
-            && self
-                .map_info
-                .deposits
-                .iter()
-                .any(|&d| MapInfo::deposit_footprint(d).overlaps(&footprint))
-        {
-            return None;
-        }
-        Some(footprint)
+        let footprint = site_footprint(&self.nav, &self.heightmap, &self.map_info, stype, pos)?;
+        (!self.nav.has_structure(footprint)).then_some(footprint)
     }
 
     /// Rows of the player's live structures among `handles`, sorted and
@@ -927,19 +906,7 @@ impl Sim {
     /// The footprint of a structure of `size` metres centred on `pos`,
     /// in whole cells and inside the map.
     fn footprint(&self, pos: Vec2, size: Vec2) -> Footprint {
-        let (cols, rows) = (self.nav.cols(), self.nav.rows());
-        // `as` saturates, so negative sizes give 0 before the clamp.
-        let cells = |m: f32, limit: u32| {
-            ((m / CELL_M + 0.5) as u32)
-                .clamp(1, MAX_STRUCTURE_CELLS)
-                .min(limit)
-        };
-        let w = cells(size.x, cols);
-        let h = cells(size.y, rows);
-        let p = self.heightmap.clamp(pos) / CELL_M;
-        let x0 = ((p.x - w as f32 * 0.5 + 0.5).max(0.0) as u32).min(cols - w);
-        let y0 = ((p.y - h as f32 * 0.5 + 0.5).max(0.0) as u32).min(rows - h);
-        Footprint { x0, y0, w, h }
+        footprint_at(&self.nav, &self.heightmap, pos, size)
     }
 
     /// Orders a player's units to a point: one group per layer.
@@ -1972,4 +1939,74 @@ impl Sim {
         }
         Ok(())
     }
+}
+
+/// The footprint of a structure of `size` metres centred on `pos`, in
+/// whole cells and inside the map.
+fn footprint_at(nav: &NavGrid, heightmap: &Heightmap, pos: Vec2, size: Vec2) -> Footprint {
+    let (cols, rows) = (nav.cols(), nav.rows());
+    // `as` saturates, so negative sizes give 0 before the clamp.
+    let cells = |m: f32, limit: u32| {
+        ((m / CELL_M + 0.5) as u32)
+            .clamp(1, MAX_STRUCTURE_CELLS)
+            .min(limit)
+    };
+    let w = cells(size.x, cols);
+    let h = cells(size.y, rows);
+    let p = heightmap.clamp(pos) / CELL_M;
+    let x0 = ((p.x - w as f32 * 0.5 + 0.5).max(0.0) as u32).min(cols - w);
+    let y0 = ((p.y - h as f32 * 0.5 + 0.5).max(0.0) as u32).min(rows - h);
+    Footprint { x0, y0, w, h }
+}
+
+/// The footprint of a structure of a type centred on `pos`, by the rules
+/// that need only public data: inside the map, on open terrain, an
+/// extractor snapped to a deposit and nothing else over one. Structures
+/// already on the map and the structure cap are left to the caller;
+/// [`Sim::check_site`] adds them. `nav` supplies the terrain flags, so a
+/// grid built from the heightmap alone gives the same answer as the
+/// simulation's own.
+pub fn site_footprint(
+    nav: &NavGrid,
+    heightmap: &Heightmap,
+    map_info: &MapInfo,
+    stype: StructureTypeId,
+    pos: Vec2,
+) -> Option<Footprint> {
+    let t = stype.get()?;
+    if !pos.is_finite() {
+        return None;
+    }
+    let extractor = t.kind == StructureKind::MassExtractor;
+    let footprint = if extractor {
+        let d = map_info.deposit_near(pos, DEPOSIT_SNAP_M)?;
+        MapInfo::deposit_footprint(d)
+    } else {
+        let size = Vec2::new(t.size_m(), t.size_m());
+        let fp = footprint_at(nav, heightmap, pos, size);
+        if fp.w != t.cells || fp.h != t.cells {
+            return None;
+        }
+        fp
+    };
+    let (cols, rows) = (nav.cols(), nav.rows());
+    if footprint.x0 + footprint.w > cols || footprint.y0 + footprint.h > rows {
+        return None;
+    }
+    for y in footprint.y0..footprint.y0 + footprint.h {
+        for x in footprint.x0..footprint.x0 + footprint.w {
+            if nav.flags(y * cols + x) & crate::nav::cell_flags::TERRAIN != 0 {
+                return None;
+            }
+        }
+    }
+    if !extractor
+        && map_info
+            .deposits
+            .iter()
+            .any(|&d| MapInfo::deposit_footprint(d).overlaps(&footprint))
+    {
+        return None;
+    }
+    Some(footprint)
 }

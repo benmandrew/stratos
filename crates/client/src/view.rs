@@ -32,7 +32,6 @@ use sim::{
 };
 
 use crate::camera::{RtsCamera, metres_per_px};
-use crate::demo::PLAYERS;
 use crate::intel::Viewpoint;
 use crate::{Game, to_world};
 
@@ -50,9 +49,34 @@ fn icon_scale(t: &sim::UnitType) -> f32 {
 /// Height of a structure above the highest ground under it, in metres.
 const STRUCTURE_HEIGHT_M: f32 = 24.0;
 
-/// Player colours: blue and red.
-pub const PLAYER_COLOURS: [Color; PLAYERS] =
-    [Color::srgb(0.25, 0.55, 1.0), Color::srgb(1.0, 0.3, 0.2)];
+/// Players the viewer draws in their own colours; later players share
+/// the last colour.
+pub const PLAYERS: usize = 8;
+
+/// Player colours, and their names for the HUD.
+pub const PLAYER_COLOURS: [Color; PLAYERS] = [
+    Color::srgb(0.25, 0.55, 1.0),
+    Color::srgb(1.0, 0.3, 0.2),
+    Color::srgb(0.3, 0.85, 0.35),
+    Color::srgb(1.0, 0.85, 0.2),
+    Color::srgb(0.7, 0.4, 1.0),
+    Color::srgb(1.0, 0.55, 0.1),
+    Color::srgb(0.2, 0.9, 0.9),
+    Color::srgb(1.0, 0.45, 0.75),
+];
+pub const PLAYER_NAMES: [&str; PLAYERS] = [
+    "blue", "red", "green", "yellow", "purple", "orange", "cyan", "pink",
+];
+
+/// A player's colour.
+pub fn player_colour(p: u8) -> Color {
+    PLAYER_COLOURS[usize::from(p).min(PLAYERS - 1)]
+}
+
+/// A player's colour name.
+pub fn player_name(p: u8) -> &'static str {
+    PLAYER_NAMES[usize::from(p).min(PLAYERS - 1)]
+}
 
 pub struct ViewPlugin;
 
@@ -430,7 +454,7 @@ fn sync_units(
         views.counts = [0; PLAYERS];
         views.aircraft = [0; PLAYERS];
         for (i, id) in units.ids().iter().enumerate() {
-            let owner = usize::from(units.owners()[i]);
+            let owner = usize::from(units.owners()[i]).min(PLAYERS - 1);
             let t = units.types()[i];
             views.counts[owner] += 1;
             if t.def().layer == Layer::Air {
@@ -470,7 +494,7 @@ fn sync_units(
     if views.strategic != strategic {
         views.strategic = strategic;
         for (i, &e) in views.rows.iter().enumerate() {
-            let owner = usize::from(units.owners()[i]);
+            let owner = usize::from(units.owners()[i]).min(PLAYERS - 1);
             commands
                 .entity(e)
                 .insert(looks(&assets, strategic, owner, units.types()[i]));
@@ -536,7 +560,7 @@ fn draw_altitude(
         }
         let p = drawn_position(&game, &fixed, i);
         let ground = map.sample(crate::to_ground(p));
-        let colour = PLAYER_COLOURS[usize::from(units.owners()[i])].with_alpha(0.35);
+        let colour = player_colour(units.owners()[i]).with_alpha(0.35);
         gizmos.line(p, Vec3::new(p.x, ground, p.z), colour);
     }
 }

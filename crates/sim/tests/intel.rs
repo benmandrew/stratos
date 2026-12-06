@@ -483,6 +483,24 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
     for w in v.wrecks() {
         prop_assert!(flags_at(w.pos.xy()) & flags::VISION != 0);
     }
+    // Orders, work, production and pending commands: the player's own
+    // only.
+    let own: Vec<_> = v.own_units().map(|x| x.handle).collect();
+    let detailed: Vec<_> = v.own_unit_details().map(|x| x.info.handle).collect();
+    prop_assert_eq!(own, detailed);
+    for x in v.own_unit_details() {
+        prop_assert_eq!(x.info.owner, me);
+    }
+    let own: Vec<_> = v.own_structures().map(|x| x.handle).collect();
+    let detailed: Vec<_> = v.own_structure_details().map(|x| x.info.handle).collect();
+    prop_assert_eq!(own, detailed);
+    for g in v.own_factory_groups() {
+        prop_assert_eq!(g.owner, me);
+    }
+    for c in v.pending_commands() {
+        prop_assert_eq!(c.player, me);
+        prop_assert!(c.tick >= sim.current_tick());
+    }
     Ok(())
 }
 

@@ -13,7 +13,7 @@ use crate::intel::{Coverage, Viewpoint};
 use crate::overlay::Overlays;
 use crate::select::{Mode, Selection};
 use crate::ui::{BAR_ROW_PX, Control};
-use crate::view::{PLAYER_COLOURS, UnitViews};
+use crate::view::{PLAYERS, UnitViews, player_colour, player_name};
 use sim::UNIT_CAP;
 
 /// Simulation speeds that `+` and `-` step through.
@@ -57,8 +57,13 @@ fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Single<&mut Visibility, 
 #[derive(Component)]
 struct PlayerText(usize);
 
-fn spawn_hud(mut commands: Commands, control: Res<Control>, options: Res<crate::Options>) {
-    let rows = if control.player.is_some() { 1.0 } else { 2.0 };
+fn spawn_hud(
+    mut commands: Commands,
+    control: Res<Control>,
+    options: Res<crate::Options>,
+    game: Res<Game>,
+) {
+    let rows = control.bar_rows() as f32;
     let font = |size: f32| TextFont {
         font_size: FontSize::Px(size),
         ..default()
@@ -84,19 +89,15 @@ fn spawn_hud(mut commands: Commands, control: Res<Control>, options: Res<crate::
         ))
         .with_children(|hud| {
             hud.spawn((
-                Text::new(if control.player.is_some() {
-                    "Strategos - blue against the scripted red player"
-                } else {
-                    "Strategos - scripted demo"
-                }),
+                Text::new(game.title(control.player)),
                 font(16.0),
                 TextColor(Color::WHITE),
             ));
-            for (p, colour) in PLAYER_COLOURS.iter().enumerate() {
+            for p in 0..game.players {
                 hud.spawn((
                     Text::default(),
                     font(14.0),
-                    TextColor(*colour),
+                    TextColor(player_colour(p as u8)),
                     PlayerText(p),
                 ));
             }
@@ -166,18 +167,31 @@ fn update_hud(
         .get(&FrameTimeDiagnosticsPlugin::FPS)
         .and_then(|d| d.smoothed())
         .unwrap_or(0.0);
-    let stats = &game.demo.stats;
+    let stats = &game.survey;
     for (mut t, &PlayerText(p)) in &mut players {
+        let k = p.min(PLAYERS - 1);
+        let who = match game.player_kind(p as u8) {
+            crate::PlayerKind::Human => " you".to_owned(),
+            crate::PlayerKind::Ai(d) => format!(" AI {}", d.name()),
+            crate::PlayerKind::Scripted => String::new(),
+        };
+        let defeated = if game.sim.match_state().is_defeated(p as u8) {
+            ", defeated"
+        } else {
+            ""
+        };
+        let waves = game
+            .waves(p)
+            .map_or(String::new(), |w| format!(", {w} waves"));
         t.0 = format!(
-            "Player {} ({}): T{} factories, {} units incl. {} aircraft (cap {UNIT_CAP}), \
-             {} lost, {} waves",
+            "Player {} ({}{who}): T{} factories, {} units incl. {} aircraft (cap {UNIT_CAP}), \
+             {} lost{waves}{defeated}",
             p + 1,
-            ["blue", "red"][p],
+            player_name(p as u8),
             stats.tier[p],
-            views.counts[p],
-            views.aircraft[p],
+            views.counts[k],
+            views.aircraft[k],
             stats.losses[p],
-            stats.waves[p],
         );
     }
     let s = &mut text.0;
@@ -192,10 +206,12 @@ fn update_hud(
     );
     let _ = writeln!(
         s,
-        "Sim tick {:.2} ms last, {:.2} ms mean (budget 100 ms)   demo driver {:.2} ms",
+        "Sim tick {:.2} ms last, {:.2} ms mean (budget 100 ms)   {} {:.2} ms{}",
         game.last_tick.as_secs_f64() * 1e3,
         game.mean_tick().as_secs_f64() * 1e3,
-        game.last_demo.as_secs_f64() * 1e3,
+        game.driver_name(),
+        game.last_driver.as_secs_f64() * 1e3,
+        game.ai_times(),
     );
     let _ = write!(s, "Phases, mean ms:");
     for (k, (name, d)) in PhaseTimings::NAMES
@@ -339,12 +355,12 @@ fn update_banner(
     };
     let winner = m.result().and_then(|r| r.winner);
     let name = |p: u8| {
-        ["Blue", "Red"]
-            .get(usize::from(p))
-            .copied()
-            .unwrap_or("Player")
+        let n = player_name(p);
+        let mut c = n.chars();
+        c.next()
+            .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
     };
-    let colour = |p: u8| PLAYER_COLOURS[usize::from(p).min(PLAYER_COLOURS.len() - 1)];
+    let colour = player_colour;
     let (text, tint) = match (me, winner) {
         (Some(p), Some(w)) if p == w => ("Victory".to_owned(), colour(p)),
         (Some(p), _) if lost.is_some() => ("Defeat".to_owned(), colour(p)),
@@ -352,16 +368,18 @@ fn update_banner(
         (_, None) => ("Draw".to_owned(), Color::WHITE),
     };
     let secs = end as f32 * sim::TICK_SECONDS;
-    let fallen: Vec<&str> = (0..PLAYER_COLOURS.len() as u8)
+    let fallen: Vec<String> = (0..game.players as u8)
         .filter(|&p| m.is_defeated(p))
         .map(name)
         .collect();
-    let line = format!(
-        "{} commander destroyed at {}:{:02}",
-        fallen.join(" and "),
-        (secs / 60.0) as u32,
-        secs as u32 % 60,
-    );
+    let at = format!("{}:{:02}", (secs / 60.0) as u32, secs as u32 % 60);
+    let line = match fallen.len() {
+        1 => format!("{} commander destroyed at {at}", fallen[0]),
+        _ => format!(
+            "{} commanders destroyed; the last at {at}",
+            fallen.join(", ")
+        ),
+    };
     let (t, c) = &mut *title;
     if t.0 != text {
         t.0 = text;

@@ -50,12 +50,14 @@ pub use math::{Vec2, Vec3};
 pub use movement::CRUISE_ALTITUDE_M;
 pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
-pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS};
+pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS, site_footprint};
 pub use structure_types::{
     STRUCTURE_CAP, STRUCTURE_TYPES, ShieldStats, StructureKind, StructureType, StructureTypeId,
 };
 pub use structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
 pub use unit_types::{Layer, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind};
 pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
-pub use view::{Blip, IntelMap, PlayerView, StructureInfo, UnitInfo, WreckInfo};
+pub use view::{
+    Blip, IntelMap, OwnStructureInfo, OwnUnitInfo, PlayerView, StructureInfo, UnitInfo, WreckInfo,
+};
 pub use wrecks::{WreckHandle, WreckSource, Wrecks};

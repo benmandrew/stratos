@@ -95,8 +95,8 @@ fn spawn_camera(
         },
         StartZoom::Close => RtsCamera {
             focus: match options.focus {
-                Focus::Base => game.demo.players[0].base - sim::Vec2::new(0.0, 60.0),
-                Focus::Hotspot => game.demo.hotspot().unwrap_or(extent * 0.5),
+                Focus::Base => game.start(0) - sim::Vec2::new(0.0, 60.0),
+                Focus::Hotspot => game.survey.hotspot.unwrap_or(extent * 0.5),
             },
             dist: options.distance,
         },

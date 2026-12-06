@@ -1,0 +1,15 @@
+[package]
+name = "ai"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "AI opponents for Strategos, playing through fog-filtered snapshots."
+publish = false
+
+[dependencies]
+libm.workspace = true
+rayon.workspace = true
+sim = { path = "../sim" }
+
+[dev-dependencies]
+proptest.workspace = true

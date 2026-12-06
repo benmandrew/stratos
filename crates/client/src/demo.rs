@@ -167,9 +167,6 @@ const BATCH_CELL_M: f32 = 800.0;
 /// Half the width of a wave's front: its groups, one per unit type, are
 /// spread across it.
 const WAVE_FRONT_M: f32 = 350.0;
-/// Fighting is counted in cells of this size, in metres, to find the
-/// hotspot.
-const HOTSPOT_CELL_M: f32 = 400.0;
 /// Spare engineers reclaim wrecks this close to the rally point.
 const RECLAIM_RADIUS_M: f32 = 700.0;
 
@@ -218,25 +215,11 @@ pub struct PlayerLayout {
     enemy: usize,
 }
 
-/// Running totals for the HUD and tests. They do not affect the driver's
-/// decisions.
+/// Waves launched by each player, for the HUD and tests. They do not
+/// affect the driver's decisions.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DemoStats {
-    /// Units each player has had, counted by new IDs.
-    pub spawned: [u64; PLAYERS],
-    /// Units each player has lost.
-    pub losses: [u64; PLAYERS],
-    /// Units with a weapon target at the last tick.
-    pub in_contact: usize,
-    /// Waves launched by each player.
     pub waves: [u32; PLAYERS],
-    /// Highest factory tier each player has finished.
-    pub tier: [u8; PLAYERS],
-    /// Tick at which each player first finished a T2 and a T3 factory.
-    pub tier_tick: [[Option<u32>; 2]; PLAYERS],
-    /// One more than the highest unit ID seen for each player, for
-    /// counting new units.
-    next_id: [u64; PLAYERS],
 }
 
 /// The scripted driver.
@@ -249,8 +232,6 @@ pub struct Demo {
     /// Command sequence number for each player within the current tick.
     seq: [u32; PLAYERS],
     pub stats: DemoStats,
-    /// The grid cell with the most units in contact at the last tick.
-    hotspot: Option<Vec2>,
 }
 
 /// One scripted player's view of its own side, taken at a brain tick.
@@ -421,13 +402,7 @@ impl Demo {
             scripted: [true; PLAYERS],
             seq: [0; PLAYERS],
             stats: DemoStats::default(),
-            hotspot: None,
         }
-    }
-
-    /// The point with the most fighting at the last tick, if any.
-    pub fn hotspot(&self) -> Option<Vec2> {
-        self.hotspot
     }
 
     /// Inserts the commands for the tick the simulation runs next.
@@ -443,7 +418,6 @@ impl Demo {
         }
         self.handle_idle(sim, tick, &mut out);
         self.launch_waves(sim, tick, &mut out);
-        self.survey(sim);
         for (player, kind) in out {
             let seq = self.seq[player];
             self.seq[player] += 1;
@@ -1123,64 +1097,6 @@ impl Demo {
         }
     }
 
-    /// Counts units, losses, tiers and fighting for the HUD, and finds the
-    /// hotspot: the cell with the most units that have a weapon target.
-    fn survey(&mut self, sim: &Sim) {
-        let u = sim.units();
-        let stats = &mut self.stats;
-        let mut alive = [0u64; PLAYERS];
-        let mut next = stats.next_id;
-        for (i, &o) in u.owners().iter().enumerate() {
-            let p = usize::from(o);
-            alive[p] += 1;
-            let id = u.ids()[i].0;
-            if id >= stats.next_id[p] {
-                stats.spawned[p] += 1;
-                next[p] = next[p].max(id + 1);
-            }
-        }
-        stats.next_id = next;
-        let s = sim.structures();
-        for j in 0..s.len() {
-            let p = usize::from(s.owners()[j]);
-            let def = s.types()[j].def();
-            let tier = def.tier;
-            if p < PLAYERS && def.kind.is_factory() && s.is_complete(j) && tier > stats.tier[p] {
-                stats.tier[p] = tier;
-                if tier >= 2 {
-                    let slot = &mut stats.tier_tick[p][usize::from(tier) - 2];
-                    slot.get_or_insert(sim.current_tick());
-                }
-            }
-        }
-        for p in 0..PLAYERS {
-            stats.losses[p] = stats.spawned[p] - alive[p];
-        }
-        let cols = (self.extent.x / HOTSPOT_CELL_M) as usize + 1;
-        let rows = (self.extent.y / HOTSPOT_CELL_M) as usize + 1;
-        let mut cells = vec![0u32; cols * rows];
-        let mut in_contact = 0;
-        for (i, c) in u.combat().iter().enumerate() {
-            if !c.weapons.iter().any(|w| w.target.is_some()) {
-                continue;
-            }
-            in_contact += 1;
-            let at = u.positions()[i].xy() / HOTSPOT_CELL_M;
-            let col = (at.x.max(0.0) as usize).min(cols - 1);
-            let row = (at.y.max(0.0) as usize).min(rows - 1);
-            cells[row * cols + col] += 1;
-        }
-        stats.in_contact = in_contact;
-        self.hotspot = cells
-            .iter()
-            .enumerate()
-            .max_by_key(|&(c, &n)| (n, std::cmp::Reverse(c)))
-            .filter(|&(_, &n)| n > 0)
-            .map(|(c, _)| {
-                Vec2::new((c % cols) as f32 + 0.5, (c / cols) as f32 + 0.5) * HOTSPOT_CELL_M
-            });
-    }
-
     fn clamp(&self, p: Vec2) -> Vec2 {
         let m = Vec2::new(EDGE_MARGIN_M, EDGE_MARGIN_M);
         p.clamp(m, self.extent - m)
@@ -1301,10 +1217,12 @@ mod tests {
     #[cfg_attr(debug_assertions, ignore = "needs a release build")]
     fn both_sides_reach_t3_then_build_strategic_weapons() {
         let (mut sim, mut demo) = new_match(crate::SEED, crate::MAP_SAMPLES);
+        let mut survey = crate::survey::Survey::new(PLAYERS);
         let start = [0, 1].map(|p| *sim.economy().player(p).unwrap());
         while sim.current_tick() < 12_000 {
             demo.issue(&mut sim);
             sim.tick();
+            survey.update(&sim);
         }
         sim.check_invariants().unwrap();
         for p in 0..PLAYERS {
@@ -1316,8 +1234,8 @@ mod tests {
                 e.energy_income,
                 e.structures,
                 e.units,
-                demo.stats.tier_tick[p][0],
-                demo.stats.tier_tick[p][1],
+                survey.tier_tick[p][0],
+                survey.tier_tick[p][1],
             );
             assert!(
                 e.mass_income >= 10.0 * start[p].mass_income,
@@ -1327,7 +1245,7 @@ mod tests {
                 e.energy_income >= 10.0 * start[p].energy_income,
                 "player {p} energy"
             );
-            assert_eq!(demo.stats.tier[p], 3, "player {p} reaches T3");
+            assert_eq!(survey.tier[p], 3, "player {p} reaches T3");
             assert!(demo.stats.waves[p] > 0, "player {p} attacks");
         }
         // Late in the match, both sides raise shields and long-range guns.

@@ -1,5 +1,6 @@
 //! Strategos viewer: a minimal Bevy client that drives the simulation at
-//! 10 Hz and shows a scripted two-player match.
+//! 10 Hz. It shows a scripted two-player match, or runs a skirmish
+//! against AI players.
 //!
 //! Run with `cargo run --release -p client`. Pass `--help` for options.
 
@@ -12,6 +13,7 @@ mod hud;
 mod intel;
 mod overlay;
 mod select;
+mod survey;
 mod terrain;
 mod ui;
 mod view;
@@ -21,6 +23,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ai::{AiDriver, AiPlayer, Difficulty, Threads};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
@@ -31,6 +34,7 @@ use sim::{PhaseTimings, Sim, generate_skirmish_map};
 
 use crate::demo::Demo;
 use crate::overlay::Overlays;
+use crate::survey::Survey;
 
 /// Match seed for the terrain, the simulation and the demo driver.
 const SEED: u64 = 0x5EED_0002;
@@ -88,6 +92,37 @@ pub struct Options {
     pub viewpoint: Option<u8>,
     /// Start with the coverage map in place of the fog.
     pub coverage: bool,
+    /// A skirmish against AI players instead of the scripted demo.
+    pub skirmish: Option<Skirmish>,
+}
+
+/// A skirmish's setup.
+#[derive(Clone, Debug)]
+pub struct Skirmish {
+    /// AI players, 1 to 7, or 2 to 8 when spectating.
+    pub ai: usize,
+    /// Each AI player's difficulty, in order; the last repeats.
+    pub difficulty: Vec<Difficulty>,
+    /// Map size in kilometres.
+    pub map_km: u32,
+    /// Watch AI players only.
+    pub spectate: bool,
+    pub seed: u64,
+}
+
+impl Skirmish {
+    pub fn players(&self) -> usize {
+        self.ai + usize::from(!self.spectate)
+    }
+
+    /// The difficulty of the `k`th AI player.
+    fn difficulty(&self, k: usize) -> Difficulty {
+        self.difficulty
+            .get(k)
+            .or(self.difficulty.last())
+            .copied()
+            .unwrap_or(Difficulty::Normal)
+    }
 }
 
 /// What a close start looks at.
@@ -100,13 +135,31 @@ pub enum Focus {
 }
 
 const USAGE: &str = "\
-Usage: client [--play] [--start-tick N] [--zoom strategic|close]
+Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
+               [--spectate] [--seed S]]
+              [--play] [--start-tick N] [--zoom strategic|close]
               [--focus base|hotspot] [--distance METRES] [--select METRES]
               [--select-engineers] [--select-factories] [--select-radar]
               [--ghost TYPE] [--no-hud] [--viewpoint all|1|2] [--coverage]
               [--overlay LIST] [--screenshot PATH]
        client --headless N
 
+  --skirmish         Play blue (player 1) against AI players on a generated
+                     map, from the start of the match. Without it the
+                     viewer shows the scripted two-player demo.
+  --ai N             AI players in a skirmish: 1 to 7 (default 1), or 2 to
+                     8 with --spectate (default 2).
+  --difficulty LIST  Each AI player's difficulty, comma-separated, from
+                     player 2 on (from player 1 with --spectate): easy,
+                     normal (the default) or hard. The last one repeats.
+                     Easy has 0.8x income and reacts in 2 s, normal 1x
+                     and 1 s, hard 1.5x and 0.5 s.
+  --map-km K         Skirmish map size: 10, 20 or 40 km (default 10 for two
+                     players, otherwise 20).
+  --spectate         Watch a skirmish of AI players only, all-seeing; V
+                     cycles through each player's intel.
+  --seed S           Skirmish seed for the map and the match (default
+                     fixed).
   --play             Play blue (player 1) against the scripted red player,
                      with the build menu, factory panel and orders, seeing
                      what blue's intel shows. Without it both sides are
@@ -140,8 +193,8 @@ Usage: client [--play] [--start-tick N] [--zoom strategic|close]
   --screenshot PATH  Render offscreen, with no window, and save the view to
                      PATH as a PNG a few frames after start, then exit.
                      Works while the display is locked or asleep.
-  --headless N       Run the demo to tick N without a window, printing
-                     statistics every 300 ticks.";
+  --headless N       Run the demo or skirmish to tick N without a window,
+                     printing statistics every 300 ticks.";
 
 /// A structure type by its name in lower case with dashes, such as
 /// `t1-land-factory`.
@@ -169,7 +222,14 @@ impl Options {
             select_radar: false,
             viewpoint: None,
             coverage: false,
+            skirmish: None,
         };
+        let mut skirmish = false;
+        let mut ai: Option<usize> = None;
+        let mut difficulty = vec![Difficulty::Normal];
+        let mut map_km: Option<u32> = None;
+        let mut spectate = false;
+        let mut seed = SEED;
         let mut explicit_start = false;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
@@ -218,9 +278,13 @@ impl Options {
                 "--viewpoint" => {
                     o.viewpoint = match value()?.as_str() {
                         "all" => None,
-                        "1" => Some(0),
-                        "2" => Some(1),
-                        v => return Err(format!("unknown viewpoint: {v}")),
+                        v => Some(
+                            v.parse::<u8>()
+                                .ok()
+                                .filter(|p| (1..=8).contains(p))
+                                .ok_or_else(|| format!("unknown viewpoint: {v}"))?
+                                - 1,
+                        ),
                     }
                 }
                 "--ghost" => {
@@ -229,12 +293,65 @@ impl Options {
                         structure_by_slug(&v).ok_or_else(|| format!("unknown structure: {v}"))?,
                     );
                 }
+                "--skirmish" => skirmish = true,
+                "--spectate" => spectate = true,
+                "--ai" => {
+                    let v = value()?;
+                    ai = Some(v.parse().map_err(|_| format!("bad AI count: {v}"))?);
+                }
+                "--difficulty" => {
+                    difficulty = value()?
+                        .split(',')
+                        .map(|d| Difficulty::parse(d).ok_or_else(|| format!("bad difficulty: {d}")))
+                        .collect::<Result<_, _>>()?;
+                }
+                "--map-km" => {
+                    let v = value()?;
+                    map_km = Some(match v.as_str() {
+                        "10" => 10,
+                        "20" => 20,
+                        "40" => 40,
+                        _ => return Err(format!("map size must be 10, 20 or 40: {v}")),
+                    });
+                }
+                "--seed" => {
+                    let v = value()?;
+                    seed = v.parse().map_err(|_| format!("bad seed: {v}"))?;
+                }
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
                 }
                 _ => return Err(format!("unknown argument: {a}")),
             }
+        }
+        if spectate || ai.is_some() || map_km.is_some() {
+            skirmish = true;
+        }
+        if skirmish {
+            if o.play {
+                return Err("--play is for the scripted demo; a skirmish is played".into());
+            }
+            let (lo, hi, default) = if spectate { (2, 8, 2) } else { (1, 7, 1) };
+            let ai = ai.unwrap_or(default);
+            if !(lo..=hi).contains(&ai) {
+                return Err(format!("--ai must be {lo} to {hi}"));
+            }
+            let players = ai + usize::from(!spectate);
+            o.skirmish = Some(Skirmish {
+                ai,
+                difficulty,
+                map_km: map_km.unwrap_or(if players > 2 { 20 } else { 10 }),
+                spectate,
+                seed,
+            });
+            if !explicit_start {
+                o.start_tick = 0;
+            }
+            if !spectate {
+                o.viewpoint = Some(0);
+            }
+            return Ok(o);
         }
         if o.play && !explicit_start {
             o.start_tick = 0;
@@ -246,41 +363,158 @@ impl Options {
     }
 }
 
-/// The simulation, its scripted players and tick timings.
+/// Who plays a side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerKind {
+    Human,
+    Ai(Difficulty),
+    /// The scripted demo's driver.
+    Scripted,
+}
+
+/// What issues the non-human players' commands.
+pub enum Driver {
+    Demo(Box<Demo>),
+    Ai(AiDriver),
+}
+
+/// The simulation, its computer players and tick timings.
 #[derive(Resource)]
 pub struct Game {
     pub sim: Sim,
-    pub demo: Demo,
+    pub players: usize,
+    pub driver: Driver,
+    /// Who plays each side.
+    pub kinds: Vec<PlayerKind>,
+    pub survey: Survey,
     pub last_tick: Duration,
-    pub last_demo: Duration,
+    /// Time the driver took before the last tick: the demo's script, or
+    /// taking AI snapshots and waiting for AI results.
+    pub last_driver: Duration,
     recent_ticks: VecDeque<Duration>,
     recent_phases: VecDeque<PhaseTimings>,
 }
 
 impl Game {
-    /// A match with both sides scripted.
-    fn new() -> Self {
-        let (map, info) = generate_skirmish_map(SEED, MAP_SAMPLES, demo::PLAYERS);
-        let map = Arc::new(map);
-        let demo = Demo::new(SEED, map.extent(), &info);
+    fn with_driver(sim: Sim, players: usize, driver: Driver, kinds: Vec<PlayerKind>) -> Self {
         Self {
-            sim: Sim::new_match(SEED, map, Arc::new(info), demo::PLAYERS),
-            demo,
+            sim,
+            players,
+            driver,
+            kinds,
+            survey: Survey::new(players),
             last_tick: Duration::ZERO,
-            last_demo: Duration::ZERO,
+            last_driver: Duration::ZERO,
             recent_ticks: VecDeque::with_capacity(TICK_TIME_WINDOW),
             recent_phases: VecDeque::with_capacity(TICK_TIME_WINDOW),
         }
     }
 
-    /// Lets the scripted players issue this tick's commands, then runs it.
+    /// The scripted demo, with both sides scripted.
+    fn demo() -> Self {
+        let (map, info) = generate_skirmish_map(SEED, MAP_SAMPLES, demo::PLAYERS);
+        let map = Arc::new(map);
+        let demo = Demo::new(SEED, map.extent(), &info);
+        let sim = Sim::new_match(SEED, map, Arc::new(info), demo::PLAYERS);
+        let kinds = vec![PlayerKind::Scripted; demo::PLAYERS];
+        Self::with_driver(sim, demo::PLAYERS, Driver::Demo(Box::new(demo)), kinds)
+    }
+
+    /// A skirmish: the human as player 1 unless spectating, then the AI
+    /// players.
+    fn skirmish(setup: &Skirmish) -> Self {
+        let players = setup.players();
+        let samples = setup.map_km * 100 + 1;
+        let (map, info) = generate_skirmish_map(setup.seed, samples, players);
+        let mut sim = Sim::new_match(setup.seed, Arc::new(map), Arc::new(info), players);
+        let first = usize::from(!setup.spectate);
+        let ais: Vec<AiPlayer> = (0..setup.ai)
+            .map(|k| AiPlayer {
+                player: (first + k) as u8,
+                difficulty: setup.difficulty(k),
+            })
+            .collect();
+        let mut kinds = vec![PlayerKind::Human; first];
+        kinds.extend(ais.iter().map(|a| PlayerKind::Ai(a.difficulty)));
+        let driver = AiDriver::new(&mut sim, &ais, Threads::Workers(setup.ai.min(4)));
+        Self::with_driver(sim, players, Driver::Ai(driver), kinds)
+    }
+
+    pub fn player_kind(&self, p: u8) -> PlayerKind {
+        self.kinds
+            .get(usize::from(p))
+            .copied()
+            .unwrap_or(PlayerKind::Scripted)
+    }
+
+    /// The HUD's title.
+    pub fn title(&self, control: Option<u8>) -> String {
+        match (&self.driver, control) {
+            (Driver::Demo(_), Some(_)) => "Strategos - blue against the scripted red player".into(),
+            (Driver::Demo(_), None) => "Strategos - scripted demo".into(),
+            (Driver::Ai(_), Some(_)) => format!(
+                "Strategos - skirmish against {} AI player{}",
+                self.players - 1,
+                if self.players > 2 { "s" } else { "" }
+            ),
+            (Driver::Ai(_), None) => format!("Strategos - {} AI players", self.players),
+        }
+    }
+
+    /// Waves a scripted player has launched.
+    pub fn waves(&self, p: usize) -> Option<u32> {
+        match &self.driver {
+            Driver::Demo(d) => d.stats.waves.get(p).copied(),
+            Driver::Ai(_) => None,
+        }
+    }
+
+    pub fn driver_name(&self) -> &'static str {
+        match self.driver {
+            Driver::Demo(_) => "demo driver",
+            Driver::Ai(_) => "AI driver",
+        }
+    }
+
+    /// Each AI player's mean and worst decision time, for the HUD.
+    pub fn ai_times(&self) -> String {
+        let Driver::Ai(ai) = &self.driver else {
+            return String::new();
+        };
+        let mut s = String::from("\nAI decisions, mean/worst ms:");
+        for (a, t) in ai.stats() {
+            s.push_str(&format!(
+                "  p{} {:.2}/{:.2}",
+                a.player + 1,
+                t.mean().as_secs_f64() * 1e3,
+                t.worst.as_secs_f64() * 1e3
+            ));
+        }
+        s
+    }
+
+    /// Player `p`'s start position.
+    pub fn start(&self, p: u8) -> sim::Vec2 {
+        let starts = &self.sim.map_info().starts;
+        starts
+            .get(usize::from(p))
+            .or(starts.first())
+            .copied()
+            .unwrap_or(self.sim.heightmap().extent() * 0.5)
+    }
+
+    /// Lets the computer players issue this tick's commands, then runs it.
     pub fn step(&mut self) {
         let t = Instant::now();
-        self.demo.issue(&mut self.sim);
-        self.last_demo = t.elapsed();
+        match &mut self.driver {
+            Driver::Demo(d) => d.issue(&mut self.sim),
+            Driver::Ai(ai) => ai.before_tick(&mut self.sim),
+        }
+        self.last_driver = t.elapsed();
         let t = Instant::now();
         self.sim.tick();
         self.last_tick = t.elapsed();
+        self.survey.update(&self.sim);
         if self.recent_ticks.len() == TICK_TIME_WINDOW {
             self.recent_ticks.pop_front();
             self.recent_phases.pop_front();
@@ -332,9 +566,14 @@ fn main() -> AppExit {
     let t = Instant::now();
     // The script plays both sides through any fast-forward; with `--play`
     // the viewer then takes blue over.
-    let mut game = Game::new();
+    let mut game = match &options.skirmish {
+        Some(setup) => Game::skirmish(setup),
+        None => Game::demo(),
+    };
+    let samples = game.sim.heightmap().cols();
     println!(
-        "map: {MAP_SAMPLES} × {MAP_SAMPLES} samples in {:.2?}",
+        "map: {samples} × {samples} samples, {} players, in {:.2?}",
+        game.players,
         t.elapsed()
     );
     if let Some(end) = options.headless {
@@ -353,7 +592,16 @@ fn main() -> AppExit {
     );
     game.recent_ticks.clear();
     game.recent_phases.clear();
-    game.demo.scripted[0] = !options.play;
+    if let Driver::Demo(d) = &mut game.driver {
+        d.scripted[0] = !options.play;
+    }
+    let control = ui::Control {
+        player: match (&options.skirmish, options.play) {
+            (Some(s), _) => (!s.spectate).then_some(0),
+            (None, play) => play.then_some(0),
+        },
+        players: game.players,
+    };
 
     let mut app = App::new();
     // `--screenshot` renders the camera into an image instead of a window,
@@ -388,9 +636,7 @@ fn main() -> AppExit {
         .insert_resource(game)
         .insert_resource(options.clone())
         .insert_resource(options.overlays)
-        .insert_resource(ui::Control {
-            player: options.play.then_some(0),
-        })
+        .insert_resource(control)
         .insert_resource(intel::Viewpoint(options.viewpoint))
         .insert_resource(intel::Coverage(options.coverage))
         .add_systems(FixedUpdate, run_tick)
@@ -414,11 +660,11 @@ fn main() -> AppExit {
 /// Runs the demo without a window, printing statistics as it goes.
 fn run_headless(game: &mut Game, end: u32) {
     let t = Instant::now();
-    while game.sim.current_tick() < end {
+    while game.sim.current_tick() < end && game.sim.match_state().result().is_none() {
         game.step();
         let tick = game.sim.current_tick();
         if tick.is_multiple_of(300) || tick == end {
-            let s = &game.demo.stats;
+            let s = &game.survey;
             let p = game.sim.projectiles();
             let long = p
                 .weapons()
@@ -426,21 +672,19 @@ fn run_headless(game: &mut Game, end: u32) {
                 .filter(|w| w.def().range > sim::unit_types::LONG_RANGE_M)
                 .count();
             println!(
-                "tick {tick:5}: in contact {}, lost {:?}, waves {:?}, wrecks {}, \
+                "tick {tick:5}: in contact {}, lost {:?}, wrecks {}, \
                  {long} long shells, mean tick {:.2?}",
                 s.in_contact,
                 s.losses,
-                s.waves,
                 game.sim.wrecks().len(),
                 game.mean_tick()
             );
-            #[allow(clippy::needless_range_loop)]
-            for p in 0..demo::PLAYERS {
+            for (p, tier) in s.tier.iter().enumerate().take(game.players) {
                 let e = game.sim.economy().player(p as u8).expect("demo player");
                 println!(
                     "  p{p}: T{} mass {:.0}/{:.0} +{:.1} -{:.1}/s, energy {:.0}/{:.0} +{:.0} -{:.0}/s, \
                      eff {:.2}, {} units, {} structures",
-                    s.tier[p],
+                    tier,
                     e.mass,
                     e.mass_capacity,
                     e.mass_income,
@@ -463,6 +707,17 @@ fn run_headless(game: &mut Game, end: u32) {
         game.sim.state_hash(),
         game.sim.match_state().result()
     );
+    if let Driver::Ai(ai) = &game.driver {
+        for (a, t) in ai.stats() {
+            println!(
+                "  AI p{} ({}): mean {:.2?}, worst {:.2?}",
+                a.player + 1,
+                a.difficulty.name(),
+                t.mean(),
+                t.worst
+            );
+        }
+    }
 }
 
 fn run_tick(mut game: ResMut<Game>) {

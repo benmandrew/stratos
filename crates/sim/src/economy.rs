@@ -147,12 +147,17 @@ impl PlayerEconomy {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Economy {
     pub(crate) players: [PlayerEconomy; MAX_PLAYERS],
+    /// Each player's income multiplier, set at match setup: AI difficulty.
+    /// It scales the income of the commander and of producing structures,
+    /// but not reclaim.
+    pub(crate) multiplier: [f32; MAX_PLAYERS],
 }
 
 impl Default for Economy {
     fn default() -> Self {
         Self {
             players: [PlayerEconomy::START; MAX_PLAYERS],
+            multiplier: [1.0; MAX_PLAYERS],
         }
     }
 }
@@ -167,9 +172,17 @@ impl Economy {
         self.players.get_mut(usize::from(p))
     }
 
+    /// Player `p`'s income multiplier; 1 past [`MAX_PLAYERS`].
+    pub fn income_multiplier(&self, p: u8) -> f32 {
+        self.multiplier.get(usize::from(p)).copied().unwrap_or(1.0)
+    }
+
     pub(crate) fn hash_into(&self, h: &mut StateHasher) {
         for p in &self.players {
             p.hash_into(h);
+        }
+        for [a, b] in self.multiplier.as_chunks::<2>().0 {
+            h.write_f32x2(*a, *b);
         }
     }
 
@@ -181,6 +194,10 @@ impl Economy {
                     "player {k} stores {} of {} mass and {} of {} energy",
                     p.mass, p.mass_capacity, p.energy, p.energy_capacity
                 ));
+            }
+            let m = self.multiplier[k];
+            if !(m.is_finite() && m >= 0.0) {
+                return Err(format!("player {k} income multiplier {m}"));
             }
             if !(0.0..=1.0).contains(&p.efficiency) {
                 return Err(format!("player {k} efficiency {}", p.efficiency));
@@ -269,6 +286,12 @@ impl Sim {
                 mass_in[p] += t.mass_income;
                 energy_in[p] += t.energy_income;
             }
+        }
+
+        for p in 0..n_players {
+            let k = self.economy.multiplier[p];
+            mass_in[p] *= k;
+            energy_in[p] *= k;
         }
 
         // Engineers' work, in unit row order.

@@ -66,6 +66,8 @@ Design calls Claude made while the user was away, for review.
 - **Radar fire.** Artillery and missiles firing at radar-only targets use 3× their normal spread.
 - **Remembered structures.** An enemy structure once seen stays on the player's map as a ghost with its last-known type, position and health, until vision shows it changed or gone.
 - **No line of sight.** Units fire at targets behind terrain, and the terrain absorbs the shot.
+- **Difficulty.** Easy: 0.8× income, 2 s reaction delay. Normal: 1.0×, 1 s. Hard: 1.5×, 0.5 s. The multiplier applies to commander and structure income, not to reclaim.
+- **AI behaviour.** The AI sends waves from its rally point every 60 s once enough units wait (8 at first, up to 40), gathers them 1,200 m short of the objective, and attacks once 60% have arrived. Objectives are a seen enemy commander, else the nearest known enemy structure. From 15 minutes it may assault the enemy base instead, more often as the match goes on. It also defends its base, scouts, guards with fighters, and raids economies with bombers and gunships. Late in the match it builds 2 shields and 2 long-range guns.
 - **Unit stats.** Every unit's health, speed, costs, build time and weapons are provisional values chosen to fit the tier-efficiency and match-length decisions. They are listed in [units.md](units.md).
 
 ## Open

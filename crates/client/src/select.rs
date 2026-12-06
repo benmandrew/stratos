@@ -26,7 +26,7 @@ use sim::{Command, CommandKind, Target};
 use crate::camera::{RtsCamera, ground_at};
 use crate::intel::Viewpoint;
 use crate::ui::{Control, Placing, UiInput, UiPointer};
-use crate::view::{ICON_PX, PLAYER_COLOURS, drawn_position};
+use crate::view::{ICON_PX, drawn_position, player_colour};
 use crate::{Game, Options, to_world};
 
 /// A press that moves less than this is a click, not a box, in pixels.
@@ -575,7 +575,7 @@ fn draw_selection(
             continue;
         }
         let p = drawn_position(&game, &fixed, i);
-        let colour = PLAYER_COLOURS[usize::from(units.owners()[i])].mix(&Color::WHITE, 0.6);
+        let colour = player_colour(units.owners()[i]).mix(&Color::WHITE, 0.6);
         if strategic {
             let r = ICON_PX * 1.1 * px_per_m * camera.translation.distance(p);
             gizmos
@@ -593,7 +593,7 @@ fn draw_selection(
     }
     let s = game.sim.structures();
     for j in selection.structure_rows(&game) {
-        let colour = PLAYER_COLOURS[usize::from(s.owners()[j])].mix(&Color::WHITE, 0.6);
+        let colour = player_colour(s.owners()[j]).mix(&Color::WHITE, 0.6);
         let (lo, hi) = s.footprints()[j].bounds();
         let centre = (lo + hi) * 0.5;
         let z = s.heights()[j] + 1.0;

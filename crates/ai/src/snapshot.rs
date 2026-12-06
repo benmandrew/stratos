@@ -1,0 +1,117 @@
+//! What an AI player is handed: an owned, immutable copy of its view.
+//!
+//! [`Snapshot::capture`] reads a [`PlayerView`] and nothing else, and the
+//! snapshot holds no reference into the simulation. The AI's decision
+//! function takes a `&Snapshot`, so it cannot read hidden enemy state:
+//! there is no path from a snapshot to the [`Sim`](sim::Sim).
+
+use std::sync::Arc;
+
+use sim::{
+    Blip, Command, FactoryGroup, Footprint, Ghost, Heightmap, MapInfo, MatchState, NavGrid,
+    OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, StructureInfo, StructureTypeId,
+    UnitInfo, Vec2, WreckInfo, site_footprint,
+};
+
+/// Public data fixed for the match: the heightmap, start positions and
+/// deposits, and the terrain the navigation grid derives from the
+/// heightmap. Shared by every AI player.
+pub struct MapData {
+    pub heightmap: Arc<Heightmap>,
+    pub info: Arc<MapInfo>,
+    /// Terrain flags only, from the heightmap: no structures are ever
+    /// written into it.
+    terrain: NavGrid,
+}
+
+impl MapData {
+    pub fn new(heightmap: Arc<Heightmap>, info: Arc<MapInfo>) -> Self {
+        let terrain = NavGrid::new(&heightmap);
+        Self {
+            heightmap,
+            info,
+            terrain,
+        }
+    }
+
+    /// From a player's view of the match.
+    pub fn from_view(view: &PlayerView) -> Self {
+        Self::new(view.shared_heightmap(), view.shared_map_info())
+    }
+
+    /// The map's size in metres.
+    pub fn extent(&self) -> Vec2 {
+        self.heightmap.extent()
+    }
+
+    /// The footprint of a structure of a type centred on `pos`, by the
+    /// rules that need only public data: on the map, on open terrain, and
+    /// extractors on deposits. Structures are left to the caller.
+    pub fn site(&self, stype: StructureTypeId, pos: Vec2) -> Option<Footprint> {
+        site_footprint(&self.terrain, &self.heightmap, &self.info, stype, pos)
+    }
+}
+
+/// One AI player's knowledge of the match at one tick. See the module
+/// documentation.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub player: u8,
+    /// The next tick to run when the snapshot was taken.
+    pub tick: u32,
+    /// The match seed, for the AI's own random choices.
+    pub seed: u64,
+    pub economy: PlayerEconomy,
+    pub income_multiplier: f32,
+    /// Own units and structures, by ID.
+    pub units: Vec<OwnUnitInfo>,
+    pub structures: Vec<OwnStructureInfo>,
+    /// Own factory groups, by ID.
+    pub groups: Vec<FactoryGroup>,
+    /// Enemies in vision, by ID.
+    pub enemy_units: Vec<UnitInfo>,
+    pub enemy_structures: Vec<StructureInfo>,
+    /// Enemies on radar only.
+    pub blips: Vec<Blip>,
+    /// Remembered enemy structures out of vision.
+    pub ghosts: Vec<Ghost>,
+    /// Wrecks in vision.
+    pub wrecks: Vec<WreckInfo>,
+    /// Own commands that have not taken effect yet.
+    pub pending: Vec<Command>,
+    /// Every player's standing, which all players know.
+    pub match_state: MatchState,
+    pub map: Arc<MapData>,
+}
+
+impl Snapshot {
+    /// Copies what `view` shows.
+    pub fn capture(view: &PlayerView, map: Arc<MapData>) -> Self {
+        let mut units: Vec<OwnUnitInfo> = view.own_unit_details().collect();
+        units.sort_unstable_by_key(|u| u.info.id);
+        let mut structures: Vec<OwnStructureInfo> = view.own_structure_details().collect();
+        structures.sort_unstable_by_key(|s| s.info.id);
+        let mut enemy_units: Vec<UnitInfo> = view.enemy_units().collect();
+        enemy_units.sort_unstable_by_key(|u| u.id);
+        let mut enemy_structures: Vec<StructureInfo> = view.enemy_structures().collect();
+        enemy_structures.sort_unstable_by_key(|s| s.id);
+        Self {
+            player: view.player(),
+            tick: view.tick(),
+            seed: view.seed(),
+            economy: view.economy().copied().unwrap_or(PlayerEconomy::START),
+            income_multiplier: view.income_multiplier(),
+            units,
+            structures,
+            groups: view.own_factory_groups().cloned().collect(),
+            enemy_units,
+            enemy_structures,
+            blips: view.blips(),
+            ghosts: view.ghosts().copied().collect(),
+            wrecks: view.wrecks().collect(),
+            pending: view.pending_commands().cloned().collect(),
+            match_state: view.match_state().clone(),
+            map,
+        }
+    }
+}

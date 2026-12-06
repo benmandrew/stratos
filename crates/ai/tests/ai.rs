@@ -1,0 +1,534 @@
+//! AI players: determinism, what they see, and how they play.
+//!
+//! The short tests run in every build. The match tests are slow without
+//! optimisation and run in release builds only: `cargo test --release -p
+//! ai`. The longest are ignored even there; run them with `cargo test
+//! --release -p ai -- --ignored`.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use ai::{AiDriver, AiPlayer, Difficulty, MapData, Snapshot, Threads};
+use proptest::prelude::*;
+use sim::{
+    Command, CommandKind, Sim, StructureHandle, StructureKind, StructureTypeId, Target, UnitHandle,
+    UnitTypeId, Vec2, WreckHandle, generate_skirmish_map,
+};
+
+/// Ticks per game minute.
+const MINUTE: u32 = 600;
+
+/// A new match on a generated map of `km` kilometres, with AI players set
+/// up for the given players. The others issue only the commands a test
+/// gives them.
+fn new_match(
+    seed: u64,
+    km: u32,
+    players: usize,
+    ais: &[(u8, Difficulty)],
+    threads: Threads,
+) -> (Sim, AiDriver) {
+    let (map, info) = generate_skirmish_map(seed, km * 100 + 1, players);
+    let mut sim = Sim::new_match(seed, Arc::new(map), Arc::new(info), players);
+    let ais: Vec<AiPlayer> = ais
+        .iter()
+        .map(|&(player, difficulty)| AiPlayer { player, difficulty })
+        .collect();
+    let driver = AiDriver::new(&mut sim, &ais, threads);
+    (sim, driver)
+}
+
+/// Runs the match until it has a result or reaches `end`. `each` runs
+/// before every tick, after the AI players have issued their commands.
+fn play(sim: &mut Sim, driver: &mut AiDriver, end: u32, mut each: impl FnMut(&mut Sim)) {
+    while sim.current_tick() < end && sim.match_state().result().is_none() {
+        driver.before_tick(sim);
+        each(sim);
+        sim.tick();
+    }
+}
+
+fn start(sim: &Sim, p: u8) -> Vec2 {
+    sim.map_info().starts[usize::from(p)]
+}
+
+fn command(sim: &mut Sim, player: u8, seq: u32, kind: CommandKind) {
+    let tick = sim.current_tick();
+    sim.insert_command(Command {
+        tick,
+        player,
+        seq,
+        kind,
+    })
+    .expect("commands for the next tick are accepted");
+}
+
+/// A scripted human player 1: it spreads units over the map at the start,
+/// then sends raiders at player 2's base and moves its commander about.
+fn human(sim: &mut Sim) {
+    let tick = sim.current_tick();
+    let home = start(sim, 0);
+    let enemy = start(sim, 1);
+    let mut seq = 0;
+    let mut issue = |sim: &mut Sim, kind| {
+        command(sim, 0, seq, kind);
+        seq += 1;
+    };
+    if tick == 1 {
+        for k in 0..12 {
+            let f = k as f32 / 12.0;
+            let pos = home + (enemy - home) * f + Vec2::new(200.0 * (k % 3) as f32, 0.0);
+            let unit_type = [
+                UnitTypeId::LIGHT_TANK,
+                UnitTypeId::MOBILE_AA,
+                UnitTypeId::INTERCEPTOR,
+            ][k % 3];
+            issue(sim, CommandKind::DebugSpawn { pos, unit_type });
+        }
+    }
+    if tick % 600 == 300 {
+        let units: Vec<UnitHandle> = sim
+            .view_for(0)
+            .own_units()
+            .filter(|u| !u.unit_type.is_commander())
+            .map(|u| u.handle)
+            .collect();
+        issue(
+            sim,
+            CommandKind::AttackMove {
+                units,
+                target: enemy,
+            },
+        );
+        let commander: Vec<UnitHandle> = sim
+            .view_for(0)
+            .own_units()
+            .filter(|u| u.unit_type.is_commander())
+            .map(|u| u.handle)
+            .collect();
+        let side = Vec2::new(150.0 * ((tick / 600) % 2) as f32, 150.0);
+        issue(
+            sim,
+            CommandKind::Move {
+                units: commander,
+                target: home + side,
+            },
+        );
+    }
+}
+
+/// State hashes every 50 ticks of a three-player match: a scripted human
+/// and two AI players.
+fn hashes(seed: u64, ticks: u32, threads: Threads) -> Vec<u64> {
+    let ais = [(1, Difficulty::Normal), (2, Difficulty::Hard)];
+    let (mut sim, mut driver) = new_match(seed, 10, 3, &ais, threads);
+    let mut out = Vec::new();
+    play(&mut sim, &mut driver, ticks, |sim| {
+        human(sim);
+        if sim.current_tick().is_multiple_of(50) {
+            out.push(sim.state_hash());
+        }
+    });
+    out.push(sim.state_hash());
+    out
+}
+
+fn in_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .expect("thread pool")
+        .install(f)
+}
+
+#[test]
+fn difficulty_levels() {
+    let values: Vec<_> = Difficulty::ALL
+        .iter()
+        .map(|d| (d.name(), d.income_multiplier(), d.reaction_ticks()))
+        .collect();
+    assert_eq!(
+        values,
+        [("easy", 0.8, 20), ("normal", 1.0, 10), ("hard", 1.5, 5)]
+    );
+    for d in Difficulty::ALL {
+        assert_eq!(Difficulty::parse(d.name()), Some(d));
+    }
+    assert_eq!(Difficulty::parse("impossible"), None);
+}
+
+/// The income multiplier is set at setup, applies to income and is part
+/// of the state hash.
+#[test]
+fn income_multiplier_is_set_and_hashed() {
+    let (sim, _) = new_match(3, 10, 2, &[(1, Difficulty::Hard)], Threads::Inline);
+    assert_eq!(sim.economy().income_multiplier(0), 1.0);
+    assert_eq!(sim.economy().income_multiplier(1), 1.5);
+    let (easy, _) = new_match(3, 10, 2, &[(1, Difficulty::Easy)], Threads::Inline);
+    assert_ne!(sim.state_hash(), easy.state_hash());
+}
+
+/// Two minutes of play: the same seed and human commands give the same
+/// hashes on repeated runs, inline or on worker threads, and with one or
+/// many simulation threads.
+#[test]
+fn short_matches_are_deterministic() {
+    let ticks = 2 * MINUTE;
+    let a = hashes(11, ticks, Threads::Inline);
+    assert_eq!(a, hashes(11, ticks, Threads::Inline));
+    assert_eq!(a, hashes(11, ticks, Threads::Workers(3)));
+    assert_eq!(a, in_pool(1, || hashes(11, ticks, Threads::Workers(1))));
+    assert_ne!(a, hashes(12, ticks, Threads::Inline));
+}
+
+/// Twelve minutes, through the first fights: repeated runs, worker
+/// threads and simulation thread counts all agree.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn matches_are_deterministic() {
+    let ticks = 12 * MINUTE;
+    let a = hashes(21, ticks, Threads::Workers(2));
+    assert_eq!(a, hashes(21, ticks, Threads::Workers(2)));
+    assert_eq!(a, hashes(21, ticks, Threads::Inline));
+    assert_eq!(a, in_pool(1, || hashes(21, ticks, Threads::Workers(4))));
+    assert_eq!(a, in_pool(8, || hashes(21, ticks, Threads::Inline)));
+}
+
+/// Checks that a snapshot holds exactly what the player's view shows and
+/// nothing about enemies out of its intel.
+fn check_snapshot(sim: &Sim, me: u8, snap: &Snapshot) -> Result<(), String> {
+    let view = sim.view_for(me);
+    let ids = |v: &mut dyn Iterator<Item = u64>| -> Vec<u64> {
+        let mut v: Vec<u64> = v.collect();
+        v.sort_unstable();
+        v
+    };
+    if snap.player != me || snap.tick != sim.current_tick() {
+        return Err("wrong player or tick".into());
+    }
+    // Own state is the player's own.
+    if snap.units.iter().any(|u| u.info.owner != me)
+        || snap.structures.iter().any(|s| s.info.owner != me)
+        || snap.groups.iter().any(|g| g.owner != me)
+        || snap
+            .pending
+            .iter()
+            .any(|c| c.player != me || c.tick < snap.tick)
+    {
+        return Err("another player's units, structures, groups or commands".into());
+    }
+    if ids(&mut snap.units.iter().map(|u| u.info.id.0))
+        != ids(&mut view.own_units().map(|u| u.id.0))
+    {
+        return Err("own units differ from the view".into());
+    }
+    // Enemies: exactly those in vision.
+    let truth = sim.units();
+    let visible: BTreeSet<u64> = (0..truth.len())
+        .filter(|&i| truth.owners()[i] != me && view.sees(truth.positions()[i].xy()))
+        .map(|i| truth.ids()[i].0)
+        .collect();
+    let seen: BTreeSet<u64> = snap.enemy_units.iter().map(|u| u.id.0).collect();
+    if seen != visible {
+        return Err(format!(
+            "enemy units {} seen, {} in vision",
+            seen.len(),
+            visible.len()
+        ));
+    }
+    if snap.enemy_units != {
+        let mut v: Vec<_> = view.enemy_units().collect();
+        v.sort_unstable_by_key(|u| u.id);
+        v
+    } {
+        return Err("enemy units differ from the view".into());
+    }
+    let hidden = (0..truth.len())
+        .filter(|&i| {
+            let at = truth.positions()[i].xy();
+            truth.owners()[i] != me && !view.sees(at) && view.radar_covers(at)
+        })
+        .count();
+    if snap.blips.len() != hidden
+        || snap
+            .blips
+            .iter()
+            .any(|b| view.sees(b.pos) || !view.radar_covers(b.pos))
+    {
+        return Err(format!(
+            "{} blips for {hidden} enemies on radar",
+            snap.blips.len()
+        ));
+    }
+    if snap
+        .enemy_structures
+        .iter()
+        .any(|s| s.owner == me || !view.sees(s.footprint.centre()))
+    {
+        return Err("an enemy structure out of vision".into());
+    }
+    if snap.ghosts.iter().any(|g| g.owner == me)
+        || snap.wrecks.iter().any(|w| !view.sees(w.pos.xy()))
+    {
+        return Err("an own ghost or a wreck out of vision".into());
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4))]
+
+    /// Enemy units spread at random over the map, some moving: every
+    /// snapshot an AI player is given holds the enemies in its vision and
+    /// on its radar, and no others. The AI's decision function takes only
+    /// a snapshot, never the simulation, so it can read nothing else.
+    #[test]
+    fn snapshots_hold_only_what_intel_shows(
+        seed in 0u64..1_000,
+        spawns in prop::collection::vec((0.05f32..0.95, 0.05f32..0.95, 0u8..23), 4..20),
+    ) {
+        let (mut sim, mut driver) = new_match(seed, 10, 2, &[(1, Difficulty::Normal)], Threads::Inline);
+        let map = Arc::new(MapData::from_view(&sim.view_for(1)));
+        let extent = sim.heightmap().extent();
+        let end = if cfg!(debug_assertions) { 300 } else { 1_500 };
+        let mut failure = None;
+        let (mut seen, mut hidden) = (0, 0);
+        play(&mut sim, &mut driver, end, |sim| {
+            let tick = sim.current_tick();
+            if tick == 1 {
+                // One enemy in sight of the AI's base and one far out of it,
+                // then the random ones.
+                let near = start(sim, 1) + Vec2::new(150.0, 0.0);
+                let far = start(sim, 0);
+                let fixed = [(near, UnitTypeId::LIGHT_TANK), (far, UnitTypeId::LIGHT_TANK)];
+                let random = spawns
+                    .iter()
+                    .map(|&(x, y, t)| (Vec2::new(x * extent.x, y * extent.y), UnitTypeId(t)));
+                for (k, (pos, unit_type)) in fixed.into_iter().chain(random).enumerate() {
+                    command(sim, 0, k as u32, CommandKind::DebugSpawn { pos, unit_type });
+                }
+            }
+            if tick % 100 == 50 {
+                let units: Vec<UnitHandle> = sim.view_for(0).own_units().map(|u| u.handle).collect();
+                let target = start(sim, 1);
+                command(sim, 0, 0, CommandKind::Move { units, target });
+            }
+            if tick.is_multiple_of(25) && failure.is_none() {
+                let snap = Snapshot::capture(&sim.view_for(1), Arc::clone(&map));
+                failure = check_snapshot(sim, 1, &snap).err().map(|e| format!("tick {tick}: {e}"));
+                seen += snap.enemy_units.len();
+                hidden += sim.units().owners().iter().filter(|&&o| o == 0).count()
+                    - snap.enemy_units.len();
+            }
+        });
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+        prop_assert!(seen > 0 && hidden > 0, "{seen} enemies seen, {hidden} hidden");
+    }
+}
+
+/// Random human commands, many of them bad, against an AI player on a
+/// small map: the invariants hold after every tick.
+fn human_kind(extent: Vec2) -> impl Strategy<Value = CommandKind> {
+    let point =
+        (-0.1f32..1.1, -0.1f32..1.1).prop_map(move |(x, y)| Vec2::new(x * extent.x, y * extent.y));
+    let units = prop::collection::vec(
+        (0u32..60, 0u32..3).prop_map(|(index, generation)| UnitHandle { index, generation }),
+        0..8,
+    );
+    let structure =
+        (0u32..60, 0u32..3).prop_map(|(index, generation)| StructureHandle { index, generation });
+    prop_oneof![
+        3 => (point.clone(), 0u8..25).prop_map(|(pos, t)| CommandKind::DebugSpawn { pos, unit_type: UnitTypeId(t) }),
+        2 => (units.clone(), point.clone()).prop_map(|(units, target)| CommandKind::Move { units, target }),
+        2 => (units.clone(), point.clone()).prop_map(|(units, target)| CommandKind::AttackMove { units, target }),
+        1 => (units.clone(), (0u32..60, 0u32..3)).prop_map(|(units, (index, generation))| CommandKind::Attack {
+            units,
+            target: Target::Unit(UnitHandle { index, generation }),
+        }),
+        1 => (units.clone(), structure.clone()).prop_map(|(units, s)| CommandKind::Attack {
+            units,
+            target: Target::Structure(s),
+        }),
+        1 => (units.clone(), point.clone(), 0u8..26).prop_map(|(units, pos, t)| CommandKind::Build {
+            units,
+            structure_type: StructureTypeId(t),
+            pos,
+            queue: false,
+        }),
+        1 => (units.clone(), (0u32..40, 0u32..3)).prop_map(|(units, (index, generation))| CommandKind::Reclaim {
+            units,
+            wreck: WreckHandle { index, generation },
+            queue: false,
+        }),
+        1 => units.clone().prop_map(|units| CommandKind::DebugKill { units }),
+        1 => (point, 10.0f32..40.0).prop_map(|(pos, s)| CommandKind::DebugPlaceStructure { pos, size: Vec2::new(s, s) }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(if cfg!(debug_assertions) { 2 } else { 12 }))]
+
+    #[test]
+    fn invariants_hold_with_ai_players(
+        seed in 0u64..1_000,
+        cmds in prop::collection::vec((0u32..400, human_kind(Vec2::new(4_000.0, 4_000.0))), 0..120),
+    ) {
+        let ais = [(1, Difficulty::Hard), (2, Difficulty::Easy)];
+        let (mut sim, mut driver) = new_match(seed, 4, 3, &ais, Threads::Workers(2));
+        let mut cmds = cmds;
+        cmds.sort_by_key(|c| c.0);
+        let mut next = 0;
+        let mut failure = None;
+        play(&mut sim, &mut driver, 400, |sim| {
+            let tick = sim.current_tick();
+            let mut seq = 0;
+            while next < cmds.len() && cmds[next].0 <= tick {
+                command(sim, 0, seq, cmds[next].1.clone());
+                seq += 1;
+                next += 1;
+            }
+        });
+        // `play` checks nothing itself; replay with checks every tick.
+        let (mut again, mut driver) = new_match(seed, 4, 3, &ais, Threads::Inline);
+        next = 0;
+        while again.current_tick() < 400 && again.match_state().result().is_none() {
+            driver.before_tick(&mut again);
+            let tick = again.current_tick();
+            let mut seq = 0;
+            while next < cmds.len() && cmds[next].0 <= tick {
+                command(&mut again, 0, seq, cmds[next].1.clone());
+                seq += 1;
+                next += 1;
+            }
+            again.tick();
+            if let Err(e) = again.check_invariants() {
+                failure = Some(format!("tick {tick}: {e}"));
+                break;
+            }
+        }
+        prop_assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+        prop_assert_eq!(sim.state_hash(), again.state_hash());
+    }
+}
+
+/// Counts a player's finished factories of the top tier, shields and
+/// long-range guns.
+fn strategic(sim: &Sim, p: u8) -> (u8, usize, usize) {
+    let st = sim.structures();
+    let (mut tier, mut shields, mut guns) = (0, 0, 0);
+    for j in 0..st.len() {
+        if st.owners()[j] != p || !st.is_complete(j) {
+            continue;
+        }
+        let d = st.types()[j].def();
+        match d.kind {
+            StructureKind::LandFactory | StructureKind::AirFactory => tier = tier.max(d.tier),
+            StructureKind::Shield => shields += 1,
+            StructureKind::Artillery => guns += 1,
+            _ => {}
+        }
+    }
+    (tier, shields, guns)
+}
+
+/// A normal AI player beats a player who does nothing.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn normal_ai_beats_a_passive_player() {
+    let (mut sim, mut driver) =
+        new_match(1, 10, 2, &[(0, Difficulty::Normal)], Threads::Workers(1));
+    play(&mut sim, &mut driver, 40 * MINUTE, |_| {});
+    let result = sim.match_state().result().expect("the match ends");
+    assert_eq!(result.winner, Some(0));
+    println!(
+        "won at tick {} ({:.1} min)",
+        result.tick,
+        result.tick as f32 / MINUTE as f32
+    );
+}
+
+/// Thirty minutes of normal against normal: both players reach T3 and
+/// raise shields and long-range guns.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn ai_reaches_t3_and_builds_strategic_weapons() {
+    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
+    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+    play(&mut sim, &mut driver, 30 * MINUTE, |_| {});
+    for p in 0..2 {
+        let (tier, shields, guns) = strategic(&sim, p);
+        assert_eq!(tier, 3, "player {p}");
+        assert!(
+            shields >= 1 && guns >= 1,
+            "player {p}: {shields} shields, {guns} guns"
+        );
+    }
+}
+
+/// Hard against easy on a 10 km map: the hard player wins, and the match
+/// ends in a bounded time.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn hard_beats_easy() {
+    let ais = [(0, Difficulty::Hard), (1, Difficulty::Easy)];
+    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+    play(&mut sim, &mut driver, 60 * MINUTE, |_| {});
+    let result = sim.match_state().result().expect("the match ends");
+    assert_eq!(result.winner, Some(0));
+    println!(
+        "won at tick {} ({:.1} min)",
+        result.tick,
+        result.tick as f32 / MINUTE as f32
+    );
+}
+
+/// Hard against easy on four seeds, sides swapped on odd seeds: hard wins
+/// at least three. About 90 s in release.
+#[test]
+#[ignore = "slow: cargo test --release -p ai -- --ignored"]
+fn hard_beats_easy_on_most_seeds() {
+    let wins: usize = std::thread::scope(|scope| {
+        let runs: Vec<_> = (1..=4u64)
+            .map(|seed| {
+                scope.spawn(move || {
+                    let hard = (seed % 2) as u8;
+                    let ais = [(hard, Difficulty::Hard), (1 - hard, Difficulty::Easy)];
+                    let (mut sim, mut driver) = new_match(seed, 10, 2, &ais, Threads::Inline);
+                    play(&mut sim, &mut driver, 90 * MINUTE, |_| {});
+                    let r = sim.match_state().result();
+                    println!("seed {seed}: hard is player {}, result {r:?}", hard + 1);
+                    usize::from(r.is_some_and(|r| r.winner == Some(hard)))
+                })
+            })
+            .collect();
+        runs.into_iter().map(|r| r.join().expect("run")).sum()
+    });
+    assert!(wins >= 3, "hard won {wins} of 4");
+}
+
+/// Normal against normal on a 10 km map ends with a winner, the same one
+/// at the same tick each time. About 70 s per run in release.
+#[test]
+#[ignore = "slow: cargo test --release -p ai -- --ignored"]
+fn ai_against_ai_ends_with_a_winner() {
+    let run = || {
+        let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
+        let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+        play(&mut sim, &mut driver, 120 * MINUTE, |_| {});
+        (sim.match_state().result(), sim.state_hash())
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(run);
+        let b = s.spawn(run);
+        (a.join().expect("run"), b.join().expect("run"))
+    });
+    assert_eq!(a, b);
+    let result = a.0.expect("the match ends");
+    assert!(result.winner.is_some());
+    println!(
+        "winner player {:?} at tick {} ({:.1} min)",
+        result.winner.map(|w| w + 1),
+        result.tick,
+        result.tick as f32 / MINUTE as f32
+    );
+}

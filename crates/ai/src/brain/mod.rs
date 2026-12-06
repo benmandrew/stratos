@@ -1,0 +1,278 @@
+//! The decision function: one AI personality, in two layers.
+//!
+//! [`think`] reads one [`Snapshot`] and returns commands. It keeps no
+//! state between calls: what it has already ordered it reads back from the
+//! snapshot, from its units' orders and its commands still pending in the
+//! log. Every random choice comes from the counter-based generator, keyed
+//! by the match seed, the snapshot tick and an AI stream. So the result is
+//! a pure function of the snapshot.
+//!
+//! - The strategic layer ([`economy`]) runs the base: extractors, power
+//!   ahead of demand, storage, factories in one group per kind, engineers,
+//!   upgrades through to T3, radar, turrets, and late in the match shield
+//!   generators and long-range artillery.
+//! - The operational layer ([`army`]) forms armies at a rally point and
+//!   sends them in waves to a staging point short of the objective, where
+//!   they gather and then attack together. The objective is the nearest
+//!   known enemy structure, or, more often as the match goes on and always
+//!   once the army is large, the enemy base. It also defends the base,
+//!   scouts, and uses fighters, bombers and gunships. Fighting within an
+//!   engagement is left to the units.
+
+mod army;
+mod economy;
+
+use std::collections::BTreeMap;
+
+use sim::rng::{rand_u64, unit_f32};
+use sim::{
+    CommandKind, Footprint, Job, OwnStructureInfo, OwnUnitInfo, StructureTypeId as S, UnitHandle,
+    Vec2,
+};
+
+use crate::snapshot::Snapshot;
+
+/// Random streams of the AI, apart from the simulation's own.
+pub(crate) mod stream {
+    pub const EXTRACTOR: u64 = 0xA100;
+    pub const MIX: u64 = 0xA101;
+    pub const RALLY: u64 = 0xA102;
+    pub const JOIN: u64 = 0xA104;
+    pub const PUSH: u64 = 0xA105;
+    pub const SCOUT: u64 = 0xA106;
+    pub const JITTER: u64 = 0xA107;
+    pub const ASSAULT: u64 = 0xA108;
+}
+
+/// Units are kept this far from the map edge.
+const EDGE_MARGIN_M: f32 = 150.0;
+/// Navigation cells per side of an occupancy bucket.
+const BUCKET_CELLS: u32 = 16;
+
+/// The commands for one snapshot. See the module documentation.
+pub fn think(s: &Snapshot) -> Vec<CommandKind> {
+    let Some(mut b) = Brain::new(s) else {
+        return Vec::new();
+    };
+    b.economy();
+    b.army();
+    b.out
+}
+
+/// Known structures, by area, for placement.
+struct Occupancy {
+    buckets: BTreeMap<(u32, u32), Vec<Footprint>>,
+}
+
+impl Occupancy {
+    fn new() -> Self {
+        Self {
+            buckets: BTreeMap::new(),
+        }
+    }
+
+    fn range(fp: &Footprint) -> (u32, u32, u32, u32) {
+        (
+            fp.x0 / BUCKET_CELLS,
+            fp.y0 / BUCKET_CELLS,
+            (fp.x0 + fp.w.max(1) - 1) / BUCKET_CELLS,
+            (fp.y0 + fp.h.max(1) - 1) / BUCKET_CELLS,
+        )
+    }
+
+    fn add(&mut self, fp: Footprint) {
+        let (x0, y0, x1, y1) = Self::range(&fp);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.buckets.entry((x, y)).or_default().push(fp);
+            }
+        }
+    }
+
+    fn overlaps(&self, fp: &Footprint) -> bool {
+        let (x0, y0, x1, y1) = Self::range(fp);
+        (y0..=y1).any(|y| {
+            (x0..=x1).any(|x| {
+                self.buckets
+                    .get(&(x, y))
+                    .is_some_and(|v| v.iter().any(|o| o.overlaps(fp)))
+            })
+        })
+    }
+}
+
+/// One think's working state.
+pub(crate) struct Brain<'a> {
+    s: &'a Snapshot,
+    me: u8,
+    tick: u32,
+    /// The player's start.
+    base: Vec2,
+    /// The start of the nearest standing enemy.
+    enemy_base: Vec2,
+    /// Unit vector from the base towards the enemy base.
+    forward: Vec2,
+    /// Where new combat units gather.
+    rally: Vec2,
+    extent: Vec2,
+    /// Own units named in pending commands, sorted.
+    busy: Vec<UnitHandle>,
+    /// Structures engineers are on their way to build, or ordered to.
+    planned: Vec<(S, Footprint)>,
+    occupied: Occupancy,
+    out: Vec<CommandKind>,
+}
+
+/// Unit handles a command names.
+fn command_units(c: &CommandKind) -> &[UnitHandle] {
+    match c {
+        CommandKind::Move { units, .. }
+        | CommandKind::AttackMove { units, .. }
+        | CommandKind::Attack { units, .. }
+        | CommandKind::Stop { units }
+        | CommandKind::Build { units, .. }
+        | CommandKind::Repair { units, .. }
+        | CommandKind::Reclaim { units, .. }
+        | CommandKind::AreaReclaim { units, .. }
+        | CommandKind::PatrolReclaim { units, .. }
+        | CommandKind::DebugKill { units } => units,
+        _ => &[],
+    }
+}
+
+fn normalised(v: Vec2) -> Vec2 {
+    let l = v.length();
+    if l > 1e-3 { v / l } else { Vec2::new(0.0, 1.0) }
+}
+
+impl<'a> Brain<'a> {
+    fn new(s: &'a Snapshot) -> Option<Self> {
+        let me = s.player;
+        if s.match_state.is_defeated(me) || s.match_state.result().is_some() {
+            return None;
+        }
+        let info = &s.map.info;
+        let base = info.starts.get(usize::from(me)).copied().or_else(|| {
+            s.units
+                .iter()
+                .find(|u| u.info.unit_type.is_commander())
+                .map(|u| u.info.pos.xy())
+        })?;
+        let enemy_base = s
+            .match_state
+            .standing()
+            .filter(|&p| p != me)
+            .filter_map(|p| info.starts.get(usize::from(p)).copied())
+            .min_by(|a, b| (*a - base).length().total_cmp(&(*b - base).length()))?;
+        let to_enemy = enemy_base - base;
+        let forward = normalised(to_enemy);
+        let rally = base + forward * (0.2 * to_enemy.length()).min(900.0);
+
+        let mut busy: Vec<UnitHandle> = s
+            .pending
+            .iter()
+            .flat_map(|c| command_units(&c.kind).iter().copied())
+            .collect();
+        busy.sort_unstable();
+        busy.dedup();
+
+        let mut planned = Vec::new();
+        for u in &s.units {
+            for job in &u.jobs {
+                if let Job::Build { stype, footprint } = *job {
+                    planned.push((stype, footprint));
+                }
+            }
+        }
+        for c in &s.pending {
+            if let CommandKind::Build {
+                structure_type,
+                pos,
+                ..
+            } = c.kind
+                && let Some(fp) = s.map.site(structure_type, pos)
+            {
+                planned.push((structure_type, fp));
+            }
+        }
+        let mut occupied = Occupancy::new();
+        for st in &s.structures {
+            occupied.add(st.info.footprint);
+        }
+        for st in &s.enemy_structures {
+            occupied.add(st.footprint);
+        }
+        for g in &s.ghosts {
+            occupied.add(g.footprint);
+        }
+        for &(_, fp) in &planned {
+            occupied.add(fp);
+        }
+        Some(Self {
+            s,
+            me,
+            tick: s.tick,
+            base,
+            enemy_base,
+            forward,
+            rally,
+            extent: s.map.extent(),
+            busy,
+            planned,
+            occupied,
+            out: Vec::new(),
+        })
+    }
+
+    fn is_busy(&self, h: UnitHandle) -> bool {
+        self.busy.binary_search(&h).is_ok()
+    }
+
+    /// Own units that no pending command names.
+    fn free_units(&self) -> impl Iterator<Item = &'a OwnUnitInfo> + '_ {
+        self.s.units.iter().filter(|u| !self.is_busy(u.info.handle))
+    }
+
+    fn structures(&self) -> &'a [OwnStructureInfo] {
+        &self.s.structures
+    }
+
+    fn push(&mut self, kind: CommandKind) {
+        self.out.push(kind);
+    }
+
+    /// Plans a structure: later placement checks in this think avoid it.
+    fn plan(&mut self, t: S, fp: Footprint) {
+        self.planned.push((t, fp));
+        self.occupied.add(fp);
+    }
+
+    /// A random value keyed by this think, an entity and a stream.
+    fn rand(&self, entity: u64, stream: u64) -> u64 {
+        rand_u64(
+            self.s.seed,
+            self.tick,
+            entity ^ (u64::from(self.me) << 56),
+            stream,
+        )
+    }
+
+    /// A uniformly random point in the unit disc.
+    fn disc(&self, entity: u64, stream: u64) -> Vec2 {
+        let r = self.rand(entity, stream);
+        let radius = unit_f32(r).sqrt();
+        let angle = unit_f32(r << 24) * std::f32::consts::TAU;
+        Vec2::new(libm::cosf(angle), libm::sinf(angle)) * radius
+    }
+
+    fn clamp(&self, p: Vec2) -> Vec2 {
+        let m = Vec2::new(EDGE_MARGIN_M, EDGE_MARGIN_M);
+        p.clamp(m, self.extent - m)
+    }
+
+    /// Whether a footprint is clear of every structure the player knows
+    /// of, built or planned.
+    fn clear(&self, fp: &Footprint) -> bool {
+        !self.occupied.overlaps(fp)
+    }
+}

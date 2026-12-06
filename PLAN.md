@@ -70,11 +70,11 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M8: AI
 
-- [ ] Fog-filtered snapshots and command scheduling on worker threads.
-- [ ] Strategic layer: economy, factory groups and upgrades.
-- [ ] Operational layer: armies and objectives.
-- [ ] Difficulty through resource multipliers and reaction delay.
-- [ ] Skirmish start: the player controls one side against AI players; the scripted demo stays available as an option.
+- [x] Fog-filtered snapshots and command scheduling on worker threads.
+- [x] Strategic layer: economy, factory groups and upgrades.
+- [x] Operational layer: armies and objectives.
+- [x] Difficulty through resource multipliers and reaction delay.
+- [x] Skirmish start: the player controls one side against AI players; the scripted demo stays available as an option.
 
 ## M9: Saves and replays
 
@@ -89,3 +89,4 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - **M5.** Provisional balance gives far more energy than mass: in the demo, energy sits full at 21,000 while mass stalls. The scripted demo grows armies of only 100 to 175 units by 20 minutes, so the 18-minute default start shows little fighting. Idle engineers are sometimes left idle, idle units can block moving units, and wreck searches are linear scans. These go to the polish pass after M9.
 - **M6.** Players cannot order an attack on a blip, because a blip has no key that hides the enemy's identity. When a Direct weapon's target leaves vision, the shot it fires then gets the radar spread. The fog has blocky 40 m edges. In the demo, blue's mass stalls, so by 18 minutes it has only T1 radar coverage. The HUD's player counts include hidden enemies, but `--play` hides that part of the HUD. Selection rings stay drawn on selected units that go out of view. These go to the polish pass after M9.
 - **M7.** At the default demo start (18 minutes) there are no shields or long-range guns yet; shields appear at about 23 minutes and guns at 27 to 28. The commander's build rate can outrun its own energy, so the demo holds it back, and the demo's tuning is sensitive. Red stalls on energy late in the demo, so its shields go down. The HUD economy text wraps once income reaches three digits. These go to the polish pass after M9.
+- **M8.** Normal against normal is slow to finish: in 6 seeds on a 10 km map, 4 ended at 87 to 150 minutes and 2 had no winner by 150 minutes. Armies file through ridge gaps in single file and trade evenly, turrets near factories hold off larger armies, and economy raids drain both sides late. Energy still runs far ahead of mass. Air scouts die early, so the AI rarely sees the enemy commander. The AI does not use transports or ferry routes. With 4 or more opponents the opponents row can run off the top bar. These go to the polish pass after M9.

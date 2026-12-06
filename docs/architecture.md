@@ -109,9 +109,13 @@ At the end of phase 6, if a player fell in that tick and at most one player stil
 
 ## AI
 
-Each AI player runs on worker threads outside the simulation. Every 5 ticks it receives an immutable snapshot filtered through its own visibility grid, so it never sees through fog. It returns commands stamped for a future tick, and those commands enter the command log like the player's. Reaction delay is the gap between the snapshot tick and the command tick, set by difficulty. Resource multipliers apply to the AI player's income inside the simulation.
+The AI is its own crate, `crates/ai`, which depends on the simulation only. Each AI player runs on worker threads outside the simulation. Every 5 ticks, staggered by player number, it receives an immutable `Snapshot`: an owned copy of `Sim::view_for(player)` plus public map data (heightmap, start positions, deposits and a terrain-only navigation grid). The decision function takes only the snapshot, never `&Sim`, so the AI cannot see through fog. It returns commands stamped for a future tick, and those commands enter the command log like the player's. Reaction delay is the gap between the snapshot tick and the command tick, set by difficulty. Resource multipliers apply to the AI player's commander and structure income inside the simulation, and are hashed.
+
+The decision function is a pure function of its snapshot and the match seed. The driver waits for a pending result before running the tick it is stamped for, and before that player's next snapshot, so each snapshot includes the AI's own pending commands. A match is then a pure function of seed, setup and human commands, whatever the thread timing.
 
 The AI has two layers. The strategic layer plans the economy, factory groups and tech upgrades. The operational layer forms armies, picks objectives and issues move and attack orders. Fighting within an engagement is left to the units' own behaviour, as for the player.
+
+In an 8-player AI match on a 20 km map, the mean decision takes 30 to 121 µs per player and the worst 0.6 ms. The armies peak at about 5,100 units at 80 minutes, with a mean sim tick of 2.2 ms (`cargo run --release -p ai --example ai_match -- --players 8 --km 20 --minutes 120`).
 
 ## Save and load
 

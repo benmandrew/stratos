@@ -23,11 +23,12 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sim::intel::flags;
 use sim::{INTEL_CELL_M, INTEL_PERIOD, Sim, StructureKind};
 
+use crate::Game;
 use crate::camera::{RtsCamera, metres_per_px};
 use crate::select::Selection;
 use crate::terrain::{STRIDE, terrain_mesh};
+use crate::ui::Control;
 use crate::view::{ICON_PX, PLAYER_COLOURS};
-use crate::{Game, Options};
 
 /// Colour of radar blips.
 pub const BLIP_COLOUR: Color = Color::srgb(1.0, 0.75, 0.2);
@@ -52,11 +53,10 @@ impl Plugin for IntelPlugin {
 pub struct Viewpoint(pub Option<u8>);
 
 impl Viewpoint {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self.0 {
-            None => "all-seeing",
-            Some(0) => "player 1 (blue)",
-            Some(_) => "player 2 (red)",
+            None => "all-seeing".to_owned(),
+            Some(p) => format!("player {} ({})", p + 1, crate::view::player_name(p)),
         }
     }
 
@@ -93,15 +93,15 @@ pub struct Coverage(pub bool);
 /// V cycles the viewpoint in the spectator demo.
 fn cycle_viewpoint(
     keys: Res<ButtonInput<KeyCode>>,
-    options: Res<Options>,
+    control: Res<Control>,
     mut viewpoint: ResMut<Viewpoint>,
 ) {
-    if options.play || !keys.just_pressed(KeyCode::KeyV) {
+    if control.player.is_some() || !keys.just_pressed(KeyCode::KeyV) {
         return;
     }
     viewpoint.0 = match viewpoint.0 {
         None => Some(0),
-        Some(0) => Some(1),
+        Some(p) if usize::from(p) + 1 < control.players => Some(p + 1),
         Some(_) => None,
     };
 }

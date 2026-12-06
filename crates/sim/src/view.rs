@@ -8,17 +8,22 @@
 //! and remembered enemy structures as [`Ghost`]s. Enemies the player
 //! has no intel on do not appear at all.
 
+use std::sync::Arc;
+
+use crate::commands::Command;
 use crate::defeat::MatchState;
 use crate::economy::PlayerEconomy;
+use crate::engineers::{Active, Job};
+use crate::factories::FactoryGroup;
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, INTEL_CELL_M, flags};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
 use crate::sim::Sim;
 use crate::structure_types::{StructureKind, StructureTypeId};
-use crate::structures::{Footprint, ShieldState, StructureHandle};
+use crate::structures::{Factory, Footprint, ShieldState, StructureHandle};
 use crate::unit_types::UnitTypeId;
-use crate::units::{EntityId, UnitHandle};
+use crate::units::{EntityId, Order, UnitHandle};
 use crate::wrecks::{WreckHandle, WreckSource};
 
 /// A unit the player owns or sees.
@@ -50,6 +55,34 @@ pub struct StructureInfo {
     pub build: f32,
     /// A shield generator's bubble; the default for other structures.
     pub shield: ShieldState,
+}
+
+/// One of the player's own units, with the orders and work that only its
+/// owner knows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnUnitInfo {
+    pub info: UnitInfo,
+    /// Where the unit's move order takes it, if it has one.
+    pub move_target: Option<Vec2>,
+    pub order: Order,
+    /// Whether any of its weapons has a target.
+    pub engaged: bool,
+    /// An engineer's jobs, front first; empty for other units.
+    pub jobs: Vec<Job>,
+    /// What an engineer is working on now.
+    pub active: Active,
+}
+
+/// One of the player's own structures, with the production state that
+/// only its owner knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnStructureInfo {
+    pub info: StructureInfo,
+    /// A factory's group, current unit, rally point and pending upgrade;
+    /// [`Factory::NONE`] for other structures.
+    pub factory: Factory,
+    /// Upgrade progress, 0 to 1, while upgrading.
+    pub upgrade: Option<f32>,
 }
 
 /// An enemy on radar but out of vision: where it is, nothing more.
@@ -136,6 +169,17 @@ impl<'a> PlayerView<'a> {
         self.sim.map_info()
     }
 
+    /// The heightmap, shared, for a consumer that outlives the view.
+    pub fn shared_heightmap(&self) -> Arc<Heightmap> {
+        Arc::clone(&self.sim.heightmap)
+    }
+
+    /// Start positions and deposits, shared, for a consumer that outlives
+    /// the view.
+    pub fn shared_map_info(&self) -> Arc<MapInfo> {
+        Arc::clone(&self.sim.map_info)
+    }
+
     /// Every player's standing and the result, which all players know.
     pub fn match_state(&self) -> &'a MatchState {
         self.sim.match_state()
@@ -144,6 +188,64 @@ impl<'a> PlayerView<'a> {
     /// The player's own economy.
     pub fn economy(&self) -> Option<&'a PlayerEconomy> {
         self.sim.economy().player(self.player)
+    }
+
+    /// The match seed, which every player knows: it generated the map.
+    pub fn seed(&self) -> u64 {
+        self.sim.seed()
+    }
+
+    /// The player's own income multiplier, set at match setup.
+    pub fn income_multiplier(&self) -> f32 {
+        self.sim.economy().income_multiplier(self.player)
+    }
+
+    /// The player's own units with their orders and work, in storage
+    /// order.
+    pub fn own_unit_details(&self) -> impl Iterator<Item = OwnUnitInfo> + '_ {
+        let u = &self.sim.units;
+        (0..u.len())
+            .filter(move |&i| u.owner[i] == self.player)
+            .map(move |i| OwnUnitInfo {
+                info: self.unit(i),
+                move_target: u.target[i],
+                order: u.order[i],
+                engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some()),
+                jobs: u.work[i].jobs.clone(),
+                active: u.work[i].active,
+            })
+    }
+
+    /// The player's own structures with their production state, sites
+    /// included, in storage order. Debug blocks are left out.
+    pub fn own_structure_details(&self) -> impl Iterator<Item = OwnStructureInfo> + '_ {
+        let s = &self.sim.structures;
+        (0..s.len())
+            .filter(move |&j| {
+                s.owner[j] == self.player && s.stype[j].def().kind != StructureKind::Block
+            })
+            .map(move |j| OwnStructureInfo {
+                info: self.structure(j),
+                factory: s.factory[j],
+                upgrade: s.upgrade[j],
+            })
+    }
+
+    /// The player's own factory groups, by ID.
+    pub fn own_factory_groups(&self) -> impl Iterator<Item = &'a FactoryGroup> + '_ {
+        self.sim
+            .factory_groups()
+            .as_slice()
+            .iter()
+            .filter(move |g| g.owner == self.player)
+    }
+
+    /// The player's own commands in the log for this tick and later,
+    /// which have not taken effect yet, in log order.
+    pub fn pending_commands(&self) -> impl Iterator<Item = &'a Command> + '_ {
+        let log = self.sim.log().as_slice();
+        let start = log.partition_point(|c| c.tick < self.sim.current_tick());
+        log[start..].iter().filter(move |c| c.player == self.player)
     }
 
     pub fn intel(&self) -> IntelMap<'a> {
