@@ -47,6 +47,7 @@ The user makes the game-design decisions recorded here.
 - **Animation.** Turrets turn to face their target. Walker legs and tank tracks do not animate.
 - **Strategic icons.** As in Supreme Commander: the outer shape gives the general type, black markings inside give the exact type, and every icon has a black outline.
 - **Line of fire.** Direct-fire and instant-hit weapons need a clear line through the terrain to pick, keep or fire at a target. Artillery, missiles and bombs fire over terrain.
+- **Artillery blasts.** An artillery shell's blast is wider than the spacing of a formation, so one shell hurts several massed units. Every enemy in the blast takes full damage, so shells hit less hard than a narrow blast would need to. Each blast shows a flash over the ground it covers, a ring of dust and a scorch that fades.
 
 ## Provisional
 

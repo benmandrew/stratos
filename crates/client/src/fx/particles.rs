@@ -1,8 +1,10 @@
-//! Particles: short-lived camera-facing quads kept in capped pools and
-//! drawn in two layers, one glowing (additive) for flashes and fire and
+//! Particles: short-lived quads, camera-facing or lying on the ground,
+//! kept in capped pools and drawn in two layers, one glowing (additive) for flashes and fire and
 //! one blended for smoke. Each layer is a single entity whose mesh is
 //! rewritten every frame from its pool, so no entity is spawned or
 //! despawned per effect. A full pool recycles its oldest particle.
+//! Ground particles are drawn before the rest of their layer, so smoke
+//! above a scorch covers it.
 //! Particles are close-view only: the layers hide at strategic zoom.
 
 use std::collections::VecDeque;
@@ -57,6 +59,9 @@ pub struct Particle {
     /// A world direction to stretch the quad along, its length the
     /// stretch factor; zero for a round particle.
     pub stretch: Vec3,
+    /// The ground's unit normal, for a quad that lies flat on the ground
+    /// instead of facing the camera; zero for a camera-facing quad.
+    pub ground: Vec3,
 }
 
 impl Default for Particle {
@@ -72,6 +77,7 @@ impl Default for Particle {
             fade_in: 0.0,
             spin: 0.0,
             stretch: Vec3::ZERO,
+            ground: Vec3::ZERO,
         }
     }
 }
@@ -292,10 +298,26 @@ fn mesh_quads(n: usize, cap: usize) -> usize {
     n.next_power_of_two().clamp(MIN_QUADS, cap.max(MIN_QUADS))
 }
 
+/// How far a ground quad floats above the ground, in metres, so the
+/// terrain does not cut through it.
+const GROUND_LIFT: f32 = 0.4;
+
 /// The corners of a particle's quad, facing a camera at `eye` whose right
 /// and up are `right` and `up`. The quad is pulled towards the camera by
-/// most of its radius, so the ground does not cut through it.
+/// most of its radius, so the ground does not cut through it. A ground
+/// particle's quad lies in the plane of its ground normal instead.
 fn corners(c: Vec3, r: f32, p: &Particle, t: f32, eye: Vec3, right: Vec3, up: Vec3) -> [Vec3; 4] {
+    if p.ground != Vec3::ZERO {
+        let n = p.ground;
+        let side = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
+        let e1 = n.cross(side).normalize();
+        let e2 = n.cross(e1);
+        let (s, k) = p.spin.sin_cos();
+        let ax = (e1 * k + e2 * s) * r;
+        let ay = (e2 * k - e1 * s) * r;
+        let c = c + n * GROUND_LIFT;
+        return [c - ax - ay, c + ax - ay, c + ax + ay, c - ax + ay];
+    }
     let to_eye = eye - c;
     let d = to_eye.length();
     let c = if d > 1e-3 {
@@ -344,8 +366,11 @@ fn draw_particles(
         let quads = mesh_quads(pool.len(), pool.capacity());
         let mut b = QuadBuffers::with_quads(0);
         b.reserve(quads);
-        // Newest first, so the older, higher smoke is drawn over it.
-        for p in pool.iter().rev() {
+        // Ground particles first, under everything else; then newest
+        // first, so the older, higher smoke is drawn over it.
+        let ground = pool.iter().rev().filter(|p| p.ground != Vec3::ZERO);
+        let air = pool.iter().rev().filter(|p| p.ground == Vec3::ZERO);
+        for p in ground.chain(air) {
             let (c, r, colour) = p.state(now);
             b.push(corners(c, r, p, now - p.born, eye, right, up), colour);
         }
@@ -556,6 +581,25 @@ mod tests {
         let q = corners(Vec3::ZERO, 1.0, &s, 0.0, eye, Vec3::X, Vec3::Y);
         assert!(((q[1] - q[0]).length() - 6.0).abs() < 1e-4);
         assert!(((q[3] - q[0]).length() - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ground_quads_lie_on_the_ground() {
+        let eye = Vec3::new(30.0, 50.0, 40.0);
+        let n = Vec3::new(0.3, 1.0, -0.2).normalize();
+        let p = Particle {
+            ground: n,
+            spin: 0.7,
+            ..default()
+        };
+        let q = corners(Vec3::ZERO, 2.0, &p, 0.0, eye, Vec3::X, Vec3::Y);
+        let normal = (q[1] - q[0]).cross(q[3] - q[0]).normalize();
+        assert!(normal.dot(n).abs() > 0.999);
+        // Square, of side twice the radius, floating just above the ground.
+        assert!(((q[1] - q[0]).length() - 4.0).abs() < 1e-4);
+        assert!(((q[3] - q[0]).length() - 4.0).abs() < 1e-4);
+        let centre = (q[0] + q[2]) * 0.5;
+        assert!((centre - n * GROUND_LIFT).length() < 1e-4);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! health bars over damaged and selected units. Particles from capped
 //! pools (see [`particles`]) draw muzzle flashes where shots leave, an
 //! explosion sized by the blast radius where each blast lands and where
-//! each unit or structure dies, a small puff where a shot without blast
+//! each unit or structure dies, with a ring of dust out to the blast
+//! radius and a fading scorch where a blast meets the ground, a small puff where a shot without blast
 //! hits, and smoke rising from badly damaged units and fresh wrecks. All
 //! of them are close-view only: at strategic zoom they would be smaller
 //! than a pixel. The exception is the long-range artillery's shells,
@@ -294,6 +295,19 @@ fn emit_effects(
         }
         if i.radius > 0.0 {
             explosion(fx, rng, now, at, i.radius);
+            let map = sim.heightmap();
+            let h = map.sample(i.pos.xy());
+            if i.pos.z - h < 0.5 * i.radius {
+                let ground = to_world(sim::Vec3::new(i.pos.x, i.pos.y, h));
+                ground_blast(
+                    fx,
+                    rng,
+                    now,
+                    ground,
+                    ground_normal(map, i.pos.xy()),
+                    i.radius,
+                );
+            }
         } else {
             hit_puff(fx, rng, now, at, 0.6);
         }
@@ -443,8 +457,8 @@ fn explosion(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, r: f32) {
     fx.glow.push(Particle {
         pos: at,
         born: now,
-        life: 0.18,
-        size: [r * 0.7, r * 1.2],
+        life: 0.3,
+        size: [r * 0.8, r * 1.4],
         colour: [
             LinearRgba::new(1.0, 0.95, 0.75, 1.0),
             LinearRgba::new(1.0, 0.6, 0.2, 0.0),
@@ -505,6 +519,79 @@ fn explosion(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, r: f32) {
             ..default()
         });
     }
+}
+
+/// Seconds a blast's scorch stays on the ground.
+const SCORCH_SECS: f32 = 6.0;
+
+/// Where a blast of radius `r` meets the ground at `at`, whose unit normal
+/// is `normal`: a flash of light over the ground the blast covers, a ring
+/// of dust thrown out to the blast radius, and a dark scorch that fades.
+fn ground_blast(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, normal: Vec3, r: f32) {
+    let side = if normal.x.abs() < 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Z
+    };
+    let e1 = normal.cross(side).normalize();
+    let e2 = normal.cross(e1);
+    fx.glow.push(Particle {
+        pos: at,
+        born: now,
+        life: 0.4,
+        size: [r * 0.7, r * 1.05],
+        colour: [
+            LinearRgba::new(1.0, 0.55, 0.18, 0.9),
+            LinearRgba::new(1.0, 0.3, 0.05, 0.0),
+        ],
+        spin: rng.angle(),
+        ground: normal,
+        ..default()
+    });
+    let n = (6.0 + r * 0.4).min(20.0) as usize;
+    let turn = std::f32::consts::TAU / n as f32;
+    for k in 0..n {
+        let a = (k as f32 + 0.5 * rng.f()) * turn;
+        let out = e1 * a.cos() + e2 * a.sin();
+        fx.smoke.push(Particle {
+            pos: at + out * (r * 0.35) + normal * (r * 0.05),
+            vel: out * (r * 1.4) + normal * (r * 0.15),
+            drag: 2.5,
+            born: now,
+            life: 1.4 + 0.6 * rng.f(),
+            size: [r * 0.18, r * 0.42],
+            colour: [
+                LinearRgba::new(0.42, 0.37, 0.3, 0.8),
+                LinearRgba::new(0.5, 0.47, 0.42, 0.0),
+            ],
+            fade_in: 0.05,
+            spin: rng.angle(),
+            ..default()
+        });
+    }
+    fx.smoke.push(Particle {
+        pos: at,
+        born: now,
+        life: SCORCH_SECS,
+        size: [r * 0.9, r],
+        colour: [
+            LinearRgba::new(0.03, 0.025, 0.02, 0.9),
+            LinearRgba::new(0.03, 0.025, 0.02, 0.0),
+        ],
+        fade_in: 0.02,
+        spin: rng.angle(),
+        ground: normal,
+        ..default()
+    });
+}
+
+/// The ground's unit normal at `p`, in Bevy axes.
+fn ground_normal(map: &sim::Heightmap, p: sim::Vec2) -> Vec3 {
+    const D: f32 = 5.0;
+    let h = |dx: f32, dy: f32| map.sample(p + sim::Vec2::new(dx, dy));
+    let gx = (h(D, 0.0) - h(-D, 0.0)) / (2.0 * D);
+    let gy = (h(0.0, D) - h(0.0, -D)) / (2.0 * D);
+    to_world(sim::Vec3::new(-gx, -gy, 1.0)).normalize()
 }
 
 /// A small flash and a puff of dust where a shot without a blast hit;
@@ -744,6 +831,38 @@ mod tests {
             fx.glow.iter().map(|p| p.size[1]).fold(0.0, f32::max)
         };
         assert!(size(30.0) > 5.0 * size(4.0));
+    }
+
+    #[test]
+    fn ground_blasts_ring_the_blast_radius_and_scorch() {
+        let mut fx = Particles::default();
+        let r = 16.0;
+        ground_blast(&mut fx, &mut Rng(3), 0.0, Vec3::ZERO, Vec3::Y, r);
+        let scorch: Vec<_> = fx.smoke.iter().filter(|p| p.ground != Vec3::ZERO).collect();
+        assert_eq!(scorch.len(), 1);
+        assert_eq!(scorch[0].ground, Vec3::Y);
+        assert!(scorch[0].life > 3.0);
+        // The flash on the ground covers the blast.
+        let flash: Vec<_> = fx.glow.iter().filter(|p| p.ground != Vec3::ZERO).collect();
+        assert_eq!(flash.len(), 1);
+        assert!(flash[0].size[1] >= r);
+        // The dust ends up near the blast's edge.
+        for p in fx.smoke.iter().filter(|p| p.ground == Vec3::ZERO) {
+            let end = p.pos + p.vel * (p.life / (1.0 + p.drag * p.life));
+            let d = Vec2::new(end.x, end.z).length();
+            assert!((0.6 * r..1.1 * r).contains(&d), "dust ends {d} m out");
+        }
+    }
+
+    #[test]
+    fn ground_normal_tilts_downhill() {
+        // Rising towards +x in the simulation, which is +x in Bevy.
+        // 2 m per 10 m sample, in steps of 1/64 m.
+        let heights = (0..121).map(|k| (k % 11) as u16 * 128).collect();
+        let map = sim::Heightmap::from_raw(11, 11, heights);
+        let n = ground_normal(&map, sim::Vec2::new(50.0, 50.0));
+        assert!((n.length() - 1.0).abs() < 1e-5);
+        assert!(n.x < -0.1 && n.y > 0.9 && n.z.abs() < 1e-5, "{n}");
     }
 
     #[test]

@@ -473,6 +473,52 @@ fn area_damage_and_shots_spare_friendlies() {
     assert!(s.health(2) < s.max_health(2));
 }
 
+/// One light artillery shell damages several tanks of a block packed at
+/// formation spacing, so area damage matters against massed units.
+#[test]
+fn artillery_shell_hurts_several_massed_tanks() {
+    let tank = UnitTypeId::LIGHT_TANK;
+    // Formation spacing: twice the largest radius plus 4 m.
+    let spacing = 2.0 * tank.def().radius + 4.0;
+    let mut units = vec![
+        (0, UnitTypeId::LIGHT_ARTILLERY, p(250.0, 500.0)),
+        // A spotter beyond the tanks' range.
+        (0, UnitTypeId::SCOUT, p(400.0, 500.0)),
+    ];
+    for i in 0..5 {
+        for j in 0..5 {
+            let at = p(
+                600.0 + (i as f32 - 2.0) * spacing,
+                500.0 + (j as f32 - 2.0) * spacing,
+            );
+            units.push((1, tank, at));
+        }
+    }
+    let mut s = Scene::flat(&units);
+    let tanks = 2..units.len();
+    let mut shells = 0;
+    let mut hurt_total = 0;
+    for _ in 0..40 * TICK_RATE_HZ {
+        let before: Vec<f32> = tanks.clone().map(|k| s.health(k)).collect();
+        s.run_ticks(1);
+        if s.sim.impacts().iter().any(|i| i.radius > 0.0) {
+            shells += 1;
+            let hurt = tanks
+                .clone()
+                .zip(&before)
+                .filter(|&(k, &h)| s.health(k) < h)
+                .count();
+            hurt_total += hurt;
+        }
+    }
+    assert!(shells >= 5, "{shells} shells");
+    let mean = hurt_total as f32 / shells as f32;
+    assert!(
+        mean >= 3.0,
+        "{mean} tanks hurt per shell, over {shells} shells"
+    );
+}
+
 /// Mobile anti-air never aims at a ground unit, even the nearest, and
 /// fires at an aircraft further away.
 #[test]

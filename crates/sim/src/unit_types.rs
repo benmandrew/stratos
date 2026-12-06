@@ -326,8 +326,8 @@ const LIGHT_HOWITZER: Weapon = Weapon {
     range: 450.0,
     min_range: 60.0,
     reload: 4.0,
-    damage: 90.0,
-    damage_radius: 8.0,
+    damage: 75.0,
+    damage_radius: 16.0,
     speed: 75.0,
     spread: 0.03,
     ..weapon("light howitzer", WeaponKind::Ballistic, Targets::LAND)
@@ -422,8 +422,8 @@ const HEAVY_HOWITZER: Weapon = Weapon {
     range: 1_000.0,
     min_range: 150.0,
     reload: 8.0,
-    damage: 500.0,
-    damage_radius: 20.0,
+    damage: 420.0,
+    damage_radius: 32.0,
     speed: 105.0,
     spread: 0.02,
     ..weapon("heavy howitzer", WeaponKind::Ballistic, Targets::LAND)
