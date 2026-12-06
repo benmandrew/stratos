@@ -297,6 +297,7 @@ fn update_opponents(
             let who = match game.player_kind(q) {
                 crate::PlayerKind::Ai(d) => format!(" (AI {})", d.name()),
                 crate::PlayerKind::Scripted => " (scripted)".to_owned(),
+                crate::PlayerKind::Idle => " (idle)".to_owned(),
                 crate::PlayerKind::Human => String::new(),
             };
             let out = if game.sim.match_state().is_defeated(q) {

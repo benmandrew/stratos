@@ -60,7 +60,7 @@ pub struct WreckHandle {
 #[derive(Clone, Debug, Default)]
 pub struct Wrecks {
     pub(crate) id: Vec<EntityId>,
-    slot: Vec<u32>,
+    pub(crate) slot: Vec<u32>,
     /// On the ground, where the unit died.
     pub(crate) pos: Vec<Vec3>,
     pub(crate) heading: Vec<f32>,
@@ -68,7 +68,7 @@ pub struct Wrecks {
     pub(crate) source: Vec<WreckSource>,
     /// Mass left to reclaim.
     pub(crate) mass: Vec<f32>,
-    slots: SlotTable,
+    pub(crate) slots: SlotTable,
 }
 
 impl Wrecks {

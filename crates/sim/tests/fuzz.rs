@@ -13,14 +13,16 @@
 //! vision, blips only on radar). Each player starts with a commander that
 //! random kills often name, so players fall, their bases go down and
 //! matches end; the match state (commander counts, defeats, the window,
-//! the result) and every shield's state are checked too.
+//! the result) and every shield's state are checked too. The second run
+//! of each stream is saved and loaded at a random tick, and must keep
+//! step with the first.
 
 use std::sync::Arc;
 
 use proptest::prelude::*;
 use sim::{
-    Command, CommandKind, Heightmap, MapInfo, Sim, StructureHandle, StructureTypeId, Target,
-    UnitHandle, UnitTypeId, Vec2, WreckHandle,
+    Command, CommandKind, Heightmap, MapInfo, SaveInfo, Sim, StructureHandle, StructureTypeId,
+    Target, UnitHandle, UnitTypeId, Vec2, WreckHandle,
 };
 
 const TICKS: u32 = 160;
@@ -266,7 +268,11 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    fn invariants_hold_every_tick(seed in any::<u64>(), cmds in commands()) {
+    fn invariants_hold_every_tick(
+        seed in any::<u64>(),
+        cmds in commands(),
+        reload_at in 0..TICKS,
+    ) {
         let map = Arc::new(Heightmap::generate_test_map(seed, MAP_SAMPLES, MAP_SAMPLES));
         let mut a = Sim::with_map(seed, map.clone(), map_info());
         let mut b = Sim::with_map(seed, map, map_info());
@@ -275,7 +281,17 @@ proptest! {
             b.insert_command(c.clone()).unwrap();
         }
 
-        for _ in 0..TICKS {
+        for t in 0..TICKS {
+            if t == reload_at {
+                // The second run is saved and reloaded once; it keeps
+                // step all the same, and saves again byte for byte.
+                let bytes = b.save(&SaveInfo::default());
+                let (loaded, _) = Sim::load(&bytes, Some(&b))
+                    .map_err(|e| TestCaseError::fail(format!("tick {t}: load: {e}")))?;
+                prop_assert_eq!(loaded.state_hash(), b.state_hash());
+                prop_assert!(loaded.save(&SaveInfo::default()) == bytes, "re-save differs");
+                b = loaded;
+            }
             let hash = a.tick();
             if let Err(e) = a.check_invariants() {
                 return Err(TestCaseError::fail(format!("tick {}: {e}", a.current_tick() - 1)));

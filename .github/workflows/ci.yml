@@ -1,0 +1,104 @@
+# Builds and tests the workspace, then checks that replays reproduce the
+# same hashes on x86-64 and ARM.
+#
+# The replays are made on x86-64 Linux by AI-only matches without a
+# window, checked on each runner with the headless replay checker (which
+# runs no AI), and the final hashes are compared in the last job.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Install Bevy's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libasound2-dev libwayland-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --release
+
+  make-replays:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Record AI-only matches
+        run: |
+          cargo build --release -p ai --example ai_match
+          m=target/release/examples/ai_match
+          # Hard against easy ends in a defeat after about 39 minutes.
+          $m --players 2 --km 10 --minutes 60 --difficulty hard,easy --report 600 \
+            --record replays/ai-2p-10km.replay
+          $m --players 4 --km 20 --minutes 15 --difficulty easy,normal,hard --report 600 \
+            --seed 7 --record replays/ai-4p-20km.replay
+          $m --players 8 --km 20 --minutes 6 --report 360 --seed 8 --record replays/ai-8p-20km.replay
+          ls -l replays
+      - uses: actions/upload-artifact@v4
+        with:
+          name: replays
+          path: replays/
+
+  check-replays:
+    needs: make-replays
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: replays
+          path: replays
+      - run: cargo build --release -p sim --bin replay-check
+      - name: Check the replays
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "$(uname -sm)"
+          target/release/replay-check replays/*.replay | tee check.txt
+          grep '^final ' check.txt | sort > hashes-${{ matrix.os }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hashes-${{ matrix.os }}
+          path: hashes-${{ matrix.os }}.txt
+
+  compare-hashes:
+    needs: check-replays
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hashes-*
+          merge-multiple: true
+      - name: Compare final hashes across architectures
+        run: |
+          set -e
+          ls hashes-*.txt
+          first=$(ls hashes-*.txt | head -n 1)
+          status=0
+          for f in hashes-*.txt; do
+            echo "== $f"; cat "$f"
+            if ! diff -u "$first" "$f"; then status=1; fi
+          done
+          exit $status

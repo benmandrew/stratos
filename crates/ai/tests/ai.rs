@@ -11,8 +11,9 @@ use std::sync::Arc;
 use ai::{AiDriver, AiPlayer, Difficulty, MapData, Snapshot, Threads};
 use proptest::prelude::*;
 use sim::{
-    Command, CommandKind, Sim, StructureHandle, StructureKind, StructureTypeId, Target, UnitHandle,
-    UnitTypeId, Vec2, WreckHandle, generate_skirmish_map,
+    Command, CommandKind, Controller, MapSpec, Playback, Recorder, Replay, SaveInfo, Sim,
+    StructureHandle, StructureKind, StructureTypeId, Target, UnitHandle, UnitTypeId, Vec2,
+    WreckHandle, generate_skirmish_map,
 };
 
 /// Ticks per game minute.
@@ -30,6 +31,11 @@ fn new_match(
 ) -> (Sim, AiDriver) {
     let (map, info) = generate_skirmish_map(seed, km * 100 + 1, players);
     let mut sim = Sim::new_match(seed, Arc::new(map), Arc::new(info), players);
+    sim.set_map_spec(MapSpec::Skirmish {
+        seed,
+        samples: km * 100 + 1,
+        players: players as u8,
+    });
     let ais: Vec<AiPlayer> = ais
         .iter()
         .map(|&(player, difficulty)| AiPlayer { player, difficulty })
@@ -153,7 +159,9 @@ fn difficulty_levels() {
     );
     for d in Difficulty::ALL {
         assert_eq!(Difficulty::parse(d.name()), Some(d));
+        assert_eq!(Difficulty::from_level(d.level()), Some(d));
     }
+    assert_eq!(Difficulty::from_level(3), None);
     assert_eq!(Difficulty::parse("impossible"), None);
 }
 
@@ -192,6 +200,103 @@ fn matches_are_deterministic() {
     assert_eq!(a, hashes(21, ticks, Threads::Inline));
     assert_eq!(a, in_pool(1, || hashes(21, ticks, Threads::Workers(4))));
     assert_eq!(a, in_pool(8, || hashes(21, ticks, Threads::Inline)));
+}
+
+/// A match saved mid-game, with the AI driver flushed first, and loaded
+/// with a new driver goes on exactly as the match that was never saved;
+/// so does the flushed original. The driver keeps nothing else between
+/// ticks: the decision function is stateless.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn saved_ai_matches_continue_identically() {
+    let ais = [(1, Difficulty::Normal), (2, Difficulty::Hard)];
+    let players: Vec<AiPlayer> = ais
+        .iter()
+        .map(|&(player, difficulty)| AiPlayer { player, difficulty })
+        .collect();
+    let save_at = 3 * MINUTE + 7;
+    let end = 5 * MINUTE;
+    let step = |sim: &mut Sim, driver: &mut AiDriver| {
+        driver.before_tick(sim);
+        human(sim);
+        sim.tick()
+    };
+    let (mut a, mut da) = new_match(31, 10, 3, &ais, Threads::Workers(2));
+    let mut hashes = Vec::new();
+    while a.current_tick() < end {
+        hashes.push(step(&mut a, &mut da));
+    }
+    let (mut b, mut db) = new_match(31, 10, 3, &ais, Threads::Workers(2));
+    while b.current_tick() < save_at {
+        step(&mut b, &mut db);
+    }
+    assert!(db.has_pending(), "a think is under way at the save");
+    db.flush(&mut b);
+    assert!(!db.has_pending());
+    let info = SaveInfo {
+        label: "test".into(),
+        controllers: vec![
+            Controller::Human,
+            Controller::Ai { level: 1 },
+            Controller::Ai { level: 2 },
+        ],
+    };
+    let bytes = b.save(&info);
+    let (mut c, back) = Sim::load(&bytes, None).unwrap();
+    assert_eq!(back, info);
+    let mut dc = AiDriver::new(&mut c, &players, Threads::Inline);
+    for t in save_at..end {
+        assert_eq!(
+            step(&mut b, &mut db),
+            hashes[t as usize],
+            "flushed, tick {t}"
+        );
+        assert_eq!(
+            step(&mut c, &mut dc),
+            hashes[t as usize],
+            "loaded, tick {t}"
+        );
+    }
+}
+
+/// A recorded AI match plays back from its replay alone, with no AI
+/// running, and matches its hash trail; so does a replay recorded from a
+/// loaded save.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn ai_match_replays_reproduce_the_trail() {
+    let ais = [(1, Difficulty::Normal), (2, Difficulty::Easy)];
+    let (mut sim, mut driver) = new_match(41, 10, 3, &ais, Threads::Workers(2));
+    let mut rec = Recorder::new(&sim, &SaveInfo::default());
+    while sim.current_tick() < 3 * MINUTE {
+        driver.before_tick(&mut sim);
+        human(&mut sim);
+        let h = sim.tick();
+        rec.record(&sim, h);
+    }
+    let replay = Replay::from_bytes(&rec.replay(&sim).to_bytes()).unwrap();
+    assert!(replay.commands.iter().any(|c| c.player == 2));
+    let check = Playback::new(replay).unwrap().run_to_end();
+    assert!(check.ok(), "{check:?}");
+    assert_eq!(check.final_hash, sim.state_hash());
+
+    // Save, load, and record on from there.
+    driver.flush(&mut sim);
+    let (mut sim, _) = Sim::load(&sim.save(&SaveInfo::default()), None).unwrap();
+    let players: Vec<AiPlayer> = ais
+        .iter()
+        .map(|&(player, difficulty)| AiPlayer { player, difficulty })
+        .collect();
+    let mut driver = AiDriver::new(&mut sim, &players, Threads::Inline);
+    let mut rec = Recorder::new(&sim, &SaveInfo::default());
+    while sim.current_tick() < 4 * MINUTE {
+        driver.before_tick(&mut sim);
+        human(&mut sim);
+        let h = sim.tick();
+        rec.record(&sim, h);
+    }
+    let check = Playback::new(rec.replay(&sim)).unwrap().run_to_end();
+    assert!(check.ok(), "{check:?}");
 }
 
 /// Checks that a snapshot holds exactly what the player's view shows and

@@ -67,6 +67,15 @@ impl Difficulty {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|d| d.name() == s)
     }
+
+    /// The level saves and replays record: 0 easy, 1 normal, 2 hard.
+    pub fn level(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_level(level: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(level)).copied()
+    }
 }
 
 /// One AI player of a match.
@@ -209,6 +218,26 @@ impl AiDriver {
                 self.start(k, sim);
             }
         }
+    }
+
+    /// Waits for every pending think and puts its commands in the log
+    /// now, ahead of their ticks. Call it before saving: the driver then
+    /// holds nothing a save leaves out, and a new driver for the loaded
+    /// game goes on exactly as this one would have.
+    ///
+    /// This changes nothing in the match. The commands are stamped for
+    /// later ticks either way, and the only reader of the log before
+    /// then is the same player's next snapshot, which the driver always
+    /// makes wait for them.
+    pub fn flush(&mut self, sim: &mut Sim) {
+        for k in 0..self.slots.len() {
+            self.collect(k, sim);
+        }
+    }
+
+    /// Whether any think's commands are not in the log yet.
+    pub fn has_pending(&self) -> bool {
+        self.slots.iter().any(|s| s.job.is_some())
     }
 
     /// Waits for slot `k`'s pending think and puts its commands in the

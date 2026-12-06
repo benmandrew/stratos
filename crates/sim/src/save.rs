@@ -1,0 +1,1157 @@
+//! Saves: the full simulation state in a versioned binary file.
+//!
+//! A save file is:
+//!
+//! | bytes | content |
+//! |---|---|
+//! | 8 | magic, `STRGSAVE` |
+//! | 4 | format version, [`SAVE_VERSION`] |
+//! | 8 | body length |
+//! | n | body |
+//! | 8 | checksum of the body |
+//!
+//! The body holds the [`SaveInfo`], the state hash at the saved tick, and
+//! the state: seed, tick, map, entity counters, every storage, the economy,
+//! intel (grids run-length encoded), match state, events queued for the
+//! next tick, and the commands still to apply. Everything is
+//! little-endian at fixed width, with floats as their bit patterns.
+//!
+//! A generated map is stored as its [`MapSpec`] and generated again on
+//! load; any other map is stored sample by sample. Derived data (the
+//! navigation grid, spatial grids and flow-field cache) is rebuilt, not
+//! stored. Loading checks the checksum, the type IDs and owners, the
+//! state's invariants and finally the state hash, and refuses the file if
+//! any check fails.
+
+use std::sync::Arc;
+
+use crate::codec::{
+    DecodeError, Persist, Reader, Writer, checksum, persist_enum, persist_struct, rle_decode,
+    rle_encode,
+};
+use crate::commands::{Command, CommandKind, CommandLog};
+use crate::defeat::{MatchResult, MatchState, PlayerStatus};
+use crate::economy::{Economy, MAX_PLAYERS, PlayerEconomy};
+use crate::engineers::{Active, Job, Work};
+use crate::events::{Event, EventKind, EventQueue, NewProjectile};
+use crate::factories::{FactoryGroup, FactoryGroups};
+use crate::groups::{Group, Groups, Route};
+use crate::heightmap::Heightmap;
+use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
+use crate::map::{MapInfo, generate_skirmish_map};
+use crate::math::{Vec2, Vec3};
+use crate::nav::{FlowTarget, NavGrid, Path, RouteStep};
+use crate::projectiles::{Projectiles, WeaponRef, WeaponSource};
+use crate::sim::{Sim, Stats};
+use crate::slots::{Slot, SlotTable};
+use crate::structure_types::StructureTypeId;
+use crate::structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
+use crate::unit_types::{Layer, UnitTypeId};
+use crate::units::{Combat, EntityId, MoveState, Order, Target, UnitHandle, Units, WeaponState};
+use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
+
+/// The first bytes of every save file.
+pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
+
+/// The save format version. Files of another version are refused.
+pub const SAVE_VERSION: u32 = 1;
+
+/// Magic, version and body length.
+const HEADER_LEN: usize = 8 + 4 + 8;
+
+/// How to generate a match's map again. A simulation that knows its
+/// spec saves the spec instead of every height sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapSpec {
+    /// [`generate_skirmish_map`].
+    Skirmish {
+        seed: u64,
+        samples: u32,
+        players: u8,
+    },
+    /// [`Heightmap::generate_test_map`], with starts and deposits of the
+    /// caller's.
+    TestMap { seed: u64, cols: u32, rows: u32 },
+    /// [`Heightmap::flat`], with starts and deposits of the caller's.
+    Flat { cols: u32, rows: u32 },
+}
+
+impl MapSpec {
+    /// Generates the map.
+    pub fn build(&self) -> (Heightmap, MapInfo) {
+        match *self {
+            Self::Skirmish {
+                seed,
+                samples,
+                players,
+            } => generate_skirmish_map(seed, samples, usize::from(players)),
+            Self::TestMap { seed, cols, rows } => (
+                Heightmap::generate_test_map(seed, cols, rows),
+                MapInfo::default(),
+            ),
+            Self::Flat { cols, rows } => (Heightmap::flat(cols, rows), MapInfo::default()),
+        }
+    }
+
+    /// Whether the spec is one [`build`](Self::build) accepts, so that a
+    /// corrupt file cannot make it panic or allocate without bound.
+    fn is_sane(&self) -> bool {
+        let side = |n: u32| (2..=8_001).contains(&n);
+        match *self {
+            Self::Skirmish {
+                samples, players, ..
+            } => side(samples) && samples >= 101 && (2..=8).contains(&players),
+            Self::TestMap { cols, rows, .. } | Self::Flat { cols, rows } => {
+                side(cols) && side(rows)
+            }
+        }
+    }
+}
+
+/// Who plays a side, for the program that loads a save or replay. The
+/// simulation does not read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Controller {
+    /// A person at the client.
+    Human,
+    /// The client's scripted demo driver.
+    Script,
+    /// An AI player of a difficulty level: 0 easy, 1 normal, 2 hard.
+    Ai { level: u8 },
+    /// Nobody: the side gets no commands.
+    None,
+}
+
+/// What a save says about the match besides its state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaveInfo {
+    /// A short description, such as "skirmish, 1 AI player".
+    pub label: String,
+    /// Who plays each side, by player number.
+    pub controllers: Vec<Controller>,
+}
+
+/// Why a save could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    Io(std::io::Error),
+    /// The file does not start with the expected magic.
+    NotASave,
+    /// The file is of another format version.
+    Version {
+        found: u32,
+        expected: u32,
+    },
+    /// The file is shorter than its header says.
+    Truncated,
+    /// The body does not match its checksum: the file is corrupt.
+    Checksum,
+    /// The body could not be decoded.
+    Decode(DecodeError),
+    /// The map could not be rebuilt as it was.
+    Map(String),
+    /// The decoded state breaks the simulation's rules.
+    Invalid(String),
+    /// The rebuilt state hashes differently from the state that was
+    /// saved.
+    Hash {
+        stored: u64,
+        computed: u64,
+    },
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "cannot read the file: {e}"),
+            Self::NotASave => write!(f, "not a Strategos file of the expected kind"),
+            Self::Version { found, expected } => write!(
+                f,
+                "format version {found}, but this build reads version {expected}"
+            ),
+            Self::Truncated => write!(f, "the file is truncated"),
+            Self::Checksum => write!(f, "the file is corrupt: checksum mismatch"),
+            Self::Decode(e) => write!(f, "the file is corrupt: {e}"),
+            Self::Map(e) => write!(f, "the map cannot be rebuilt: {e}"),
+            Self::Invalid(e) => write!(f, "the saved state is invalid: {e}"),
+            Self::Hash { stored, computed } => write!(
+                f,
+                "the loaded state hashes to {computed:016x}, but was saved as {stored:016x}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<DecodeError> for LoadError {
+    fn from(e: DecodeError) -> Self {
+        Self::Decode(e)
+    }
+}
+
+impl From<std::io::Error> for LoadError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Wraps a body in a file: magic, version, length, body, checksum.
+pub(crate) fn frame(magic: [u8; 8], version: u32, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER_LEN + body.len() + 8);
+    out.extend_from_slice(&magic);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    out.extend_from_slice(body);
+    out.extend_from_slice(&checksum(body).to_le_bytes());
+    out
+}
+
+/// Checks a file's header and checksum, and returns its body.
+pub(crate) fn unframe(bytes: &[u8], magic: [u8; 8], version: u32) -> Result<&[u8], LoadError> {
+    if bytes.len() < 8 || bytes[..8] != magic {
+        return Err(LoadError::NotASave);
+    }
+    if bytes.len() < HEADER_LEN {
+        return Err(LoadError::Truncated);
+    }
+    let found = u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes"));
+    if found != version {
+        return Err(LoadError::Version {
+            found,
+            expected: version,
+        });
+    }
+    let len = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
+    let rest = &bytes[HEADER_LEN..];
+    if len > rest.len() as u64 || rest.len() as u64 - len < 8 {
+        return Err(LoadError::Truncated);
+    }
+    let len = len as usize;
+    if rest.len() != len + 8 {
+        return Err(LoadError::Decode(DecodeError {
+            offset: HEADER_LEN + len + 8,
+            what: "trailing bytes after the checksum".into(),
+        }));
+    }
+    let body = &rest[..len];
+    let sum = u64::from_le_bytes(rest[len..].try_into().expect("8 bytes"));
+    if checksum(body) != sum {
+        return Err(LoadError::Checksum);
+    }
+    Ok(body)
+}
+
+impl Sim {
+    /// Records how to generate this match's map again, so that saves and
+    /// replays store the spec instead of the heights. The spec must give
+    /// this simulation's heightmap and map info; loading checks that it
+    /// does.
+    pub fn set_map_spec(&mut self, spec: MapSpec) {
+        self.map_spec = Some(spec);
+    }
+
+    pub fn map_spec(&self) -> Option<MapSpec> {
+        self.map_spec
+    }
+
+    /// The whole state as a save file, with `info` about the match.
+    pub fn save(&self, info: &SaveInfo) -> Vec<u8> {
+        let mut w = Writer::new();
+        info.put(&mut w);
+        w.u64(self.state_hash());
+        w.u64(self.seed);
+        w.u32(self.tick);
+        // The map.
+        self.map_spec.put(&mut w);
+        w.u64(self.heightmap.digest());
+        if self.map_spec.is_none() {
+            let hm = &self.heightmap;
+            w.u32(hm.cols());
+            w.u32(hm.rows());
+            let bytes: Vec<u8> = hm.heights().iter().flat_map(|h| h.to_le_bytes()).collect();
+            rle_encode(&bytes, &mut w);
+        }
+        self.map_info.put(&mut w);
+        // The state.
+        w.u64(self.next_entity_id);
+        self.stats.put(&mut w);
+        self.units.put(&mut w);
+        self.structures.put(&mut w);
+        self.groups.put(&mut w);
+        self.projectiles.put(&mut w);
+        self.wrecks.put(&mut w);
+        self.economy.put(&mut w);
+        self.factory_groups.put(&mut w);
+        self.intel.put(&mut w);
+        self.match_state.put(&mut w);
+        self.events.events.put(&mut w);
+        // Commands still to apply; the past is not needed to go on.
+        let log = self.log.as_slice();
+        let start = log.partition_point(|c| c.tick < self.tick);
+        log[start..].to_vec().put(&mut w);
+        frame(SAVE_MAGIC, SAVE_VERSION, &w.buf)
+    }
+
+    /// Loads a save file. If `reuse` is given and has the same map, its
+    /// heightmap and map info are shared instead of generated again.
+    pub fn load(bytes: &[u8], reuse: Option<&Sim>) -> Result<(Sim, SaveInfo), LoadError> {
+        let body = unframe(bytes, SAVE_MAGIC, SAVE_VERSION)?;
+        let mut r = Reader::new(body);
+        let info = SaveInfo::get(&mut r)?;
+        let stored_hash = r.u64()?;
+        let seed = r.u64()?;
+        let tick = r.u32()?;
+        let map_spec = Option::<MapSpec>::get(&mut r)?;
+        let digest = r.u64()?;
+        let raw = match map_spec {
+            Some(_) => None,
+            None => {
+                let cols = r.u32()?;
+                let rows = r.u32()?;
+                let bytes = rle_decode(&mut r)?;
+                let n = cols as usize * rows as usize;
+                if cols < 2 || rows < 2 || bytes.len() != 2 * n {
+                    return Err(LoadError::Map(format!(
+                        "{} bytes of heights for {cols} × {rows} samples",
+                        bytes.len()
+                    )));
+                }
+                let heights = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| u16::from_le_bytes(*b))
+                    .collect();
+                Some(Heightmap::from_raw(cols, rows, heights))
+            }
+        };
+        let map_info = MapInfo::get(&mut r)?;
+        let (heightmap, map_info) = rebuild_map(map_spec, raw, digest, map_info, reuse)?;
+
+        let mut sim = Sim::with_map(seed, heightmap, map_info);
+        sim.map_spec = map_spec;
+        sim.tick = tick;
+        sim.next_entity_id = r.u64()?;
+        sim.stats = Stats::get(&mut r)?;
+        sim.units = Units::get(&mut r)?;
+        sim.structures = Structures::get(&mut r)?;
+        sim.groups = <Groups as Persist>::get(&mut r)?;
+        sim.projectiles = Projectiles::get(&mut r)?;
+        sim.wrecks = Wrecks::get(&mut r)?;
+        sim.economy = Economy::get(&mut r)?;
+        sim.factory_groups = <FactoryGroups as Persist>::get(&mut r)?;
+        sim.intel = Intel::get(&mut r)?;
+        sim.match_state = MatchState::get(&mut r)?;
+        sim.events = EventQueue {
+            events: Vec::get(&mut r)?,
+        };
+        let pending = Vec::<Command>::get(&mut r)?;
+        if r.remaining() != 0 {
+            return Err(r.error("bytes left over after the state").into());
+        }
+        if pending
+            .windows(2)
+            .any(|w| w[0].sort_key() > w[1].sort_key())
+            || pending.first().is_some_and(|c| c.tick < tick)
+        {
+            return Err(LoadError::Invalid("pending commands out of order".into()));
+        }
+        sim.log = CommandLog { commands: pending };
+
+        sim.validate().map_err(LoadError::Invalid)?;
+        let footprints = sim.structures.footprint.clone();
+        sim.nav = NavGrid::with_structures(&sim.heightmap, &footprints);
+        sim.check_invariants().map_err(LoadError::Invalid)?;
+        sim.rebuild_structure_grid();
+        let u = &sim.units;
+        sim.spatial.rebuild(&u.prev_pos, &u.unit_type, &u.owner);
+
+        let computed = sim.state_hash();
+        if computed != stored_hash {
+            return Err(LoadError::Hash {
+                stored: stored_hash,
+                computed,
+            });
+        }
+        Ok((sim, info))
+    }
+
+    /// Checks what [`Sim::check_invariants`] assumes: every type ID
+    /// known, every owner a player, footprints and the intel grid sized
+    /// for the map, and slot tables that agree with their columns.
+    fn validate(&self) -> Result<(), String> {
+        let unit = |t: UnitTypeId| t.get().is_some();
+        let structure = |t: StructureTypeId| t.get().is_some();
+        let player = |p: u8| usize::from(p) < MAX_PLAYERS;
+        let (cols, rows) = (self.heightmap.cols() - 1, self.heightmap.rows() - 1);
+        let on_map = |f: &Footprint| {
+            f.w > 0
+                && f.h > 0
+                && u64::from(f.x0) + u64::from(f.w) <= u64::from(cols)
+                && u64::from(f.y0) + u64::from(f.h) <= u64::from(rows)
+        };
+        let u = &self.units;
+        u.check_invariants()?;
+        if !u.owner.iter().all(|&o| player(o)) {
+            return Err("a unit has an unknown owner".into());
+        }
+        for w in &u.work {
+            for j in &w.jobs {
+                if let Job::Build { stype, footprint } = j
+                    && (!structure(*stype) || !on_map(footprint))
+                {
+                    return Err(format!("an engineer builds {stype:?} on {footprint:?}"));
+                }
+            }
+        }
+        let s = &self.structures;
+        s.slots.check(&s.slot)?;
+        let lens = [
+            s.owner.len(),
+            s.footprint.len(),
+            s.stype.len(),
+            s.z.len(),
+            s.health.len(),
+            s.build.len(),
+            s.upgrade.len(),
+            s.factory.len(),
+            s.combat.len(),
+            s.shield.len(),
+        ];
+        if lens.iter().any(|&l| l != s.len()) {
+            return Err(format!("structure column lengths {lens:?} differ"));
+        }
+        for j in 0..s.len() {
+            if !structure(s.stype[j]) || !player(s.owner[j]) || !on_map(&s.footprint[j]) {
+                return Err(format!("structure {j} is not valid"));
+            }
+            if s.factory[j].current.is_some_and(|t| !unit(t)) {
+                return Err(format!("factory {j} builds an unknown type"));
+            }
+        }
+        // Structures may not overlap: the navigation grid holds one flag
+        // per cell.
+        let mut fps = s.footprint.clone();
+        fps.sort_unstable_by_key(|f| (f.y0, f.x0));
+        for (i, a) in fps.iter().enumerate() {
+            if fps[i + 1..].iter().any(|b| a.overlaps(b)) {
+                return Err(format!("structures overlap at {a:?}"));
+            }
+        }
+        for g in &self.factory_groups.list {
+            if !player(g.owner) || !g.queue.iter().all(|&t| unit(t)) {
+                return Err(format!("factory group {} is not valid", g.id));
+            }
+        }
+        for g in &self.groups.list {
+            if !player(g.owner) {
+                return Err(format!("group {} has an unknown owner", g.id));
+            }
+        }
+        let p = &self.projectiles;
+        let lens = [
+            p.owner.len(),
+            p.weapon.len(),
+            p.origin.len(),
+            p.vel.len(),
+            p.pos.len(),
+            p.prev_pos.len(),
+            p.age.len(),
+            p.target.len(),
+        ];
+        if lens.iter().any(|&l| l != p.len()) {
+            return Err(format!("projectile column lengths {lens:?} differ"));
+        }
+        if !p.weapon.iter().all(|w| w.get().is_some()) || !p.owner.iter().all(|&o| player(o)) {
+            return Err("a projectile has an unknown weapon or owner".into());
+        }
+        let w = &self.wrecks;
+        let lens = [
+            w.slot.len(),
+            w.pos.len(),
+            w.heading.len(),
+            w.source.len(),
+            w.mass.len(),
+        ];
+        if lens.iter().any(|&l| l != w.len()) {
+            return Err(format!("wreck column lengths {lens:?} differ"));
+        }
+        w.slots.check(&w.slot)?;
+        if !w.source.iter().all(|s| s.max_mass().is_some()) {
+            return Err("a wreck has an unknown source".into());
+        }
+        let fresh = Intel::new(self.heightmap.extent());
+        let i = &self.intel;
+        if (i.cols, i.rows, i.players.len()) != (fresh.cols, fresh.rows, MAX_PLAYERS) {
+            return Err("the intel grid does not fit the map".into());
+        }
+        for (k, pi) in i.players.iter().enumerate() {
+            if !pi.cells.is_empty() && grid_digest(&pi.cells, i.cols) != pi.digest {
+                return Err(format!("player {k}'s intel grid does not match its digest"));
+            }
+            for g in &pi.ghosts {
+                if !structure(g.stype) || !player(g.owner) {
+                    return Err(format!("player {k} remembers {g:?}"));
+                }
+            }
+        }
+        for e in &self.events.events {
+            let ok = match &e.kind {
+                EventKind::Spawn {
+                    owner, unit_type, ..
+                } => player(*owner) && unit(*unit_type),
+                EventKind::SpawnProjectile(p) => player(p.owner) && p.weapon.get().is_some(),
+                EventKind::PlaceStructure {
+                    owner,
+                    stype,
+                    footprint,
+                    ..
+                } => player(*owner) && structure(*stype) && on_map(footprint),
+                _ => true,
+            };
+            if !ok {
+                return Err(format!("a queued event is not valid: {e:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The map of a save: generated from its spec, shared with `reuse`, or
+/// as stored. Its digest must match the saved one.
+fn rebuild_map(
+    spec: Option<MapSpec>,
+    raw: Option<Heightmap>,
+    digest: u64,
+    info: MapInfo,
+    reuse: Option<&Sim>,
+) -> Result<(Arc<Heightmap>, Arc<MapInfo>), LoadError> {
+    if let Some(r) = reuse
+        && r.heightmap.digest() == digest
+        && *r.map_info == info
+    {
+        return Ok((Arc::clone(&r.heightmap), Arc::clone(&r.map_info)));
+    }
+    let (heightmap, built_info) = match (spec, raw) {
+        (Some(spec), _) => {
+            if !spec.is_sane() {
+                return Err(LoadError::Map(format!("unusable map spec {spec:?}")));
+            }
+            let (h, i) = spec.build();
+            // Only skirmish maps generate their starts and deposits; the
+            // others take them from the save.
+            let generated = matches!(spec, MapSpec::Skirmish { .. });
+            (h, generated.then_some(i))
+        }
+        (None, Some(h)) => (h, None),
+        (None, None) => unreachable!("a save holds a spec or the heights"),
+    };
+    if heightmap.digest() != digest {
+        return Err(LoadError::Map(format!(
+            "the heightmap digests to {:016x}, but was saved as {digest:016x}",
+            heightmap.digest()
+        )));
+    }
+    if built_info.is_some_and(|b| b != info) {
+        return Err(LoadError::Map(
+            "the generated starts and deposits differ from the saved ones".into(),
+        ));
+    }
+    Ok((Arc::new(heightmap), Arc::new(info)))
+}
+
+// ---- Encodings -----------------------------------------------------------
+
+persist_enum!(MapSpec {
+    0 => Skirmish { seed: a, samples: b, players: c },
+    1 => TestMap { seed: a, cols: b, rows: c },
+    2 => Flat { cols: a, rows: b },
+});
+persist_enum!(Controller {
+    0 => Human {},
+    1 => Script {},
+    2 => Ai { level: a },
+    3 => None {},
+});
+persist_struct!(SaveInfo { label, controllers });
+persist_struct!(MapInfo { starts, deposits });
+
+persist_struct!(Vec2 { x, y });
+persist_struct!(Vec3 { x, y, z });
+persist_struct!(EntityId { 0 });
+persist_struct!(UnitTypeId { 0 });
+persist_struct!(StructureTypeId { 0 });
+persist_struct!(UnitHandle { index, generation });
+persist_struct!(StructureHandle { index, generation });
+persist_struct!(WreckHandle { index, generation });
+persist_struct!(Footprint { x0, y0, w, h });
+persist_enum!(Layer {
+    0 => Land {},
+    1 => Air {},
+});
+persist_enum!(Target {
+    0 => Unit { 0: a },
+    1 => Structure { 0: a },
+});
+persist_enum!(Order {
+    0 => Move {},
+    1 => AttackMove {},
+    2 => Attack { 0: a },
+});
+
+persist_struct!(Stats {
+    spawned,
+    died,
+    structures_placed,
+    structures_removed,
+    structures_destroyed,
+    wrecks_created,
+    wrecks_removed,
+    produced,
+    shots,
+    shots_done,
+});
+
+persist_struct!(Slot { generation, dense });
+persist_struct!(SlotTable { slots, free });
+
+persist_struct!(MoveState {
+    group,
+    route,
+    step,
+    flags,
+    stuck
+});
+persist_struct!(WeaponState {
+    target,
+    reload,
+    beam
+});
+persist_struct!(Combat { weapons, engaged });
+persist_enum!(Job {
+    0 => Build { stype: a, footprint: b },
+    1 => Repair { 0: a },
+    2 => Reclaim { 0: a },
+    3 => AreaReclaim { centre: a, radius: b, current: c },
+    4 => PatrolReclaim { a: a, b: b, outbound: c, current: d },
+});
+persist_enum!(Active {
+    0 => None {},
+    1 => Build { 0: a },
+    2 => Repair { 0: a },
+    3 => Reclaim { 0: a },
+});
+persist_struct!(Work {
+    jobs,
+    active,
+    goal,
+    tries
+});
+persist_struct!(Units {
+    id,
+    slot,
+    pos,
+    prev_pos,
+    heading,
+    speed,
+    target,
+    dest,
+    owner,
+    unit_type,
+    mv,
+    health,
+    order,
+    combat,
+    work,
+    slots,
+});
+
+persist_struct!(Factory {
+    group,
+    current,
+    progress,
+    rally,
+    upgrade_pending,
+});
+persist_struct!(ShieldState { hp, down });
+persist_struct!(Structures {
+    id,
+    slot,
+    owner,
+    footprint,
+    stype,
+    z,
+    health,
+    build,
+    upgrade,
+    factory,
+    combat,
+    shield,
+    slots,
+});
+
+persist_enum!(FlowTarget {
+    0 => Span { edge: a, lo: b, hi: c },
+    1 => Cell { 0: a },
+});
+persist_struct!(RouteStep { sector, target });
+persist_struct!(Path { goal, steps });
+persist_struct!(Route {
+    class,
+    sector,
+    region,
+    path
+});
+persist_struct!(Group {
+    id,
+    owner,
+    layer,
+    goal,
+    heading,
+    speed,
+    attack,
+    routes,
+});
+persist_struct!(Groups { list, next_id });
+
+persist_enum!(WeaponSource {
+    0 => Unit { 0: a },
+    1 => Structure { 0: a },
+});
+persist_struct!(WeaponRef { source, slot });
+persist_struct!(Projectiles {
+    id,
+    owner,
+    weapon,
+    origin,
+    vel,
+    pos,
+    prev_pos,
+    age,
+    target,
+});
+
+persist_enum!(WreckSource {
+    0 => Unit { 0: a },
+    1 => Structure { 0: a },
+});
+persist_struct!(Wrecks {
+    id,
+    slot,
+    pos,
+    heading,
+    source,
+    mass,
+    slots
+});
+
+persist_struct!(PlayerEconomy {
+    mass,
+    energy,
+    mass_capacity,
+    energy_capacity,
+    mass_income,
+    energy_income,
+    mass_demand,
+    energy_demand,
+    mass_expense,
+    energy_expense,
+    efficiency,
+    energy_upkeep,
+    upkeep_paid,
+    units,
+    structures,
+});
+persist_struct!(Economy {
+    players,
+    multiplier
+});
+persist_struct!(FactoryGroup {
+    id,
+    owner,
+    queue,
+    repeat
+});
+persist_struct!(FactoryGroups { list, next_id });
+
+persist_struct!(Ghost {
+    id,
+    structure,
+    owner,
+    stype,
+    footprint,
+    z,
+    health,
+    build,
+});
+
+impl Persist for PlayerIntel {
+    fn put(&self, w: &mut Writer) {
+        rle_encode(&self.cells, w);
+        self.ghosts.put(w);
+        w.u64(self.digest);
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            cells: rle_decode(r)?,
+            ghosts: Persist::get(r)?,
+            digest: r.u64()?,
+        })
+    }
+}
+
+impl Persist for Intel {
+    fn put(&self, w: &mut Writer) {
+        w.u32(self.cols);
+        w.u32(self.rows);
+        self.players.put(w);
+    }
+    fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let cols = r.u32()?;
+        let rows = r.u32()?;
+        let players: Vec<PlayerIntel> = Persist::get(r)?;
+        Ok(Self {
+            cols,
+            rows,
+            sources: vec![Vec::new(); players.len()],
+            players,
+        })
+    }
+}
+
+persist_struct!(PlayerStatus {
+    commanders,
+    in_match,
+    defeated
+});
+persist_struct!(MatchResult { tick, winner });
+persist_struct!(MatchState { players, result });
+
+persist_struct!(NewProjectile {
+    owner,
+    weapon,
+    origin,
+    vel,
+    target
+});
+persist_enum!(EventKind {
+    0 => Spawn { owner: a, unit_type: b, pos: c, rally: d },
+    1 => Death { unit: a },
+    2 => Damage { unit: a, amount: b },
+    3 => SpawnProjectile { 0: a },
+    4 => PlaceStructure { owner: a, stype: b, footprint: c, complete: d, engineer: e },
+    5 => RemoveStructure { structure: a, refund: b },
+    6 => DamageStructure { structure: a, amount: b },
+    7 => DestroyStructure { structure: a },
+    8 => DamageShield { structure: a, amount: b },
+    9 => RemoveWreck { wreck: a },
+});
+persist_struct!(Event {
+    target,
+    source,
+    seq,
+    kind
+});
+
+persist_enum!(CommandKind {
+    0 => Move { units: a, target: b },
+    1 => AttackMove { units: a, target: b },
+    2 => Attack { units: a, target: b },
+    3 => Stop { units: a },
+    4 => Build { units: a, structure_type: b, pos: c, queue: d },
+    5 => Repair { units: a, target: b, queue: c },
+    6 => Reclaim { units: a, wreck: b, queue: c },
+    7 => AreaReclaim { units: a, centre: b, radius: c, queue: d },
+    8 => PatrolReclaim { units: a, to: b, queue: c },
+    9 => QueueUnits { factories: a, unit_type: b, count: c },
+    10 => DequeueUnits { factories: a, unit_type: b, count: c },
+    11 => SetRepeat { factories: a, repeat: b },
+    12 => GroupFactories { factories: a },
+    13 => JoinGroup { factories: a, group_of: b },
+    14 => LeaveGroup { factories: a },
+    15 => SetRally { structures: a, pos: b },
+    16 => Upgrade { structures: a },
+    17 => Cancel { structures: a },
+    18 => DebugStructure { structure_type: a, pos: b },
+    19 => DebugSpawn { pos: a, unit_type: b },
+    20 => DebugKill { units: a },
+    21 => DebugPlaceStructure { pos: a, size: b },
+    22 => DebugRemoveStructure { structures: a },
+});
+persist_struct!(Command {
+    tick,
+    player,
+    seq,
+    kind
+});
+
+/// Encodes commands, for replays.
+pub(crate) fn put_commands(cmds: &[Command], w: &mut Writer) {
+    w.len(cmds.len());
+    for c in cmds {
+        c.put(w);
+    }
+}
+
+pub(crate) fn get_commands(r: &mut Reader<'_>) -> Result<Vec<Command>, DecodeError> {
+    Vec::<Command>::get(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::TICK_RATE_HZ;
+
+    const SPEC: MapSpec = MapSpec::Skirmish {
+        seed: 11,
+        samples: 201,
+        players: 2,
+    };
+
+    /// A small match with fighting, building and a commander that dies:
+    /// two commanders, an army each that meets in the middle, and some
+    /// structures.
+    fn small_match(ticks: u32) -> Sim {
+        let (map, info) = SPEC.build();
+        let mut sim = Sim::new_match(11, Arc::new(map), Arc::new(info), 2);
+        sim.set_map_spec(SPEC);
+        sim.set_income_multiplier(1, 1.5);
+        let starts = sim.map_info().starts.clone();
+        let mut seq = 0;
+        let mut push = |sim: &mut Sim, tick: u32, player: u8, kind: CommandKind| {
+            seq += 1;
+            sim.insert_command(Command {
+                tick,
+                player,
+                seq,
+                kind,
+            })
+            .unwrap();
+        };
+        let mid = sim.heightmap().extent() * 0.5;
+        for (p, &s) in starts.iter().enumerate() {
+            let p = p as u8;
+            for k in 0..12 {
+                let t = [
+                    UnitTypeId::LIGHT_TANK,
+                    UnitTypeId::LIGHT_ARTILLERY,
+                    UnitTypeId::GUNSHIP,
+                ][k % 3];
+                let pos = (s + mid) * 0.5 + Vec2::new(k as f32 * 8.0 - 48.0, 0.0);
+                push(
+                    &mut sim,
+                    1,
+                    p,
+                    CommandKind::DebugSpawn { pos, unit_type: t },
+                );
+            }
+            push(
+                &mut sim,
+                2,
+                p,
+                CommandKind::DebugStructure {
+                    structure_type: StructureTypeId::LAND_FACTORY_T1,
+                    pos: s + Vec2::new(0.0, 160.0),
+                },
+            );
+        }
+        for p in 0..2u8 {
+            // Units are spawned in order, after the two commanders.
+            let units = (0..12)
+                .map(|k| UnitHandle {
+                    index: 2 + u32::from(p) * 12 + k,
+                    generation: 0,
+                })
+                .collect();
+            push(
+                &mut sim,
+                5,
+                p,
+                CommandKind::AttackMove { units, target: mid },
+            );
+        }
+        for _ in 0..ticks {
+            sim.tick();
+        }
+        sim
+    }
+
+    fn reframe(body: &[u8]) -> Vec<u8> {
+        frame(SAVE_MAGIC, SAVE_VERSION, body)
+    }
+
+    #[test]
+    fn round_trip_is_exact_and_continues_alike() {
+        let info = SaveInfo {
+            label: "test".into(),
+            controllers: vec![Controller::Human, Controller::Ai { level: 2 }],
+        };
+        // Save mid-fight: shots in flight and the first deaths.
+        let mut a = small_match(0);
+        while a.current_tick() < 60 * TICK_RATE_HZ
+            && (a.stats().died == 0 || a.projectiles().is_empty())
+        {
+            a.tick();
+        }
+        let st = a.stats();
+        assert!(
+            st.shots > 0 && st.died > 0 && !a.projectiles().is_empty(),
+            "{st:?}"
+        );
+        assert_eq!(a.structures().len(), 2);
+        let bytes = a.save(&info);
+        let (mut b, back) = Sim::load(&bytes, None).unwrap();
+        assert_eq!(back, info);
+        assert_eq!(b.state_hash(), a.state_hash());
+        assert_eq!(b.save(&info), bytes, "a loaded save saves the same bytes");
+        // Sharing the map gives the same state.
+        let (c, _) = Sim::load(&bytes, Some(&a)).unwrap();
+        assert!(Arc::ptr_eq(&c.heightmap, &a.heightmap));
+        for _ in 0..200 {
+            assert_eq!(a.tick(), b.tick());
+        }
+    }
+
+    #[test]
+    fn raw_maps_round_trip() {
+        let map = Arc::new(Heightmap::generate_test_map(3, 65, 81));
+        let mut a = Sim::new(3, map);
+        a.insert_command(Command {
+            tick: 0,
+            player: 0,
+            seq: 0,
+            kind: CommandKind::DebugSpawn {
+                pos: Vec2::new(100.0, 100.0),
+                unit_type: UnitTypeId::SCOUT,
+            },
+        })
+        .unwrap();
+        a.tick();
+        let bytes = a.save(&SaveInfo::default());
+        let (b, _) = Sim::load(&bytes, None).unwrap();
+        assert_eq!(b.heightmap().heights(), a.heightmap().heights());
+        assert_eq!(b.state_hash(), a.state_hash());
+    }
+
+    #[test]
+    fn bad_files_are_refused() {
+        let sim = small_match(100);
+        let bytes = sim.save(&SaveInfo::default());
+        let load = |b: &[u8]| Sim::load(b, Some(&sim));
+        assert!(load(&bytes).is_ok());
+        assert!(matches!(load(b"STRGRPLY"), Err(LoadError::NotASave)));
+        assert!(matches!(load(&[]), Err(LoadError::NotASave)));
+        // Truncated anywhere.
+        for n in [
+            8,
+            12,
+            19,
+            20,
+            21,
+            bytes.len() / 2,
+            bytes.len() - 9,
+            bytes.len() - 1,
+        ] {
+            let e = load(&bytes[..n]).unwrap_err();
+            assert!(matches!(e, LoadError::Truncated), "{n}: {e}");
+        }
+        // Another version.
+        let mut v = bytes.clone();
+        v[8..12].copy_from_slice(&(SAVE_VERSION + 1).to_le_bytes());
+        assert!(matches!(
+            load(&v),
+            Err(LoadError::Version { found, expected }) if found == SAVE_VERSION + 1
+                && expected == SAVE_VERSION
+        ));
+        // Any flipped byte in the body or checksum.
+        for k in (HEADER_LEN..bytes.len()).step_by(41) {
+            let mut c = bytes.clone();
+            c[k] ^= 0x5A;
+            assert!(matches!(load(&c), Err(LoadError::Checksum)), "byte {k}");
+        }
+        // Flipped bytes behind a valid checksum are refused by decoding,
+        // validation or the hash, and never panic.
+        let body = &bytes[HEADER_LEN..bytes.len() - 8];
+        let mut refused = 0;
+        let mut tried = 0;
+        for k in (0..body.len()).step_by(13) {
+            let mut c = body.to_vec();
+            c[k] ^= 0xFF;
+            tried += 1;
+            if load(&reframe(&c)).is_err() {
+                refused += 1;
+            }
+        }
+        // Only the label, controllers, queued events and pending commands
+        // lie outside the hash.
+        assert!(refused * 100 >= tried * 95, "{refused} of {tried}");
+        // A tampered state with a fixed-up checksum fails the hash check.
+        let mut c = body.to_vec();
+        let at = c.len() - 200;
+        c[at] ^= 1;
+        assert!(load(&reframe(&c)).is_err());
+    }
+
+    #[test]
+    fn command_kinds_round_trip() {
+        let u = vec![UnitHandle {
+            index: 3,
+            generation: 1,
+        }];
+        let s = vec![StructureHandle {
+            index: 4,
+            generation: 2,
+        }];
+        let p = Vec2::new(1.5, -2.0);
+        let kinds = vec![
+            CommandKind::Move {
+                units: u.clone(),
+                target: p,
+            },
+            CommandKind::Attack {
+                units: u.clone(),
+                target: Target::Structure(s[0]),
+            },
+            CommandKind::Build {
+                units: u.clone(),
+                structure_type: StructureTypeId(3),
+                pos: p,
+                queue: true,
+            },
+            CommandKind::AreaReclaim {
+                units: u.clone(),
+                centre: p,
+                radius: f32::INFINITY,
+                queue: false,
+            },
+            CommandKind::JoinGroup {
+                factories: s.clone(),
+                group_of: s[0],
+            },
+            CommandKind::DebugSpawn {
+                pos: Vec2::new(f32::NAN, 0.0),
+                unit_type: UnitTypeId(250),
+            },
+            CommandKind::DebugRemoveStructure { structures: s },
+        ];
+        let cmds: Vec<Command> = kinds
+            .into_iter()
+            .enumerate()
+            .map(|(k, kind)| Command {
+                tick: k as u32,
+                player: 1,
+                seq: 0,
+                kind,
+            })
+            .collect();
+        let mut w = Writer::new();
+        put_commands(&cmds, &mut w);
+        let back = get_commands(&mut Reader::new(&w.buf)).unwrap();
+        // NaN is not equal to itself: compare encodings.
+        let mut w2 = Writer::new();
+        put_commands(&back, &mut w2);
+        assert_eq!(w.buf, w2.buf);
+        assert_eq!(back.len(), cmds.len());
+    }
+}

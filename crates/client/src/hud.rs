@@ -1,5 +1,5 @@
-//! Heads-up display, time controls, and the banner that announces the end
-//! of the match.
+//! Heads-up display, time controls, the replay and save status line, and
+//! the banner that announces the end of the match.
 
 use std::fmt::Write;
 
@@ -19,16 +19,27 @@ use sim::UNIT_CAP;
 /// Simulation speeds that `+` and `-` step through.
 const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 4.0, 8.0];
 const NORMAL_SPEED: usize = 1;
+/// Ticks that `[` and `]` seek a replay by: 30 s.
+const SEEK_TICKS: u32 = 300;
+/// How long a notice stays on the status line, in seconds.
+const NOTICE_SECS: f32 = 5.0;
 
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Speed(NORMAL_SPEED))
-            .add_systems(Startup, (spawn_hud, spawn_banner))
+            .add_systems(Startup, (spawn_hud, spawn_banner, spawn_status))
             .add_systems(
                 Update,
-                (time_controls, toggle_hud, update_hud, update_banner).chain(),
+                (
+                    time_controls,
+                    toggle_hud,
+                    update_hud,
+                    update_banner,
+                    update_status,
+                )
+                    .chain(),
             );
     }
 }
@@ -113,7 +124,9 @@ fn spawn_hud(
                      right-click: move, attack, reclaim a wreck, repair, rally\n\
                      Q attack-move | R area reclaim | T reclaim patrol | Shift queues | \
                      Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel | \
-                     F5 vision and radar coverage | V viewpoint (spectator)",
+                     F5 vision and radar coverage | V viewpoint (spectator)\n\
+                     F6 save | F9 load | replays: [ and ] seek 30 s, Home restarts, \
+                     End skips to the end",
                 ),
                 font(12.0),
                 TextColor(Color::srgb(0.65, 0.65, 0.65)),
@@ -121,7 +134,9 @@ fn spawn_hud(
         });
 }
 
-/// Space pauses, `+` and `-` change speed, `.` steps one tick while paused.
+/// Space pauses, `+` and `-` change speed, `.` steps one tick while
+/// paused. In a replay, `[` and `]` seek 30 s, Home restarts and End skips
+/// to the end.
 fn time_controls(
     keys: Res<ButtonInput<KeyCode>>,
     mut virt: ResMut<Time<Virtual>>,
@@ -142,6 +157,136 @@ fn time_controls(
     }
     if keys.just_pressed(KeyCode::Period) && virt.is_paused() {
         game.step();
+    }
+    if game.is_replay() {
+        let tick = game.sim.current_tick();
+        let to = if keys.just_pressed(KeyCode::BracketLeft) {
+            Some(tick.saturating_sub(SEEK_TICKS))
+        } else if keys.just_pressed(KeyCode::BracketRight) {
+            Some(tick.saturating_add(SEEK_TICKS))
+        } else if keys.just_pressed(KeyCode::Home) {
+            Some(0)
+        } else if keys.just_pressed(KeyCode::End) {
+            Some(u32::MAX)
+        } else {
+            None
+        };
+        if let Some(to) = to {
+            game.seek(to);
+        }
+    }
+}
+
+/// The status line at the top right: replay progress, a divergence
+/// warning, and save and load notices.
+#[derive(Component)]
+struct StatusRoot;
+
+#[derive(Component)]
+struct StatusText;
+
+#[derive(Component)]
+struct WarningText;
+
+fn spawn_status(mut commands: Commands, control: Res<Control>) {
+    let rows = control.bar_rows() as f32;
+    let font = TextFont {
+        font_size: FontSize::Px(16.0),
+        ..default()
+    };
+    commands
+        .spawn((
+            StatusRoot,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(rows * BAR_ROW_PX + 14.0),
+                right: px(10),
+                padding: UiRect::all(px(8)),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::End,
+                row_gap: px(2),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+        ))
+        .with_children(|s| {
+            s.spawn((
+                Text::default(),
+                font.clone(),
+                TextColor(Color::WHITE),
+                StatusText,
+            ));
+            s.spawn((
+                Text::default(),
+                font,
+                TextColor(Color::srgb(1.0, 0.35, 0.3)),
+                WarningText,
+            ));
+        });
+}
+
+/// Minutes and seconds of game time at `tick`.
+fn clock(tick: u32) -> String {
+    let secs = tick / sim::TICK_RATE_HZ;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+fn update_status(
+    game: Res<Game>,
+    virt: Res<Time<Virtual>>,
+    mut root: Single<&mut Visibility, With<StatusRoot>>,
+    mut status: Single<&mut Text, (With<StatusText>, Without<WarningText>)>,
+    mut warning: Single<&mut Text, (With<WarningText>, Without<StatusText>)>,
+) {
+    let mut line = String::new();
+    let mut warn = String::new();
+    if let Some((start, end, divergence)) = game.replay_status() {
+        let tick = game.sim.current_tick();
+        let done = f64::from(tick - start) / f64::from((end - start).max(1));
+        let _ = write!(
+            line,
+            "REPLAY  {} / {}  ({:.0}%){}",
+            clock(tick),
+            clock(end),
+            done * 100.0,
+            if tick >= end {
+                "  END"
+            } else if virt.is_paused() {
+                "  PAUSED"
+            } else {
+                ""
+            }
+        );
+        if let Some(d) = divergence {
+            warn = format!(
+                "DIVERGED at tick {} ({}): this build does not reproduce the recording",
+                d.tick,
+                clock(d.tick)
+            );
+        }
+    }
+    if let Some((notice, at)) = &game.notice
+        && at.elapsed().as_secs_f32() < NOTICE_SECS
+    {
+        if !line.is_empty() {
+            line.push('\n');
+        }
+        line.push_str(notice);
+    }
+    let shown = if line.is_empty() && warn.is_empty() {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    if **root != shown {
+        **root = shown;
+    }
+    if status.0 != line {
+        status.0 = line;
+    }
+    if warning.0 != warn {
+        warning.0 = warn;
     }
 }
 
@@ -171,9 +316,11 @@ fn update_hud(
     for (mut t, &PlayerText(p)) in &mut players {
         let k = p.min(PLAYERS - 1);
         let who = match game.player_kind(p as u8) {
+            crate::PlayerKind::Human if game.is_replay() => " human".to_owned(),
             crate::PlayerKind::Human => " you".to_owned(),
             crate::PlayerKind::Ai(d) => format!(" AI {}", d.name()),
             crate::PlayerKind::Scripted => String::new(),
+            crate::PlayerKind::Idle => " idle".to_owned(),
         };
         let defeated = if game.sim.match_state().is_defeated(p as u8) {
             ", defeated"

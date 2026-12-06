@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod codec;
 pub mod combat;
 pub mod commands;
 pub mod defeat;
@@ -22,7 +23,9 @@ pub mod math;
 mod movement;
 pub mod nav;
 pub mod projectiles;
+pub mod replay;
 pub mod rng;
+pub mod save;
 pub mod sim;
 mod slots;
 pub mod spatial;
@@ -33,6 +36,7 @@ pub mod units;
 pub mod view;
 pub mod wrecks;
 
+pub use codec::DecodeError;
 pub use combat::{Beam, Impact};
 pub use commands::{Command, CommandKind, CommandLog, LateCommand};
 pub use defeat::{
@@ -50,6 +54,10 @@ pub use math::{Vec2, Vec3};
 pub use movement::CRUISE_ALTITUDE_M;
 pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
+pub use replay::{
+    Divergence, Playback, REPLAY_MAGIC, REPLAY_VERSION, Recorder, Replay, ReplayCheck,
+};
+pub use save::{Controller, LoadError, MapSpec, SAVE_MAGIC, SAVE_VERSION, SaveInfo};
 pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS, site_footprint};
 pub use structure_types::{
     STRUCTURE_CAP, STRUCTURE_TYPES, ShieldStats, StructureKind, StructureType, StructureTypeId,

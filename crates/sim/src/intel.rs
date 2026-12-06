@@ -170,21 +170,21 @@ pub struct Ghost {
 pub struct PlayerIntel {
     /// Flags per cell, row by row from the south. Empty until the player
     /// first has something on the map.
-    cells: Vec<u8>,
+    pub(crate) cells: Vec<u8>,
     /// Remembered enemy structures, sorted by ID.
-    ghosts: Vec<Ghost>,
+    pub(crate) ghosts: Vec<Ghost>,
     /// Digest of `cells` at the last rebuild.
-    digest: u64,
+    pub(crate) digest: u64,
 }
 
 /// Every player's intel.
 #[derive(Clone, Debug)]
 pub struct Intel {
-    cols: u32,
-    rows: u32,
-    players: Vec<PlayerIntel>,
+    pub(crate) cols: u32,
+    pub(crate) rows: u32,
+    pub(crate) players: Vec<PlayerIntel>,
     /// Scratch: this rebuild's circles, by player.
-    sources: Vec<Vec<Circle>>,
+    pub(crate) sources: Vec<Vec<Circle>>,
 }
 
 impl Intel {
@@ -344,7 +344,7 @@ fn cell_index(cols: u32, rows: u32, p: Vec2) -> usize {
 }
 
 /// A digest of a grid: of each strip, then of those in order.
-fn grid_digest(cells: &[u8], cols: u32) -> u64 {
+pub(crate) fn grid_digest(cells: &[u8], cols: u32) -> u64 {
     combine(cells.len(), cells.chunks(strip_len(cols)).map(digest))
 }
 

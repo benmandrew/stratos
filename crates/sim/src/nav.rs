@@ -267,6 +267,13 @@ pub struct NavGrid {
 impl NavGrid {
     /// Builds the grid for a heightmap with no structures.
     pub fn new(map: &Heightmap) -> Self {
+        Self::with_structures(map, &[])
+    }
+
+    /// Builds the grid for a heightmap with structures on these
+    /// footprints, in one pass: the same grid as marking them one by one
+    /// and refreshing after each.
+    pub fn with_structures(map: &Heightmap, footprints: &[Footprint]) -> Self {
         let cols = map.cols() - 1;
         let rows = map.rows() - 1;
         let mut flags = vec![0u8; cols as usize * rows as usize];
@@ -300,6 +307,9 @@ impl NavGrid {
             sectors: Vec::new(),
             portals: Default::default(),
         };
+        for &fp in footprints {
+            nav.mark_structure(fp, true);
+        }
         nav.rebuild_all();
         nav
     }

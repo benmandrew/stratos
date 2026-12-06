@@ -103,7 +103,7 @@ impl Event {
 /// Events queued during a tick, waiting for phase 6.
 #[derive(Clone, Debug, Default)]
 pub struct EventQueue {
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
 }
 
 impl EventQueue {

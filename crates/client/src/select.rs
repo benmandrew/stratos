@@ -103,8 +103,12 @@ impl Selection {
     }
 }
 
-/// Inserts an order from the viewer for the next tick.
+/// Inserts an order from the viewer for the next tick. A replay takes
+/// none: its commands all come from the recording.
 pub fn send(game: &mut Game, selection: &mut Selection, player: u8, kind: CommandKind) {
+    if game.is_replay() {
+        return;
+    }
     let cmd = Command {
         tick: game.sim.current_tick(),
         player,

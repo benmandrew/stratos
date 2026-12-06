@@ -171,13 +171,16 @@ pub struct Sim {
     pub(crate) intel: Intel,
     /// Start positions and deposits: fixed for the match.
     pub(crate) map_info: Arc<MapInfo>,
+    /// How to generate the map again, if known: saves store it instead of
+    /// the heights.
+    pub(crate) map_spec: Option<crate::save::MapSpec>,
     /// Commanders, defeats and the result.
     pub(crate) match_state: MatchState,
-    log: CommandLog,
+    pub(crate) log: CommandLog,
     pub(crate) events: EventQueue,
     /// Scratch space for phase 6, kept to reuse its allocation.
     sorted_events: Vec<Event>,
-    next_entity_id: u64,
+    pub(crate) next_entity_id: u64,
     pub(crate) stats: Stats,
 
     // Derived data, rebuilt from the state above and left out of the hash.
@@ -226,6 +229,7 @@ impl Sim {
             factory_groups: FactoryGroups::default(),
             intel,
             map_info,
+            map_spec: None,
             match_state: MatchState::default(),
             log: CommandLog::new(),
             events: EventQueue::new(),

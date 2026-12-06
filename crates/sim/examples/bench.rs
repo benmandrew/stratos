@@ -18,6 +18,8 @@
 //! Run with `cargo run --release -p sim --example bench`. Pass a number to
 //! change the tick count, and `--economy` for the economy scenario.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -116,6 +118,19 @@ fn main() {
     let t = Instant::now();
     let mut sim = Sim::with_map(SEED, map, info.clone());
     let nav_time = t.elapsed();
+    sim.set_map_spec(if economy {
+        sim::MapSpec::Skirmish {
+            seed: SEED,
+            samples: MAP_SAMPLES,
+            players: ECONOMY_PLAYERS,
+        }
+    } else {
+        sim::MapSpec::TestMap {
+            seed: SEED,
+            cols: MAP_SAMPLES,
+            rows: MAP_SAMPLES,
+        }
+    });
     if economy {
         place_bases(&mut sim, &info);
     }
@@ -291,6 +306,23 @@ fn main() {
         );
     }
     println!("final hash     {hash:016x}");
+
+    // A save of the final state, and loading it back.
+    let t = Instant::now();
+    let bytes = sim.save(&sim::SaveInfo::default());
+    let save_time = t.elapsed();
+    let t = Instant::now();
+    let (loaded, _) = Sim::load(&bytes, Some(&sim)).expect("the save loads");
+    let load_time = t.elapsed();
+    assert_eq!(loaded.state_hash(), sim.state_hash());
+    println!(
+        "save           {} units, {} structures, {} projectiles: {} KB, saved in {save_time:.2?}, \
+         loaded in {load_time:.2?}",
+        sim.units().len(),
+        sim.structures().len(),
+        sim.projectiles().len(),
+        bytes.len() / 1024
+    );
 }
 
 /// Sends player `p`'s idle units on: at tick 1 the whole force

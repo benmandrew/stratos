@@ -121,6 +121,13 @@ In an 8-player AI match on a 20 km map, the mean decision takes 30 to 121 µs pe
 
 A save is the full simulation state serialised to a binary file, with its state hash. Loading checks the hash. The command log continues from the saved tick, so a replay can also start from a save.
 
+- **Format.** Hand-written, little-endian, fixed-width fields, floats as their bits, and no serialisation crate. Each file starts with an 8-byte magic, a `u32` format version and a `u64` checksum. A save (`STRGSAVE`) holds who controls each player, the state hash, seed and tick, a map recipe (generator inputs) in place of the heights, every entity table, the economy, factory groups, intel grids (run-length encoded) with ghosts, the match state, queued events and pending commands.
+- **Loading.** Checks the checksum, decodes, validates types, owners, column lengths, slot tables and intel digests, runs the sim's invariant checks, rebuilds the derived grids (navigation, structure, shield, spatial), and compares the state hash. Each failure has its own error. Derived caches such as flow fields are not saved; they are pure functions, so continuation is exact.
+- **AI.** The driver is flushed before a save. The AI keeps no state beyond its snapshot, so a new driver after load continues exactly.
+- **Replays.** A replay (`STRGRPLY`) holds a starting save, the start and end ticks, the low 32 bits of every tick's hash, the full 64-bit final hash, and the full command log, AI commands included. Playback runs no AI and no demo script, reports the first divergent tick, and keeps a snapshot every 600 ticks for seeking backwards.
+- **Sizes.** A save at 16,000 units on a 40 km map is 2.7 to 3.0 MB, written in 5 to 8 ms and loaded in about 340 ms, mostly rebuilding the navigation grid. Replays take 6 to 8 KB per game-minute.
+- **Cross-architecture check.** `replay-check` replays files headlessly and exits non-zero on divergence. CI records AI-only matches on x86-64 Linux, checks them on x86-64 Linux, ARM Linux and ARM macOS, and compares the final hashes. Locally, 9 replays (about 108,000 ticks) recorded on arm64 gave identical hashes under Rosetta on x86-64.
+
 ## Terrain and camera
 
 - **Heightmap.** `u16` heights at 10 m spacing, in steps of 1/64 m, so 0 to about 1,024 m. A power-of-two step makes the conversion to metres exact. A 40 km map is 4,001 × 4,001 samples, 32 MB. Generating one takes 149 ms.

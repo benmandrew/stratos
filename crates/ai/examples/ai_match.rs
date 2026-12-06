@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p ai --example ai_match -- [--players N] [--km K]
 //! [--minutes M] [--difficulty LIST] [--passive LIST] [--seed S]
-//! [--report SECS] [--inline]`
+//! [--report SECS] [--inline] [--record PATH]`
 //!
 //! - `--players N`: AI players, 2 to 8 (default 2).
 //! - `--km K`: map size, 10, 20 or 40 km (default 10 for 2 players, else
@@ -15,6 +15,8 @@
 //!   AI and issue no commands.
 //! - `--report SECS`: game seconds between reports (default 120).
 //! - `--inline`: think on the main thread instead of worker threads.
+//! - `--record PATH`: write a replay of the match to PATH. Check it with
+//!   `cargo run --release -p sim --bin replay-check -- PATH`.
 //!
 //! At the end it prints the mean and worst simulation tick and each AI
 //! player's mean and worst decision time.
@@ -24,11 +26,16 @@
 //! end. `AI_HOME=P` and `AI_FIELD=P` list player P's land units at home
 //! or in the field at the end, by tier, distance, order and state.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ai::{AiDriver, AiPlayer, Difficulty, Threads};
-use sim::{Layer, Sim, StructureKind, TICK_RATE_HZ, generate_skirmish_map};
+use sim::{
+    Controller, Layer, MapSpec, Recorder, SaveInfo, Sim, StructureKind, TICK_RATE_HZ,
+    generate_skirmish_map,
+};
 
 struct Args {
     players: usize,
@@ -39,6 +46,7 @@ struct Args {
     seed: u64,
     report: u32,
     inline: bool,
+    record: Option<std::path::PathBuf>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -51,6 +59,7 @@ fn parse() -> Result<Args, String> {
         seed: 0x5EED_0008,
         report: 120,
         inline: false,
+        record: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -74,6 +83,7 @@ fn parse() -> Result<Args, String> {
                     .collect::<Result<_, _>>()?;
             }
             "--inline" => a.inline = true,
+            "--record" => a.record = Some(v()?.into()),
             _ => return Err(format!("unknown argument {k}")),
         }
     }
@@ -92,6 +102,11 @@ fn main() {
     let t = Instant::now();
     let (map, info) = generate_skirmish_map(args.seed, samples, args.players);
     let mut sim = Sim::new_match(args.seed, Arc::new(map), Arc::new(info), args.players);
+    sim.set_map_spec(MapSpec::Skirmish {
+        seed: args.seed,
+        samples,
+        players: args.players as u8,
+    });
     let players: Vec<AiPlayer> = (0..args.players as u8)
         .filter(|p| !args.passive.contains(p))
         .map(|p| AiPlayer {
@@ -109,6 +124,25 @@ fn main() {
         Threads::Workers(args.players.min(4))
     };
     let mut driver = AiDriver::new(&mut sim, &players, threads);
+    // The recorder starts after the driver, which sets each AI player's
+    // income multiplier in the simulation.
+    let mut recorder = args.record.as_ref().map(|_| {
+        let controllers = (0..args.players as u8)
+            .map(|p| {
+                players
+                    .iter()
+                    .find(|a| a.player == p)
+                    .map_or(Controller::None, |a| Controller::Ai {
+                        level: a.difficulty.level(),
+                    })
+            })
+            .collect();
+        let label = format!(
+            "AI match: {} players, {} km, seed {:#x}",
+            args.players, args.km, args.seed
+        );
+        Recorder::new(&sim, &SaveInfo { label, controllers })
+    });
     println!(
         "{} players on a {} km map, seed {:#x}, set up in {:.2?}",
         args.players,
@@ -131,8 +165,11 @@ fn main() {
         driver.before_tick(&mut sim);
         wait += t.elapsed();
         let t = Instant::now();
-        sim.tick();
+        let hash = sim.tick();
         let d = t.elapsed();
+        if let Some(r) = &mut recorder {
+            r.record(&sim, hash);
+        }
         total += d;
         if d > worst {
             worst = d;
@@ -203,6 +240,21 @@ fn main() {
         }
     }
     let ticks = sim.current_tick();
+    if let (Some(r), Some(path)) = (&recorder, &args.record) {
+        let replay = r.replay(&sim);
+        let bytes = replay.to_bytes();
+        if let Err(e) = sim::replay::write_atomic(path, &bytes) {
+            eprintln!("{}: {e}", path.display());
+            std::process::exit(1);
+        }
+        println!(
+            "replay: {} ticks, {} commands, {} bytes, written to {}",
+            replay.ticks(),
+            replay.commands.len(),
+            bytes.len(),
+            path.display()
+        );
+    }
     print_report(&sim, args.players);
     if debug {
         for (p, d) in deaths.iter().enumerate() {

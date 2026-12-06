@@ -1,6 +1,7 @@
 //! Strategos viewer: a minimal Bevy client that drives the simulation at
 //! 10 Hz. It shows a scripted two-player match, or runs a skirmish
-//! against AI players.
+//! against AI players. It records every match to a replay file, plays
+//! replays back, and saves and loads games.
 //!
 //! Run with `cargo run --release -p client`. Pass `--help` for options.
 
@@ -30,7 +31,10 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{ExitCondition, WindowResolution};
 use bevy::winit::WinitPlugin;
-use sim::{PhaseTimings, Sim, generate_skirmish_map};
+use sim::{
+    Controller, Divergence, MapSpec, PhaseTimings, Playback, Recorder, Replay, SaveInfo, Sim,
+    generate_skirmish_map,
+};
 
 use crate::demo::Demo;
 use crate::overlay::Overlays;
@@ -47,6 +51,13 @@ const DEFAULT_START_TICK: u32 = 10_800;
 const TICK_TIME_WINDOW: usize = 100;
 /// Frames to wait before taking a `--screenshot`.
 const SCREENSHOT_DELAY_FRAMES: u32 = 30;
+/// Where a match is recorded unless `--record` names another file.
+const DEFAULT_RECORD: &str = "replays/latest.replay";
+/// The file F6 saves to and F9 loads from.
+pub const QUICKSAVE: &str = "saves/quick.save";
+/// Ticks between writes of the replay being recorded, so a crash loses
+/// at most a minute of it.
+const RECORD_WRITE_TICKS: u32 = 600;
 /// Size of the window, and of the offscreen image `--screenshot` renders.
 pub const VIEW_SIZE: UVec2 = UVec2::new(1600, 900);
 
@@ -94,6 +105,14 @@ pub struct Options {
     pub coverage: bool,
     /// A skirmish against AI players instead of the scripted demo.
     pub skirmish: Option<Skirmish>,
+    /// Where to record the match; `None` records nothing.
+    pub record: Option<PathBuf>,
+    /// Play this replay back instead of running a match.
+    pub replay: Option<PathBuf>,
+    /// Continue the game in this save.
+    pub load: Option<PathBuf>,
+    /// With `--headless`, save the game here at the end.
+    pub save: Option<PathBuf>,
 }
 
 /// A skirmish's setup.
@@ -142,7 +161,9 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
               [--select-engineers] [--select-factories] [--select-radar]
               [--ghost TYPE] [--no-hud] [--viewpoint all|1|2] [--coverage]
               [--overlay LIST] [--screenshot PATH]
-       client --headless N
+              [--record PATH | --no-record] [--load PATH]
+       client --replay PATH [--start-tick N] [view options]
+       client --headless N [--record PATH] [--save PATH]
 
   --skirmish         Play blue (player 1) against AI players on a generated
                      map, from the start of the match. Without it the
@@ -194,7 +215,20 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      PATH as a PNG a few frames after start, then exit.
                      Works while the display is locked or asleep.
   --headless N       Run the demo or skirmish to tick N without a window,
-                     printing statistics every 300 ticks.";
+                     printing statistics every 300 ticks.
+  --record PATH      Record the match to PATH (default replays/latest.replay
+                     in a window; nothing with --screenshot or --headless).
+                     The file is rewritten every game minute, at the end
+                     of the match and on exit.
+  --no-record        Record nothing.
+  --replay PATH      Play a replay back: no AI or script runs, and each
+                     tick's hash is checked against the recording. Space
+                     pauses, +/- change speed, [ and ] seek 30 s, Home
+                     restarts, End skips to the end. With --start-tick N
+                     it starts at tick N.
+  --load PATH        Continue the game in a save. F6 saves to
+                     saves/quick.save while running, and F9 loads it.
+  --save PATH        With --headless, save the game to PATH at the end.";
 
 /// A structure type by its name in lower case with dashes, such as
 /// `t1-land-factory`.
@@ -223,7 +257,12 @@ impl Options {
             viewpoint: None,
             coverage: false,
             skirmish: None,
+            record: None,
+            replay: None,
+            load: None,
+            save: None,
         };
+        let mut no_record = false;
         let mut skirmish = false;
         let mut ai: Option<usize> = None;
         let mut difficulty = vec![Difficulty::Normal];
@@ -318,6 +357,11 @@ impl Options {
                     let v = value()?;
                     seed = v.parse().map_err(|_| format!("bad seed: {v}"))?;
                 }
+                "--record" => o.record = Some(value()?.into()),
+                "--no-record" => no_record = true,
+                "--replay" => o.replay = Some(value()?.into()),
+                "--load" => o.load = Some(value()?.into()),
+                "--save" => o.save = Some(value()?.into()),
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
@@ -325,8 +369,32 @@ impl Options {
                 _ => return Err(format!("unknown argument: {a}")),
             }
         }
+        if o.save.is_some() && o.headless.is_none() {
+            return Err("--save needs --headless; F6 saves while running".into());
+        }
+        if no_record {
+            o.record = None;
+        } else if o.record.is_none() && o.screenshot.is_none() && o.headless.is_none() {
+            o.record = Some(DEFAULT_RECORD.into());
+        }
         if spectate || ai.is_some() || map_km.is_some() {
             skirmish = true;
+        }
+        if o.replay.is_some() || o.load.is_some() {
+            if skirmish || o.play {
+                return Err("--replay and --load set up the match themselves".into());
+            }
+            if o.replay.is_some() && o.load.is_some() {
+                return Err("--replay and --load cannot be combined".into());
+            }
+            if o.replay.is_some() {
+                // A replay records nothing.
+                o.record = None;
+            }
+            if !explicit_start {
+                o.start_tick = 0;
+            }
+            return Ok(o);
         }
         if skirmish {
             if o.play {
@@ -370,12 +438,16 @@ pub enum PlayerKind {
     Ai(Difficulty),
     /// The scripted demo's driver.
     Scripted,
+    /// Nobody: the side issues no commands.
+    Idle,
 }
 
 /// What issues the non-human players' commands.
 pub enum Driver {
     Demo(Box<Demo>),
     Ai(AiDriver),
+    /// A replay: every command comes from the recording.
+    Replay(Box<Playback>),
 }
 
 /// The simulation, its computer players and tick timings.
@@ -393,6 +465,10 @@ pub struct Game {
     pub last_driver: Duration,
     recent_ticks: VecDeque<Duration>,
     recent_phases: VecDeque<PhaseTimings>,
+    /// Records the match, with the file it goes to.
+    recorder: Option<(Recorder, PathBuf)>,
+    /// A message for the status line, with when it was set.
+    pub notice: Option<(String, Instant)>,
 }
 
 impl Game {
@@ -407,6 +483,8 @@ impl Game {
             last_driver: Duration::ZERO,
             recent_ticks: VecDeque::with_capacity(TICK_TIME_WINDOW),
             recent_phases: VecDeque::with_capacity(TICK_TIME_WINDOW),
+            recorder: None,
+            notice: None,
         }
     }
 
@@ -415,7 +493,12 @@ impl Game {
         let (map, info) = generate_skirmish_map(SEED, MAP_SAMPLES, demo::PLAYERS);
         let map = Arc::new(map);
         let demo = Demo::new(SEED, map.extent(), &info);
-        let sim = Sim::new_match(SEED, map, Arc::new(info), demo::PLAYERS);
+        let mut sim = Sim::new_match(SEED, map, Arc::new(info), demo::PLAYERS);
+        sim.set_map_spec(MapSpec::Skirmish {
+            seed: SEED,
+            samples: MAP_SAMPLES,
+            players: demo::PLAYERS as u8,
+        });
         let kinds = vec![PlayerKind::Scripted; demo::PLAYERS];
         Self::with_driver(sim, demo::PLAYERS, Driver::Demo(Box::new(demo)), kinds)
     }
@@ -427,6 +510,11 @@ impl Game {
         let samples = setup.map_km * 100 + 1;
         let (map, info) = generate_skirmish_map(setup.seed, samples, players);
         let mut sim = Sim::new_match(setup.seed, Arc::new(map), Arc::new(info), players);
+        sim.set_map_spec(MapSpec::Skirmish {
+            seed: setup.seed,
+            samples,
+            players: players as u8,
+        });
         let first = usize::from(!setup.spectate);
         let ais: Vec<AiPlayer> = (0..setup.ai)
             .map(|k| AiPlayer {
@@ -438,6 +526,194 @@ impl Game {
         kinds.extend(ais.iter().map(|a| PlayerKind::Ai(a.difficulty)));
         let driver = AiDriver::new(&mut sim, &ais, Threads::Workers(setup.ai.min(4)));
         Self::with_driver(sim, players, Driver::Ai(driver), kinds)
+    }
+
+    /// A game from a save: the same players, with new drivers for the
+    /// computer players. `reuse` lends its map if the save's is the same.
+    fn from_save(bytes: &[u8], reuse: Option<&Sim>) -> Result<Self, String> {
+        let (mut sim, info) = Sim::load(bytes, reuse).map_err(|e| e.to_string())?;
+        let players = player_count(&sim, &info)?;
+        let mut kinds = Vec::with_capacity(players);
+        let mut ais = Vec::new();
+        let mut scripted = [false; demo::PLAYERS];
+        for (p, c) in info.controllers.iter().enumerate() {
+            kinds.push(match *c {
+                Controller::Human => PlayerKind::Human,
+                Controller::Script => {
+                    *scripted
+                        .get_mut(p)
+                        .ok_or("only the demo's two players can be scripted")? = true;
+                    PlayerKind::Scripted
+                }
+                Controller::Ai { level } => {
+                    let difficulty = Difficulty::from_level(level)
+                        .ok_or_else(|| format!("unknown AI difficulty {level}"))?;
+                    ais.push(AiPlayer {
+                        player: p as u8,
+                        difficulty,
+                    });
+                    PlayerKind::Ai(difficulty)
+                }
+                Controller::None => PlayerKind::Idle,
+            });
+        }
+        let driver = if scripted.contains(&true) {
+            if players != demo::PLAYERS || !ais.is_empty() {
+                return Err("a scripted game has two players and no AI".into());
+            }
+            let mut d = Demo::new(sim.seed(), sim.heightmap().extent(), sim.map_info());
+            d.scripted = scripted;
+            Driver::Demo(Box::new(d))
+        } else {
+            let threads = Threads::Workers(ais.len().clamp(1, 4));
+            Driver::Ai(AiDriver::new(&mut sim, &ais, threads))
+        };
+        Ok(Self::with_driver(sim, players, driver, kinds))
+    }
+
+    /// A replay's playback, starting from its first tick.
+    fn from_replay(replay: Replay) -> Result<Self, String> {
+        let playback = Playback::new(replay).map_err(|e| e.to_string())?;
+        let sim = playback.sim().clone();
+        let info = playback.info().clone();
+        let players = player_count(&sim, &info)?;
+        let kinds = info
+            .controllers
+            .iter()
+            .map(|c| match *c {
+                Controller::Human => PlayerKind::Human,
+                Controller::Script => PlayerKind::Scripted,
+                Controller::Ai { level } => {
+                    PlayerKind::Ai(Difficulty::from_level(level).unwrap_or(Difficulty::Normal))
+                }
+                Controller::None => PlayerKind::Idle,
+            })
+            .collect();
+        Ok(Self::with_driver(
+            sim,
+            players,
+            Driver::Replay(Box::new(playback)),
+            kinds,
+        ))
+    }
+
+    /// Who plays each side, for saves and replays.
+    fn controllers(&self) -> Vec<Controller> {
+        self.kinds
+            .iter()
+            .map(|k| match *k {
+                PlayerKind::Human => Controller::Human,
+                PlayerKind::Ai(d) => Controller::Ai { level: d.level() },
+                PlayerKind::Scripted => Controller::Script,
+                PlayerKind::Idle => Controller::None,
+            })
+            .collect()
+    }
+
+    /// The first human player, whom the viewer controls.
+    pub fn human(&self) -> Option<u8> {
+        (!self.is_replay())
+            .then(|| self.kinds.iter().position(|k| *k == PlayerKind::Human))
+            .flatten()
+            .map(|p| p as u8)
+    }
+
+    fn save_info(&self) -> SaveInfo {
+        SaveInfo {
+            label: self
+                .title(self.human())
+                .trim_start_matches("Strategos - ")
+                .to_owned(),
+            controllers: self.controllers(),
+        }
+    }
+
+    /// The whole game as a save. Waits for any AI decisions still being
+    /// made, so the loaded game continues exactly as this one does.
+    pub fn save(&mut self) -> Vec<u8> {
+        if let Driver::Ai(ai) = &mut self.driver {
+            ai.flush(&mut self.sim);
+        }
+        self.sim.save(&self.save_info())
+    }
+
+    /// Saves to `path`, creating its folder.
+    pub fn save_to(&mut self, path: &std::path::Path) -> std::io::Result<usize> {
+        let bytes = self.save();
+        sim::replay::write_atomic(path, &bytes)?;
+        Ok(bytes.len())
+    }
+
+    /// Replaces this game with the save at `path`, which must be of the
+    /// same map, with the same players, and the same side for the viewer.
+    pub fn load_from(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self.is_replay() {
+            return Err("a replay cannot load a save".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let game = Self::from_save(&bytes, Some(&self.sim))?;
+        if game.sim.heightmap().digest() != self.sim.heightmap().digest() {
+            return Err("the save is of another map".into());
+        }
+        if game.players != self.players || game.human() != self.human() {
+            return Err("the save has other players".into());
+        }
+        self.write_replay();
+        let record = self.recorder.take().map(|(_, path)| path);
+        *self = game;
+        if let Some(path) = record {
+            self.record_to(path);
+        }
+        Ok(())
+    }
+
+    /// Starts recording the match from now to `path`.
+    fn record_to(&mut self, path: PathBuf) {
+        let recorder = Recorder::new(&self.sim, &self.save_info());
+        self.recorder = Some((recorder, path));
+    }
+
+    /// Writes the replay recorded so far, if recording.
+    pub fn write_replay(&mut self) {
+        let Some((recorder, path)) = &self.recorder else {
+            return;
+        };
+        if let Err(e) = recorder.replay(&self.sim).write(path) {
+            eprintln!("replay: {}: {e}", path.display());
+            self.notice = Some((format!("Recording failed: {e}"), Instant::now()));
+            self.recorder = None;
+        }
+    }
+
+    pub fn is_replay(&self) -> bool {
+        matches!(self.driver, Driver::Replay(_))
+    }
+
+    /// For a replay: its first and last tick, and the first tick this
+    /// build computed differently, if any yet.
+    pub fn replay_status(&self) -> Option<(u32, u32, Option<Divergence>)> {
+        let Driver::Replay(p) = &self.driver else {
+            return None;
+        };
+        Some((p.replay().start_tick, p.replay().end_tick, p.divergence()))
+    }
+
+    /// For a replay: moves to `tick`, back by restarting from the latest
+    /// snapshot before it.
+    pub fn seek(&mut self, tick: u32) {
+        let Driver::Replay(p) = &mut self.driver else {
+            return;
+        };
+        p.swap_sim(&mut self.sim);
+        let result = p.seek(tick);
+        p.swap_sim(&mut self.sim);
+        if let Err(e) = result {
+            self.notice = Some((format!("Seek failed: {e}"), Instant::now()));
+        }
+        self.survey = Survey::new(self.players);
+        self.survey.update(&self.sim);
+        self.recent_ticks.clear();
+        self.recent_phases.clear();
     }
 
     pub fn player_kind(&self, p: u8) -> PlayerKind {
@@ -458,6 +734,7 @@ impl Game {
                 if self.players > 2 { "s" } else { "" }
             ),
             (Driver::Ai(_), None) => format!("Strategos - {} AI players", self.players),
+            (Driver::Replay(p), _) => format!("Strategos - replay: {}", p.info().label),
         }
     }
 
@@ -465,7 +742,7 @@ impl Game {
     pub fn waves(&self, p: usize) -> Option<u32> {
         match &self.driver {
             Driver::Demo(d) => d.stats.waves.get(p).copied(),
-            Driver::Ai(_) => None,
+            Driver::Ai(_) | Driver::Replay(_) => None,
         }
     }
 
@@ -473,6 +750,7 @@ impl Game {
         match self.driver {
             Driver::Demo(_) => "demo driver",
             Driver::Ai(_) => "AI driver",
+            Driver::Replay(_) => "replay",
         }
     }
 
@@ -509,10 +787,28 @@ impl Game {
         match &mut self.driver {
             Driver::Demo(d) => d.issue(&mut self.sim),
             Driver::Ai(ai) => ai.before_tick(&mut self.sim),
+            Driver::Replay(_) => {}
         }
         self.last_driver = t.elapsed();
         let t = Instant::now();
-        self.sim.tick();
+        if let Driver::Replay(p) = &mut self.driver {
+            p.swap_sim(&mut self.sim);
+            let ran = p.step().is_some();
+            p.swap_sim(&mut self.sim);
+            if !ran {
+                return;
+            }
+        } else {
+            let hash = self.sim.tick();
+            if let Some((r, _)) = &mut self.recorder {
+                r.record(&self.sim, hash);
+                let tick = self.sim.current_tick();
+                let ended = self.sim.match_state().result().map(|r| r.tick + 1);
+                if tick.is_multiple_of(RECORD_WRITE_TICKS) || ended == Some(tick) {
+                    self.write_replay();
+                }
+            }
+        }
         self.last_tick = t.elapsed();
         self.survey.update(&self.sim);
         if self.recent_ticks.len() == TICK_TIME_WINDOW {
@@ -543,6 +839,20 @@ impl Game {
     }
 }
 
+/// The number of players in a save, which must agree with the state.
+fn player_count(sim: &Sim, info: &SaveInfo) -> Result<usize, String> {
+    let n = info.controllers.len();
+    let owned = |o: &u8| usize::from(*o) < n;
+    if !(1..=8).contains(&n)
+        || n > sim.map_info().starts.len()
+        || !sim.units().owners().iter().all(owned)
+        || !sim.structures().owners().iter().all(owned)
+    {
+        return Err(format!("the save lists {n} players for its state"));
+    }
+    Ok(n)
+}
+
 /// Converts a simulation point (z up, y north) to Bevy's frame (y up,
 /// -z north).
 pub fn to_world(p: sim::Vec3) -> Vec3 {
@@ -566,10 +876,37 @@ fn main() -> AppExit {
     let t = Instant::now();
     // The script plays both sides through any fast-forward; with `--play`
     // the viewer then takes blue over.
-    let mut game = match &options.skirmish {
-        Some(setup) => Game::skirmish(setup),
-        None => Game::demo(),
+    let loaded = if let Some(path) = &options.replay {
+        Replay::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(Game::from_replay)
+    } else if let Some(path) = &options.load {
+        std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| Game::from_save(&b, None))
+    } else {
+        Ok(match &options.skirmish {
+            Some(setup) => Game::skirmish(setup),
+            None => Game::demo(),
+        })
     };
+    let mut game = loaded.unwrap_or_else(|e| {
+        let path = options.replay.as_ref().or(options.load.as_ref());
+        eprintln!(
+            "{}: {e}",
+            path.map_or(String::new(), |p| p.display().to_string())
+        );
+        std::process::exit(1);
+    });
+    if options.play
+        && let Some(k) = game.kinds.first_mut()
+    {
+        *k = PlayerKind::Human;
+    }
+    if let Some(path) = &options.record {
+        game.record_to(path.clone());
+        println!("recording to {}", path.display());
+    }
     let samples = game.sim.heightmap().cols();
     println!(
         "map: {samples} × {samples} samples, {} players, in {:.2?}",
@@ -578,10 +915,23 @@ fn main() -> AppExit {
     );
     if let Some(end) = options.headless {
         run_headless(&mut game, end);
+        game.write_replay();
+        if let Some(path) = &options.save {
+            match game.save_to(path) {
+                Ok(n) => println!("saved {n} bytes to {}", path.display()),
+                Err(e) => {
+                    eprintln!("{}: {e}", path.display());
+                    return AppExit::error();
+                }
+            }
+        }
         return AppExit::Success;
     }
     let t = Instant::now();
-    while game.sim.current_tick() < options.start_tick {
+    if game.is_replay() {
+        game.seek(options.start_tick);
+    }
+    while game.sim.current_tick() < options.start_tick && !game.is_replay() {
         game.step();
     }
     let units = game.sim.units().len();
@@ -592,15 +942,19 @@ fn main() -> AppExit {
     );
     game.recent_ticks.clear();
     game.recent_phases.clear();
-    if let Driver::Demo(d) = &mut game.driver {
+    if let Driver::Demo(d) = &mut game.driver
+        && options.load.is_none()
+    {
         d.scripted[0] = !options.play;
     }
     let control = ui::Control {
-        player: match (&options.skirmish, options.play) {
-            (Some(s), _) => (!s.spectate).then_some(0),
-            (None, play) => play.then_some(0),
-        },
+        player: game.human(),
         players: game.players,
+    };
+    let viewpoint = if options.load.is_some() {
+        control.player.or(options.viewpoint)
+    } else {
+        options.viewpoint
     };
 
     let mut app = App::new();
@@ -637,9 +991,11 @@ fn main() -> AppExit {
         .insert_resource(options.clone())
         .insert_resource(options.overlays)
         .insert_resource(control)
-        .insert_resource(intel::Viewpoint(options.viewpoint))
+        .insert_resource(intel::Viewpoint(viewpoint))
         .insert_resource(intel::Coverage(options.coverage))
         .add_systems(FixedUpdate, run_tick)
+        .add_systems(Update, save_keys)
+        .add_systems(Last, write_replay_on_exit)
         .add_plugins((
             terrain::TerrainPlugin,
             camera::CameraPlugin,
@@ -724,6 +1080,47 @@ fn run_tick(mut game: ResMut<Game>) {
     game.step();
 }
 
+/// F6 saves the game to [`QUICKSAVE`], F9 loads it.
+fn save_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) {
+    let path = std::path::Path::new(QUICKSAVE);
+    let notice = if keys.just_pressed(KeyCode::F6) {
+        let t = Instant::now();
+        match game.save_to(path) {
+            Ok(n) => format!(
+                "Saved tick {} to {QUICKSAVE} ({} KB, {:.0?})",
+                game.sim.current_tick(),
+                n / 1024,
+                t.elapsed()
+            ),
+            Err(e) => format!("Save failed: {e}"),
+        }
+    } else if keys.just_pressed(KeyCode::F9) {
+        match game.load_from(path) {
+            Ok(()) => format!("Loaded tick {} from {QUICKSAVE}", game.sim.current_tick()),
+            Err(e) => format!("Load failed: {e}"),
+        }
+    } else {
+        return;
+    };
+    println!("{notice}");
+    game.notice = Some((notice, Instant::now()));
+}
+
+/// Writes the replay being recorded when the app exits.
+fn write_replay_on_exit(mut exits: MessageReader<AppExit>, mut game: ResMut<Game>) {
+    if exits.read().next().is_some() {
+        game.write_replay();
+        if let Some((r, path)) = &game.recorder {
+            println!(
+                "replay: ticks {}..{} written to {}",
+                r.start_tick(),
+                game.sim.current_tick(),
+                path.display()
+            );
+        }
+    }
+}
+
 /// Saves the offscreen image a few frames after start, then exits.
 fn take_screenshot(
     mut commands: Commands,
@@ -746,4 +1143,91 @@ fn take_screenshot(
             exit.write(AppExit::Success);
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `a` and `b` side by side for `ticks`, checking they keep step.
+    fn keep_step(a: &mut Game, b: &mut Game, ticks: u32) {
+        for _ in 0..ticks {
+            a.step();
+            b.step();
+            assert_eq!(
+                a.sim.state_hash(),
+                b.sim.state_hash(),
+                "tick {}",
+                a.sim.current_tick()
+            );
+        }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "needs a release build")]
+    fn loaded_demo_continues_identically() {
+        let mut a = Game::demo();
+        while a.sim.current_tick() < 7_000 {
+            a.step();
+        }
+        let bytes = a.save();
+        let mut b = Game::from_save(&bytes, Some(&a.sim)).expect("the save loads");
+        assert!(matches!(b.driver, Driver::Demo(_)));
+        assert_eq!(b.kinds, a.kinds);
+        keep_step(&mut a, &mut b, 1_200);
+        assert!(!a.sim.wrecks().is_empty(), "the sides fought");
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "needs a release build")]
+    fn loaded_skirmish_continues_identically() {
+        let setup = Skirmish {
+            ai: 2,
+            difficulty: vec![Difficulty::Hard, Difficulty::Easy],
+            map_km: 10,
+            spectate: true,
+            seed: 3,
+        };
+        let mut a = Game::skirmish(&setup);
+        while a.sim.current_tick() < 2_000 {
+            a.step();
+        }
+        let bytes = a.save();
+        let mut b = Game::from_save(&bytes, None).expect("the save loads");
+        assert_eq!(b.kinds, a.kinds);
+        assert_eq!(b.human(), None);
+        keep_step(&mut a, &mut b, 1_200);
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "needs a release build")]
+    fn recorded_demo_plays_back() {
+        let path = std::env::temp_dir().join(format!(
+            "strategos-client-test-{}.replay",
+            std::process::id()
+        ));
+        let mut a = Game::demo();
+        a.kinds[0] = PlayerKind::Human;
+        a.record_to(path.clone());
+        while a.sim.current_tick() < 2_500 {
+            a.step();
+        }
+        a.write_replay();
+        let replay = Replay::read(&path).expect("the replay reads");
+        std::fs::remove_file(&path).ok();
+        let mut b = Game::from_replay(replay).expect("the replay loads");
+        assert_eq!(b.kinds, a.kinds);
+        assert_eq!(b.human(), None, "a replay takes no orders");
+        b.seek(1_000);
+        b.seek(400);
+        while b.sim.current_tick() < 2_500 {
+            b.step();
+        }
+        let (start, end, divergence) = b.replay_status().expect("a replay");
+        assert_eq!((start, end, divergence), (0, 2_500, None));
+        assert_eq!(b.sim.state_hash(), a.sim.state_hash());
+        // Past the end it stays put.
+        b.step();
+        assert_eq!(b.sim.current_tick(), 2_500);
+    }
 }

@@ -192,7 +192,7 @@ impl std::error::Error for LateCommand {}
 /// keep the order they were inserted in.
 #[derive(Clone, Debug, Default)]
 pub struct CommandLog {
-    commands: Vec<Command>,
+    pub(crate) commands: Vec<Command>,
 }
 
 impl CommandLog {

@@ -8,19 +8,19 @@
 use crate::hash::StateHasher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Slot {
-    generation: u32,
+pub(crate) struct Slot {
+    pub(crate) generation: u32,
     /// Dense row, or [`FREE`].
-    dense: u32,
+    pub(crate) dense: u32,
 }
 
-const FREE: u32 = u32::MAX;
+pub(crate) const FREE: u32 = u32::MAX;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SlotTable {
-    slots: Vec<Slot>,
+    pub(crate) slots: Vec<Slot>,
     /// Free slot indices, used last-in first-out.
-    free: Vec<u32>,
+    pub(crate) free: Vec<u32>,
 }
 
 impl SlotTable {
