@@ -4,7 +4,9 @@ Single-player real-time strategy game against AI opponents, in the style of Supr
 
 ## Working agreement
 
-Claude makes technical decisions on its own recommendations and records them in `docs/architecture.md`. Game-design decisions go to the user first, and are recorded in `docs/game-design.md` once agreed.
+Claude makes technical decisions on its own recommendations and records them in `docs/architecture.md`. Game-design decisions go to the user first, and are recorded in `docs/game-design.md` once agreed. When the user is away, Claude makes design calls within the agreed principles and lists each under "Provisional" in `docs/game-design.md` for later review.
+
+Each milestone in `PLAN.md` ends with comprehensive tests, a review, signed commits, and a fast-forward merge into `main`.
 
 ## Constraints
 

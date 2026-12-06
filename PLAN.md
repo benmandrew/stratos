@@ -36,6 +36,8 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M4: Combat
 
+- [ ] Offscreen rendering for `--screenshot`, so client checks work while the display is locked or asleep.
+- [ ] Word-wise state hash over chunks hashed in parallel, combined in a fixed order.
 - [ ] Staggered target acquisition.
 - [ ] Physical projectiles and instant-hit weapons, with terrain hits.
 - [ ] Damage events, deaths and wrecks.
@@ -47,6 +49,8 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - [ ] Engineers, structure placement and co-building.
 - [ ] Factories with per-factory tiers, upgrades and factory groups.
 - [ ] Reclaim, including area-reclaim and patrol-reclaim orders.
+- [ ] Structure changes replan only the routes through affected sectors.
+- [ ] Gameplay UI: build menu, structure placement, factory queues and groups, and the economy bar.
 
 ## M6: Intel
 
@@ -66,9 +70,14 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - [ ] Strategic layer: economy, factory groups and upgrades.
 - [ ] Operational layer: armies and objectives.
 - [ ] Difficulty through resource multipliers and reaction delay.
+- [ ] Skirmish start: the player controls one side against AI players; the scripted demo stays available as an option.
 
 ## M9: Saves and replays
 
 - [ ] Save and load with hash checks.
 - [ ] Replay playback in the client.
 - [ ] CI job comparing replay hashes on x86 and ARM.
+
+## Log
+
+- **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.

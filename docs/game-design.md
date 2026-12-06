@@ -12,7 +12,7 @@ The user makes the game-design decisions recorded here.
 
 ## Decisions
 
-- **Mode.** Single player against AI opponents.
+- **Mode.** Single player against AI opponents. The client is a playable skirmish: the player controls one side against AI players. A spectator demo stays available.
 - **Scale.** 8 players × 2,000 units, so 16,000 units in one match.
 - **Economy.** Flow economy: building drains resources continuously at the builder's build rate.
 - **Tech progression.** Tiers, held per factory. Each factory pays for its own upgrade, and stops producing while it upgrades.
@@ -42,6 +42,10 @@ The user makes the game-design decisions recorded here.
 - **Strategic weapons.** Shield generators that project bubble shields to absorb projectiles, and long-range artillery structures. Both are T3. Shields stop bombs as well as shells.
 - **AI opponents.** One AI personality first. It sees only what its own intel shows. Difficulty comes from resource multipliers and reaction delays. Distinct personalities (rusher, turtle, air-heavy) come later.
 - **Defeat.** When a commander dies, all of that player's units and structures are destroyed, leaving wrecks. Destruction starts after a short delay and is spread randomly over a window, so the base does not vanish in one tick. Defaults: a 3 s delay, then a 10 s window.
+
+## Provisional
+
+Design calls Claude made while the user was away, for review.
 
 ## Open
 
