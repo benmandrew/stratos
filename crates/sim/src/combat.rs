@@ -8,7 +8,9 @@
 //! Shooters see through their owner's intel. Direct fire, instant hits
 //! and bombs need a target in vision; artillery and missiles also take
 //! targets seen only on radar, with [`RADAR_SPREAD`] times their spread.
-//! A weapon drops a target its owner can no longer detect well enough.
+//! A weapon drops a target its owner can no longer detect well enough,
+//! and one that needs vision holds its fire if the target has moved out
+//! of vision since phase 2.
 //!
 //! Direct fire and instant hits also need a line of fire: the straight
 //! line from the shooter to the target's aim point must clear the terrain
@@ -1137,7 +1139,7 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
         let clear = |r: Row| !w.needs_line_of_fire() || world.line_of_fire(me, r);
         if ws.beam > 0 {
             match in_range {
-                Some((_, r)) if clear(r) => {
+                Some((_, r)) if clear(r) && engages(w, world.detection(r, mine)) => {
                     ws.beam -= 1;
                     fire_ray(world, seed, tick, sh, slot, w, r, out, &mut push);
                 }
@@ -1152,10 +1154,16 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
         if ws.reload > 0 || !clear(r) {
             continue;
         }
+        // A target may have moved out of vision since phase 2: a weapon
+        // that needs vision holds its fire and stays ready.
+        let detected = world.detection(r, mine);
+        if !engages(w, detected) {
+            continue;
+        }
         let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
         let aim = world.aim(r);
         // Targets seen only on radar get a wider spread.
-        let spread = if world.detection(r, mine) & flags::VISION != 0 {
+        let spread = if detected & flags::VISION != 0 {
             w.spread
         } else {
             w.spread * RADAR_SPREAD
@@ -1344,6 +1352,69 @@ mod tests {
             assert!((out.length() - 5.0).abs() < 1e-4);
             let angle = libm::acosf((out.dot(dir) / 25.0).min(1.0));
             assert!(angle <= 0.0501, "{angle}");
+        }
+    }
+
+    /// A target that leaves vision between phase 2 and phase 4, but stays
+    /// on radar, is not shot at by weapons that need vision: direct fire
+    /// and beams hold their fire and stay ready. Artillery still fires.
+    #[test]
+    fn weapons_that_need_vision_hold_fire_when_it_is_lost() {
+        use crate::commands::{Command, CommandKind};
+        use crate::unit_types::UnitTypeId as U;
+        use std::sync::Arc;
+        let mut sim = Sim::new(1, Arc::new(Heightmap::flat(101, 101)));
+        let spawns = [
+            (0, U::LIGHT_TANK, Vec2::new(300.0, 500.0)),
+            (0, U::LIGHT_ARTILLERY, Vec2::new(300.0, 530.0)),
+            (0, U::ASSAULT_WALKER, Vec2::new(300.0, 470.0)),
+            (1, U::COMMANDER, Vec2::new(400.0, 500.0)),
+        ];
+        for (seq, &(player, unit_type, pos)) in spawns.iter().enumerate() {
+            let kind = CommandKind::DebugSpawn { pos, unit_type };
+            let cmd = Command {
+                tick: 0,
+                player,
+                seq: seq as u32,
+                kind,
+            };
+            sim.insert_command(cmd).unwrap();
+        }
+        for _ in 0..20 {
+            sim.tick();
+        }
+        // Player 0's shooters; the enemy commander fires back.
+        let u = &sim.units;
+        let mine: Vec<usize> = (0..u.len()).filter(|&i| u.owner[i] == 0).collect();
+        for &i in &mine {
+            let n = sim.units.unit_type[i].def().weapons.len();
+            for ws in &mut sim.units.combat[i].weapons[..n] {
+                assert!(ws.target.is_some(), "{:?}", sim.units.unit_type[i]);
+                ws.reload = 0;
+                ws.beam = 0;
+            }
+        }
+        // The target is now on radar only.
+        sim.intel.players[0].cells.fill(flags::RADAR);
+        sim.fire_weapons();
+        let shots: Vec<EntityId> = sim
+            .events
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::SpawnProjectile(p) if p.owner == 0))
+            .map(|e| e.source)
+            .collect();
+        let id_of = |t: UnitTypeId| {
+            let u = &sim.units;
+            u.id[(0..u.len()).find(|&i| u.unit_type[i] == t).unwrap()]
+        };
+        assert_eq!(shots, [id_of(U::LIGHT_ARTILLERY)]);
+        assert!(sim.beams.iter().all(|b| b.owner != 0));
+        for &i in &mine {
+            let t = sim.units.unit_type[i];
+            if t != U::LIGHT_ARTILLERY {
+                assert!(sim.units.combat[i].weapons.iter().all(|w| w.reload == 0));
+            }
         }
     }
 }
