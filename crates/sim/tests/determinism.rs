@@ -470,6 +470,25 @@ fn thread_counts_match() {
     assert_eq!(one, eight);
 }
 
+/// Ticks run without the state hash leave the same state as hashed ones:
+/// a run that hashes only every 37th tick matches the full hash trail
+/// there.
+#[test]
+fn unhashed_ticks_reach_the_same_state() {
+    let seed = 2468;
+    let mut hashed = scenario(seed);
+    let hashes: Vec<u64> = (0..TICKS).map(|_| hashed.tick()).collect();
+    let mut sim = scenario(seed);
+    for (t, &h) in hashes.iter().enumerate() {
+        if t % 37 == 36 {
+            assert_eq!(sim.tick(), h, "tick {t}");
+        } else {
+            sim.tick_unhashed();
+        }
+    }
+    assert_eq!(sim.state_hash(), hashed.state_hash());
+}
+
 /// Saves taken at several ticks load, save the same bytes again, and run
 /// on with the same per-tick hashes as the uninterrupted run: in the
 /// opening, in full combat with shots in flight, with shields down and

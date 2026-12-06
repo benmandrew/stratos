@@ -46,7 +46,7 @@ The simulation runs at a fixed 10 Hz, so each tick has a budget of 100 ms. The c
 5. Projectile flight and hit tests, which queue damage events.
 6. Resolve queued events (damage, deaths, spawns) in sorted order.
 7. Economy: income, then drain from each builder at its build rate.
-8. Hash the state.
+8. Hash the state. `Sim::tick_unhashed` leaves this phase out for callers that discard the hash; the client uses it when it records no replay.
 
 ## Commands
 

@@ -891,6 +891,9 @@ impl Game {
             if !ran {
                 return;
             }
+        } else if self.recorder.is_none() {
+            // Only the replay being recorded reads the state hash.
+            self.sim.tick_unhashed();
         } else {
             let hash = self.sim.tick();
             if let Some((r, _)) = &mut self.recorder {

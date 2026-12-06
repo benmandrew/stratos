@@ -402,6 +402,16 @@ impl Sim {
 
     /// Runs one tick and returns the state hash at its end.
     pub fn tick(&mut self) -> u64 {
+        self.run_tick(true).expect("a hashed tick returns its hash")
+    }
+
+    /// Runs one tick without phase 8, for callers that would discard the
+    /// state hash. The state is the same as after [`tick`](Self::tick).
+    pub fn tick_unhashed(&mut self) {
+        self.run_tick(false);
+    }
+
+    fn run_tick(&mut self, hashed: bool) -> Option<u64> {
         let mut t = Instant::now();
         let mut lap = || {
             let now = Instant::now();
@@ -439,7 +449,7 @@ impl Sim {
         timings.events = lap();
         self.run_economy(); // Phase 7.
         timings.economy = lap();
-        let hash = self.state_hash(); // Phase 8.
+        let hash = hashed.then(|| self.state_hash()); // Phase 8.
         timings.hash = lap();
         self.timings = timings;
         self.tick += 1;
