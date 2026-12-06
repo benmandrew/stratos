@@ -10,7 +10,7 @@ Each milestone in `PLAN.md` ends with comprehensive tests, a review, signed comm
 
 ## Checks
 
-- `cargo nextest run --workspace --release` is the quick loop; it leaves out the match-length tests listed in `.config/nextest.toml`. `--profile full`, and CI, run everything.
+- `cargo nextest run --workspace --cargo-profile fast` is the quick loop; it leaves out the match-length tests listed in `.config/nextest.toml`. `--profile full`, and CI, run everything. The `fast` Cargo profile is release with incremental compilation (see "Build profiles" in `docs/architecture.md`); benchmarks and CI use `--release`.
 - The client's offscreen runs (`--screenshot`, `--frame-bench`) cache the fast-forwarded battle or demo in `target/release/scene-cache/`, keyed by a hash of the sources that decide it, so repeat runs skip the fast-forward.
 
 ## Constraints

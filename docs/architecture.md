@@ -10,6 +10,13 @@ The client is a Bevy application. It owns the window, input, UI, audio, assets a
 
 The client's `--screenshot PATH` renders offscreen to a 1,600 × 900 image with no window, so visual checks work while the display is locked.
 
+## Build profiles
+
+- **`fast`.** The release profile with *incremental compilation*, for the local edit, build and test loop. After a one-line edit in `sim`, the test binaries rebuild in 4 s instead of 18 s; after one in `client`, in 1.8 s instead of 5.6 s. The mean tick is about 2% slower: 5.14 ms against 5.05 ms in the combat benchmark, and 6.51 ms against 6.40 ms in the economy benchmark. A clean build takes 291 s against 316 s, and the quick test run takes 11 s in both.
+- **`release`.** CI, the benchmarks and every timing in this file use it.
+- **Measurement.** On 8 cores, with other builds holding the load average at 9 to 15, so absolute times are high; both profiles ran under the same load. The commands were `cargo test --workspace --profile <p> --no-run` and `cargo run --profile <p> -p sim --example bench [-- --economy]`.
+- **Caching.** With sccache, a clean release build took 28 s with a full cache against 295 s with an empty one. CI gets the same saving from `Swatinem/rust-cache`, which restores compiled dependencies, so it does not use sccache.
+
 ## Client frame loop
 
 - **Simulation thread.** Ticks run on a thread of their own, with their own `rayon` pool, so a slow tick does not stall frames. At each fixed step the client waits for the tick in flight, reads the new state in a short *tick window*, and marks the next tick as due. At the end of the frame, after every system that uses the game, it hands the game to the thread for that tick. A tick usually finishes within one or two frames. A frame with several fixed steps, at high game speed, runs the extra ticks on the main thread.

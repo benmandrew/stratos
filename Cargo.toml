@@ -16,3 +16,9 @@ rayon = "1"
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+
+# Release optimisation with incremental compilation, for the local
+# edit-build-test loop.
+[profile.fast]
+inherits = "release"
+incremental = true
