@@ -10,6 +10,13 @@
 //! targets seen only on radar, with [`RADAR_SPREAD`] times their spread.
 //! A weapon drops a target its owner can no longer detect well enough.
 //!
+//! Direct fire and instant hits also need a line of fire: the straight
+//! line from the shooter to the target's aim point must clear the terrain
+//! until it meets the target. A search skips blocked candidates, testing
+//! at most [`LINE_CANDIDATES`]; a held target is rechecked on scan ticks;
+//! and a weapon holds its fire, or ends its beam, while the line is
+//! blocked. Shells, missiles and bombs fly over terrain and need none.
+//!
 //! Targets are units or structures. A structure is a box over its
 //! footprint; shots hit the box, and ranges are measured to its nearest
 //! point. Weapons prefer threats: the nearest enemy unit or armed
@@ -52,6 +59,14 @@ pub const LONG_SCAN_PERIOD: u64 = 10;
 const TERRAIN_STEP_M: f32 = 5.0;
 /// Bisection steps that refine a terrain hit between two samples.
 const TERRAIN_REFINE: u32 = 8;
+/// Terrain is sampled along lines of fire at most this far apart, in
+/// metres: the heightmap's spacing.
+const LINE_STEP_M: f32 = crate::heightmap::SAMPLE_SPACING_M;
+
+/// A search for a target tests a clear line of fire to at most this many
+/// of the nearest candidates, and gives up until the next search if all
+/// are blocked.
+pub const LINE_CANDIDATES: usize = 8;
 
 /// Homing missiles aimed at ground targets leave the launcher this steeply:
 /// the vertical part of their initial direction, before normalising.
@@ -463,6 +478,30 @@ impl World<'_> {
         None
     }
 
+    /// Whether the straight line from `from` to where weapons aim at `r`
+    /// is clear of terrain until it meets the target's bounding sphere, or
+    /// box for a structure. The terrain is sampled at the heightmap's
+    /// spacing, so a ridge narrower than that may be missed.
+    pub fn line_of_fire(&self, from: Vec3, r: Row) -> bool {
+        let aim = self.aim(r);
+        let d = aim - from;
+        let entry = match r {
+            Row::Unit(j) => segment_sphere(from, d, aim, self.types[j].def().radius),
+            Row::Structure(j) => {
+                let (lo, hi) = self.st.bounds(j);
+                segment_box(from, d, lo, hi)
+            }
+        }
+        .unwrap_or(1.0);
+        let d = d * entry;
+        let n = (d.length() / LINE_STEP_M) as u32 + 1;
+        let step = 1.0 / n as f32;
+        (1..n).all(|k| {
+            let p = from + d * (k as f32 * step);
+            p.z >= self.map.sample(p.xy())
+        })
+    }
+
     /// Calls `f(row)` for every enemy of `owner`, in a layer `targets`
     /// covers, whose bounding sphere, or box for a structure, reaches
     /// within `radius` of `p`, in a fixed order. Targets whose centre lies
@@ -689,8 +728,11 @@ macro_rules! struct_view {
 impl Sim {
     /// Phase 2: checks each weapon's target and, on the shooter's scan
     /// tick, looks for a new one. A weapon keeps its target while it is
-    /// alive and in range. Under an attack order, weapons that can hit the
-    /// ordered target aim only at it. Units first, then turrets.
+    /// alive and in range, and, if it needs one, while it has a line of
+    /// fire on scan ticks. Under an attack order, weapons that can hit the
+    /// ordered target aim only at it; a unit whose line to it is blocked
+    /// is not engaged, so it moves on until it has one. Units first, then
+    /// turrets.
     pub(crate) fn acquire_targets(&mut self) {
         let tick = u64::from(self.tick);
         let Units {
@@ -898,19 +940,24 @@ fn acquire(
             && in_band(w, world.dist2(r, me))
             && engages(w, world.detection(r, mine))
     };
+    // Whether `w` has the line of fire it needs to `r`.
+    let clear = |w: &Weapon, r: Row| !w.needs_line_of_fire() || world.line_of_fire(me, r);
     let mut engaged = false;
     for (w, ws) in weapons.iter().zip(&mut c.weapons) {
         if let Some((h, r)) = forced
             && w.targets.hits(world.row_layer(r))
         {
-            ws.target = valid(w, r).then_some(h);
+            // A held line of fire is rechecked on scan ticks; a new one
+            // every tick, so an attacker stops as soon as it has one.
+            let held = ws.target == Some(h) && !scan(w);
+            ws.target = (valid(w, r) && (held || clear(w, r))).then_some(h);
             engaged |= ws.target.is_some();
             continue;
         }
         let kept = ws
             .target
             .and_then(|h| world.resolve_target(h))
-            .is_some_and(|r| valid(w, r));
+            .is_some_and(|r| valid(w, r) && (!scan(w) || clear(w, r)));
         if !kept {
             ws.target = None;
             if scan(w) {
@@ -930,13 +977,68 @@ pub fn engages(w: &Weapon, detected: u8) -> bool {
     detected & flags::VISION != 0 || (w.fires_on_radar() && detected & flags::RADAR != 0)
 }
 
+/// Order of target candidates: unarmed structures last (0 for units and
+/// armed structures, 1 for the rest), then squared distance, then entity
+/// ID.
+type Key = (u8, f32, EntityId);
+
+/// The nearest few target candidates, kept sorted by [`Key`].
+struct Nearest {
+    cap: usize,
+    len: usize,
+    items: [(Key, Row); LINE_CANDIDATES],
+}
+
+impl Nearest {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            len: 0,
+            items: [((0, 0.0, EntityId::NONE), Row::Unit(0)); LINE_CANDIDATES],
+        }
+    }
+
+    fn as_slice(&self) -> &[(Key, Row)] {
+        &self.items[..self.len]
+    }
+
+    /// The squared distance past which no candidate can enter: the
+    /// furthest held once full, otherwise `limit`.
+    fn bound(&self, limit: f32) -> f32 {
+        if self.len == self.cap {
+            self.items[self.len - 1].0.1
+        } else {
+            limit
+        }
+    }
+
+    fn offer(&mut self, key: Key, row: Row) {
+        if self.len == self.cap {
+            if key >= self.items[self.len - 1].0 {
+                return;
+            }
+        } else {
+            self.len += 1;
+        }
+        let mut k = self.len - 1;
+        while k > 0 && key < self.items[k - 1].0 {
+            self.items[k] = self.items[k - 1];
+            k -= 1;
+        }
+        self.items[k] = (key, row);
+    }
+}
+
 /// The best target `w` can hit from `me` for player `mine`: the nearest
 /// enemy unit or armed structure it may engage, by distance and then
 /// entity ID; if there is none in range, the nearest other enemy
-/// structure.
+/// structure. A weapon that needs a line of fire takes the first of the
+/// [`LINE_CANDIDATES`] nearest candidates it has one to, or none.
 fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Target> {
+    let line = w.needs_line_of_fire();
+    let cap = if line { LINE_CANDIDATES } else { 1 };
     let grid = world.grid;
-    let mut best: Option<(f32, EntityId, u32)> = None;
+    let mut units = Nearest::new(cap);
     let r2 = w.range * w.range;
     let min2 = w.min_range * w.min_range;
     for layer in [Layer::Land, Layer::Air] {
@@ -945,11 +1047,10 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
         }
         let g = grid.layer(layer);
         grid.for_each_ring(layer, me.xy(), w.range, |e| {
-            let bound = best.map_or(r2, |b| b.0);
             if g.owner[e] == mine {
-                return bound;
+                return units.bound(r2);
             }
-            let row = g.rows[e];
+            let row = g.rows[e] as usize;
             // The grid holds this tick's start positions, which phase 2
             // reads.
             let r = g.radius[e];
@@ -961,45 +1062,55 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
             let d = Vec3::new(g.pos[e].x, g.pos[e].y, z) - me;
             let d2 = d.length_squared();
             if d2 > r2 || d2 < min2 || !engages(w, world.intel.flags(mine, g.pos[e])) {
-                return bound;
+                return units.bound(r2);
             }
-            let key = (d2, world.id[row as usize]);
-            if best.is_none_or(|(bd, bid, _)| key < (bd, bid)) {
-                best = Some((d2, key.1, row));
-            }
-            best.map_or(r2, |b| b.0)
+            units.offer((0, d2, world.id[row]), Row::Unit(row));
+            units.bound(r2)
         });
-    }
-    let unit = best.map(|(d2, id, row)| (d2, id, Row::Unit(row as usize)));
-    if !w.targets.hits(Layer::Land) || world.st.grid.is_empty() {
-        return unit.map(|u| world.row_target(u.2));
     }
     // Armed structures compete with units; unarmed ones only win when
     // nothing armed is in range.
-    let mut found: Option<(u8, f32, EntityId, usize)> = None;
-    world.st.grid.for_each_near(me.xy(), w.range, |j| {
-        if world.st.owner[j] == mine {
-            return;
+    let mut structures = Nearest::new(cap);
+    if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
+        world.st.grid.for_each_near(me.xy(), w.range, |j| {
+            if world.st.owner[j] == mine {
+                return;
+            }
+            let d2 = world.st.dist2(j, me);
+            if d2 > r2 || d2 < min2 {
+                return;
+            }
+            if !engages(w, world.intel.footprint_flags(mine, world.st.footprint[j])) {
+                return;
+            }
+            let key = (u8::from(!world.st.armed(j)), d2, world.st.id[j]);
+            structures.offer(key, Row::Structure(j));
+        });
+    }
+    // Merge the two lists in key order and take the first candidate with
+    // a line of fire, testing at most `cap`.
+    let (mut a, mut b) = (units.as_slice(), structures.as_slice());
+    for _ in 0..cap {
+        let take_a = match (a.first(), b.first()) {
+            (Some(x), Some(y)) => x.0 <= y.0,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => return None,
+        };
+        let row = if take_a {
+            let row = a[0].1;
+            a = &a[1..];
+            row
+        } else {
+            let row = b[0].1;
+            b = &b[1..];
+            row
+        };
+        if !line || world.line_of_fire(me, row) {
+            return Some(world.row_target(row));
         }
-        let d2 = world.st.dist2(j, me);
-        if d2 > r2 || d2 < min2 {
-            return;
-        }
-        if !engages(w, world.intel.footprint_flags(mine, world.st.footprint[j])) {
-            return;
-        }
-        let key = (u8::from(!world.st.armed(j)), d2, world.st.id[j]);
-        if found.is_none_or(|(c, d, id, _)| key < (c, d, id)) {
-            found = Some((key.0, key.1, key.2, j));
-        }
-    });
-    let pick = match (unit, found) {
-        (Some(u), Some((0, d2, id, j))) if (d2, id) < (u.0, u.1) => Row::Structure(j),
-        (Some(u), _) => u.2,
-        (None, Some((_, _, _, j))) => Row::Structure(j),
-        (None, None) => return None,
-    };
-    Some(world.row_target(pick))
+    }
+    None
 }
 
 fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: &mut Out) {
@@ -1022,20 +1133,23 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
             let r = world.resolve_target(h)?;
             in_band(w, world.dist2(r, me)).then_some((h, r))
         });
+        // Checked only when about to fire, after movement.
+        let clear = |r: Row| !w.needs_line_of_fire() || world.line_of_fire(me, r);
         if ws.beam > 0 {
             match in_range {
-                Some((_, r)) => {
+                Some((_, r)) if clear(r) => {
                     ws.beam -= 1;
                     fire_ray(world, seed, tick, sh, slot, w, r, out, &mut push);
                 }
-                None => ws.beam = 0,
+                _ => ws.beam = 0,
             }
             continue;
         }
         let Some((h, r)) = in_range else {
             continue;
         };
-        if ws.reload > 0 {
+        // A blocked weapon holds its fire and stays ready.
+        if ws.reload > 0 || !clear(r) {
             continue;
         }
         let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);

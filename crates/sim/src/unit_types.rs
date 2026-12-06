@@ -107,6 +107,13 @@ impl Weapon {
         matches!(self.kind, WeaponKind::Ballistic | WeaponKind::Homing { .. })
     }
 
+    /// Whether the weapon needs a line of fire clear of terrain to take or
+    /// fire at a target: direct fire and instant hits, which fly straight.
+    /// Shells arc, missiles climb and bombs fall, so they do not.
+    pub fn needs_line_of_fire(&self) -> bool {
+        matches!(self.kind, WeaponKind::Direct | WeaponKind::Instant { .. })
+    }
+
     /// Ticks between searches for a new target. A search costs about the
     /// square of the range, so weapons past [`LONG_RANGE_M`] search once a
     /// second instead of twice: the long-range artillery's search covers a

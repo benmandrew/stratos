@@ -1,13 +1,14 @@
 //! Combat scenarios on small maps: each weapon kind hits what it should,
-//! terrain blocks fire, area damage and shots spare friendly units,
+//! direct fire and instant hits need a line of fire clear of terrain while
+//! shells arc over it, area damage and shots spare friendly units,
 //! anti-air ignores ground units, orders engage, and deaths leave wrecks.
 
 use std::sync::Arc;
 
 use sim::heightmap::METRES_PER_UNIT;
 use sim::{
-    Command, CommandKind, Heightmap, INTEL_PERIOD, Order, Sim, TICK_RATE_HZ, Target, UnitHandle,
-    UnitTypeId, Vec2, WreckSource,
+    Command, CommandKind, Heightmap, INTEL_PERIOD, Order, Sim, StructureTypeId, TICK_RATE_HZ,
+    Target, UnitHandle, UnitTypeId, Vec2, WreckSource,
 };
 
 /// 1 km square, 10 m between samples.
@@ -178,38 +179,267 @@ fn homing_missiles_follow_their_target() {
     assert_eq!(s.sim.stats().died, 1);
 }
 
+/// A heightmap that is flat but for a ridge one sample wide along column
+/// `col`, over sample rows `rows`, `height_m` tall at its crest.
+fn ridge(col: u32, rows: std::ops::RangeInclusive<u32>, height_m: f32) -> Heightmap {
+    let mut h = vec![0u16; (SAMPLES * SAMPLES) as usize];
+    for row in rows {
+        h[(row * SAMPLES + col) as usize] = (height_m / METRES_PER_UNIT) as u16;
+    }
+    Heightmap::from_raw(SAMPLES, SAMPLES, h)
+}
+
+/// A short ridge at x = 280 m, from y = 480 m to 520 m, that hides a
+/// unit at (300, 500) from one at (200, 500).
+fn short_ridge() -> Heightmap {
+    ridge(28, 48..=52, 20.0)
+}
+
+impl Scene {
+    fn target(&self, k: usize, slot: usize) -> Option<Target> {
+        self.row(k)
+            .and_then(|i| self.sim.units().combat()[i].weapons[slot].target)
+    }
+
+    fn pos(&self, k: usize) -> Vec2 {
+        self.sim.units().positions()[self.row(k).unwrap()].xy()
+    }
+}
+
 /// A ridge between an assault walker and its target stops both its beam
-/// and its cannon shots; without the ridge the same target takes damage.
+/// and its cannon: the walker takes no target and fires nothing. Without
+/// the ridge the same target takes damage.
 #[test]
-fn terrain_blocks_fire() {
-    let ridge = |height_m: f32| {
-        let mut h = vec![0u16; (SAMPLES * SAMPLES) as usize];
-        for row in 0..SAMPLES {
-            h[(row * SAMPLES + 30) as usize] = (height_m / METRES_PER_UNIT) as u16;
-        }
-        Heightmap::from_raw(SAMPLES, SAMPLES, h)
-    };
+fn instant_and_direct_fire_need_a_line() {
     let units = [
         (0, UnitTypeId::ASSAULT_WALKER, p(240.0, 500.0)),
         (1, UnitTypeId::ENGINEER_T3, p(360.0, 500.0)),
     ];
-    let mut blocked = Scene::new(ridge(20.0), &units);
-    let mut beam_ends = Vec::new();
+    let mut blocked = Scene::new(ridge(30, 0..=SAMPLES - 1, 20.0), &units);
     for _ in 0..20 * TICK_RATE_HZ {
         blocked.sim.tick();
         blocked.sim.check_invariants().unwrap();
-        beam_ends.extend(blocked.sim.beams().iter().map(|b| b.to));
+        assert!(blocked.sim.beams().is_empty(), "the walker fired its beam");
+        assert_eq!(blocked.target(0, 0), None);
+        assert_eq!(blocked.target(0, 1), None);
     }
-    assert!(!beam_ends.is_empty(), "the walker fired its beam");
-    for to in &beam_ends {
-        assert!(to.x < 300.0 && to.x > 280.0, "beam ended at {to:?}");
-    }
-    assert!(blocked.sim.stats().shots > 0);
+    assert_eq!(blocked.sim.stats().shots, 0);
     assert_eq!(blocked.health(1), blocked.max_health(1));
 
-    let mut open = Scene::new(ridge(0.0), &units);
-    open.run_secs(20);
+    let mut open = Scene::new(ridge(30, 0..=SAMPLES - 1, 0.0), &units);
+    let mut beams = 0;
+    for _ in 0..20 * TICK_RATE_HZ {
+        open.sim.tick();
+        beams += open.sim.beams().len();
+    }
+    assert!(beams > 0 && open.sim.stats().shots > 0);
     assert!(open.health(1) < open.max_health(1));
+}
+
+/// A light tank does not take an enemy behind a ridge as its target, and
+/// does once the enemy walks into the open.
+#[test]
+fn ridge_hides_a_target_until_it_comes_out() {
+    let mut s = Scene::new(
+        short_ridge(),
+        &[
+            (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(300.0, 500.0)),
+        ],
+    );
+    s.run_secs(5);
+    assert_eq!(s.target(0, 0), None);
+    assert_eq!(s.sim.stats().shots, 0);
+    assert_eq!(s.health(1), s.max_health(1));
+
+    s.command(
+        1,
+        CommandKind::Move {
+            units: vec![s.handles[1]],
+            target: p(300.0, 560.0),
+        },
+    );
+    s.run_secs(15);
+    assert_eq!(s.target(0, 0), Some(Target::Unit(s.handles[1])));
+    assert!(s.sim.stats().shots > 0);
+    assert!(s.health(1) < s.max_health(1));
+}
+
+/// A light tank with a nearer enemy behind a ridge and a further one in
+/// the open shoots at the open one.
+#[test]
+fn blocked_nearer_target_is_passed_over() {
+    let mut s = Scene::new(
+        short_ridge(),
+        &[
+            (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(300.0, 500.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(300.0, 580.0)),
+        ],
+    );
+    s.run_secs(10);
+    assert_eq!(s.target(0, 0), Some(Target::Unit(s.handles[2])));
+    assert_eq!(s.health(1), s.max_health(1));
+    assert!(s.health(2) < s.max_health(2));
+}
+
+/// A held target that walks behind a ridge is dropped, and the tank
+/// stops firing.
+#[test]
+fn held_target_behind_a_ridge_is_dropped() {
+    let mut s = Scene::new(
+        short_ridge(),
+        &[
+            (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(300.0, 580.0)),
+        ],
+    );
+    s.run_secs(5);
+    assert_eq!(s.target(0, 0), Some(Target::Unit(s.handles[1])));
+    s.command(
+        1,
+        CommandKind::Move {
+            units: vec![s.handles[1]],
+            target: p(300.0, 500.0),
+        },
+    );
+    s.run_secs(20);
+    assert!((s.pos(1) - p(300.0, 500.0)).length() < 5.0);
+    assert_eq!(s.target(0, 0), None);
+    let shots = s.sim.stats().shots;
+    let health = s.health(1);
+    s.run_secs(10);
+    assert_eq!(s.sim.stats().shots, shots);
+    assert_eq!(s.health(1), health);
+}
+
+/// A tank ordered to attack a target in range but behind a ridge moves
+/// round the ridge until it has a line of fire, then stops and fires.
+#[test]
+fn attack_order_moves_until_it_has_a_line() {
+    let mut s = Scene::new(
+        short_ridge(),
+        &[
+            (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(300.0, 500.0)),
+        ],
+    );
+    let (tank, target) = (s.handles[0], s.handles[1]);
+    s.run_ticks(INTEL_PERIOD);
+    s.command(
+        0,
+        CommandKind::Attack {
+            units: vec![tank],
+            target: Target::Unit(target),
+        },
+    );
+    let start = s.pos(0);
+    while s.sim.stats().shots == 0 && s.sim.current_tick() < 60 * TICK_RATE_HZ {
+        s.run_ticks(1);
+    }
+    assert!(s.sim.stats().shots > 0, "the tank fired");
+    let at = s.pos(0);
+    assert!((at - start).length() > 10.0, "the tank moved, to {at:?}");
+    let range = UnitTypeId::LIGHT_TANK.def().weapons[0].range;
+    assert!((at - s.pos(1)).length() <= range);
+    s.run_secs(5);
+    let held = s.pos(0);
+    assert!((held - at).length() < 3.0, "the tank stopped, at {held:?}");
+    assert!(s.health(1) < s.max_health(1));
+}
+
+/// A tank on attack-move passes an enemy that a ridge hides, without
+/// stopping or firing.
+#[test]
+fn attack_move_passes_blocked_targets() {
+    let mut s = Scene::new(
+        ridge(25, 0..=SAMPLES - 1, 20.0),
+        &[
+            (0, UnitTypeId::LIGHT_TANK, p(200.0, 100.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(300.0, 500.0)),
+        ],
+    );
+    s.command(
+        0,
+        CommandKind::AttackMove {
+            units: vec![s.handles[0]],
+            target: p(200.0, 900.0),
+        },
+    );
+    let range = UnitTypeId::LIGHT_TANK.def().weapons[0].range;
+    let mut passed_in_range = false;
+    for _ in 0..90 {
+        s.run_secs(1);
+        assert_eq!(s.target(0, 0), None);
+        passed_in_range |= (s.pos(0) - s.pos(1)).length() < range;
+    }
+    assert!(passed_in_range, "the tank came within range");
+    assert!(
+        s.pos(0).y > 850.0,
+        "the tank reached its goal, at {:?}",
+        s.pos(0)
+    );
+    assert_eq!(s.sim.stats().shots, 0);
+    assert_eq!(s.health(1), s.max_health(1));
+}
+
+/// A point defence turret ignores an enemy behind a ridge and fires once
+/// the enemy is in the open.
+#[test]
+fn turret_waits_for_a_clear_target() {
+    let mut s = Scene::new(
+        short_ridge(),
+        &[(1, UnitTypeId::ENGINEER_T3, p(300.0, 500.0))],
+    );
+    s.command(
+        0,
+        CommandKind::DebugStructure {
+            structure_type: StructureTypeId::POINT_DEFENCE_T1,
+            pos: p(200.0, 500.0),
+        },
+    );
+    s.run_secs(5);
+    let st = s.sim.structures();
+    assert_eq!(st.len(), 1);
+    let range = StructureTypeId::POINT_DEFENCE_T1.def().weapons[0].range;
+    assert!((s.pos(0) - p(200.0, 500.0)).length() < range);
+    assert_eq!(st.combat()[0].weapons[0].target, None);
+    assert_eq!(s.sim.stats().shots, 0);
+    assert_eq!(s.health(0), s.max_health(0));
+
+    s.command(
+        1,
+        CommandKind::Move {
+            units: vec![s.handles[0]],
+            target: p(300.0, 580.0),
+        },
+    );
+    s.run_secs(15);
+    let st = s.sim.structures();
+    assert_eq!(
+        st.combat()[0].weapons[0].target,
+        Some(Target::Unit(s.handles[0]))
+    );
+    assert!(s.sim.stats().shots > 0);
+    assert!(s.health(0) < s.max_health(0));
+}
+
+/// Shells arc over a ridge that blocks every straight line to their
+/// target.
+#[test]
+fn artillery_fires_over_a_ridge() {
+    let mut s = Scene::new(
+        ridge(25, 0..=SAMPLES - 1, 20.0),
+        &[
+            (0, UnitTypeId::LIGHT_ARTILLERY, p(100.0, 500.0)),
+            (1, UnitTypeId::ENGINEER_T3, p(400.0, 500.0)),
+            // A spotter, in the open.
+            (0, UnitTypeId::ENGINEER_T1, p(400.0, 380.0)),
+        ],
+    );
+    s.run_secs(40);
+    assert!(s.sim.stats().shots >= 8);
+    assert!(s.health(1) < s.max_health(1));
 }
 
 /// Shells hurt every enemy in their blast, but not the shooter's own units

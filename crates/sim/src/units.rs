@@ -132,7 +132,8 @@ pub struct WeaponState {
 pub struct Combat {
     pub weapons: [WeaponState; MAX_WEAPONS],
     /// Set in phase 2 when the unit has something to shoot at: under an
-    /// attack order, its ordered target in range; otherwise any target.
+    /// attack order, its ordered target in range and, for weapons that
+    /// need one, with a line of fire; otherwise any target.
     /// Land units on attack-move or attack orders stop while engaged.
     pub engaged: bool,
 }

@@ -84,18 +84,18 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## Next
 
-Work is paused. Resume in this order: M10, then M11, then M12. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
+Resume in this order: M11, then M12. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
 
 ## M10: Line of fire
 
-Fixes a bug the user reported: direct-fire units shoot at enemies behind ridges and hit the terrain. Partial, unreviewed work is committed on branch `line-of-fire` (worktree `.claude/worktrees/agent-ad4027a098f181302`): combat changes written, tests unfinished. Review it before building on it.
+Fixes a bug the user reported: direct-fire units shoot at enemies behind ridges and hit the terrain.
 
-- [ ] Direct-fire and instant-hit weapons (beams included) acquire or keep a target only with a clear line from muzzle to target over the heightmap, and check again before each shot. Ballistic, homing and bomb weapons are unaffected.
-- [ ] Bound the cost: a cheap ray-march at the heightmap's 10 m spacing with early exit, at most 8 candidates per weapon per rescan. Mean tick may rise by at most about 10% (`cargo run --release -p sim --example bench`).
-- [ ] Orders: an attack order on a blocked target moves until it has a clear line; attack-move stops only for clear targets; turrets wait.
-- [ ] Tests: target behind a ridge ignored until in the open; open target preferred to a nearer blocked one; attack order moves then fires; artillery still fires over; beams obey the rule; a held target that moves behind a ridge is dropped.
-- [ ] Docs: drop *pending* from the line-of-fire sentence in `docs/architecture.md`. Replays recorded before this change diverge, as expected.
-- [ ] Commit, fast-forward `main`, then rebase `m10-graphics` onto it.
+- [x] Direct-fire and instant-hit weapons (beams included) acquire or keep a target only with a clear line from muzzle to target over the heightmap, and check again before each shot. Ballistic, homing and bomb weapons are unaffected.
+- [x] Bound the cost: a cheap ray-march at the heightmap's 10 m spacing with early exit, at most 8 candidates per weapon per rescan. Mean tick may rise by at most about 10% (`cargo run --release -p sim --example bench`).
+- [x] Orders: an attack order on a blocked target moves until it has a clear line; attack-move stops only for clear targets; turrets wait.
+- [x] Tests: target behind a ridge ignored until in the open; open target preferred to a nearer blocked one; attack order moves then fires; artillery still fires over; beams obey the rule; a held target that moves behind a ridge is dropped.
+- [x] Docs: drop *pending* from the line-of-fire sentence in `docs/architecture.md`. Replays recorded before this change diverge, as expected.
+- [x] Commit, fast-forward `main`, then rebase `m10-graphics` onto it.
 
 ## M11: Graphics
 
@@ -134,3 +134,4 @@ The weaknesses logged below, most visible first.
 - **M7.** At the default demo start (18 minutes) there are no shields or long-range guns yet; shields appear at about 23 minutes and guns at 27 to 28. The commander's build rate can outrun its own energy, so the demo holds it back, and the demo's tuning is sensitive. Red stalls on energy late in the demo, so its shields go down. The HUD economy text wraps once income reaches three digits. These go to the polish pass after M9.
 - **M8.** Normal against normal is slow to finish: in 6 seeds on a 10 km map, 4 ended at 87 to 150 minutes and 2 had no winner by 150 minutes. Armies file through ridge gaps in single file and trade evenly, turrets near factories hold off larger armies, and economy raids drain both sides late. Energy still runs far ahead of mass. Air scouts die early, so the AI rarely sees the enemy commander. The AI does not use transports or ferry routes. With 4 or more opponents the opponents row can run off the top bar. These go to the polish pass after M9.
 - **M9.** The repository has no remote, so the CI workflow has not run on GitHub; `ubuntu-24.04-arm` may be unavailable for a private repository, and `macos-latest` covers ARM anyway. Cross-architecture hashes were checked locally under Rosetta instead. A crafted file with a valid checksum and hash could still make load panic. Files carry no fingerprint of the unit table, so a balance change makes old replays diverge instead of being refused. Seeking back in a long 16,000-unit replay holds about 3 MB of snapshots per game-minute. After a load, the HUD's loss counts and the demo's wave counts restart from zero. Recording overwrites `replays/latest.replay` each run.
+- **M10.** Each worktree's `target` is a symlink to the main checkout's, so a benchmark built in one checkout overwrites the other's `target/release/examples/bench`. Compare branches with a separate `CARGO_TARGET_DIR` for each. Replays recorded before M10 diverge.
