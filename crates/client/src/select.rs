@@ -283,7 +283,6 @@ fn select_units(
     if !shift {
         selection.clear();
     }
-    let units = game.sim.units();
     let s = game.sim.structures();
     let mine = |owner: u8| control.player.is_none_or(|p| p == owner);
     // Units are picked where they are drawn, from the frame: between ticks
@@ -312,13 +311,8 @@ fn select_units(
             }
         }
     } else {
-        let nearest = (0..units.len())
-            .filter(|&i| unit_ok(i))
-            .filter_map(|i| Some((i, screen(i)?.distance(end))))
-            .filter(|&(_, d)| d <= CLICK_PX)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((i, _)) = nearest {
-            selection.ids.insert(units.ids()[i].0);
+        if let Some(i) = fu.nearest_on_screen(unit_ok, screen, end, CLICK_PX) {
+            selection.ids.insert(fu.ids[i]);
         } else if let Some(j) = structure_at(&game, cam, transform, end, structure_ok) {
             selection.structures.insert(s.ids()[j].0);
         }
@@ -422,15 +416,14 @@ fn order_units(
     // which may hold the next tick.
     let fu = &frame.units;
     let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let nearest_unit = (0..fu.len())
-        .filter(|&i| fu.shown[i])
-        .filter_map(|i| {
-            let s = cam.world_to_viewport(*global, fu.drawn(i, f)).ok()?;
-            Some((fu.ids[i], s.distance(cursor)))
-        })
-        .filter(|&(_, d)| d <= CLICK_PX)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .and_then(|(id, _)| units.ids().iter().position(|e| e.0 == id));
+    let nearest_unit = fu
+        .nearest_on_screen(
+            |i| fu.shown[i],
+            |i| cam.world_to_viewport(*global, fu.drawn(i, f)).ok(),
+            cursor,
+            CLICK_PX,
+        )
+        .and_then(|i| units.ids().iter().position(|e| e.0 == fu.ids[i]));
     let w = game.sim.wrecks();
     let nearest_wreck = if rts.is_strategic() {
         None

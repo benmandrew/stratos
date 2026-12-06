@@ -103,6 +103,23 @@ impl FrameUnits {
     pub fn is_air(&self, i: usize) -> bool {
         self.types[i].def().layer == Layer::Air
     }
+
+    /// The row passing `ok` whose screen point, from `screen`, lies nearest
+    /// `cursor` and within `max` pixels.
+    pub fn nearest_on_screen(
+        &self,
+        ok: impl Fn(usize) -> bool,
+        screen: impl Fn(usize) -> Option<Vec2>,
+        cursor: Vec2,
+        max: f32,
+    ) -> Option<usize> {
+        (0..self.len())
+            .filter(|&i| ok(i))
+            .filter_map(|i| Some((i, screen(i)?.distance(cursor))))
+            .filter(|&(_, d)| d <= max)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
 }
 
 pub struct FrameShot {
@@ -256,6 +273,37 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_on_screen_picks_from_the_snapshot_rows() {
+        let mut game = Game::demo();
+        while game.sim.units().len() < 3 {
+            game.step();
+        }
+        let mut frame = Frame::default();
+        take(&game, Viewpoint(None), &mut frame);
+        let u = &frame.units;
+        let n = u.len();
+        // Lay the rows out on a line, 10 px apart.
+        let screen = |i: usize| Some(Vec2::new(i as f32 * 10.0, 0.0));
+        let all = |_| true;
+        assert_eq!(
+            u.nearest_on_screen(all, screen, Vec2::new(12.0, 0.0), 5.0),
+            Some(1)
+        );
+        assert_eq!(
+            u.nearest_on_screen(|i| i != 1, screen, Vec2::new(12.0, 0.0), 5.0),
+            None
+        );
+        assert_eq!(
+            u.nearest_on_screen(|i| i != 1, screen, Vec2::new(12.0, 0.0), 9.0),
+            Some(2)
+        );
+        // A pick past the last row returns that row: the search covers the
+        // snapshot's rows only, however many units the game holds by now.
+        let far = Vec2::new(n as f32 * 10.0, 0.0);
+        assert_eq!(u.nearest_on_screen(all, screen, far, 1.0e9), Some(n - 1));
+    }
 
     #[test]
     #[cfg_attr(debug_assertions, ignore = "needs a release build")]
