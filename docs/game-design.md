@@ -45,6 +45,7 @@ The user makes the game-design decisions recorded here.
 
 - **Art style.** Clean sci-fi: simple low-poly models with hard edges, textured with panel lines, vents and light wear. Hulls are muted metal greys; the team colour is on trim, stripes and lights. Every unit and structure type has a distinct silhouette. Terrain blends grass, rock, dirt and snow by slope and height.
 - **Animation.** Turrets turn to face their target. Walker legs and tank tracks do not animate.
+- **Strategic icons.** As in Supreme Commander: the outer shape gives the general type, black markings inside give the exact type, and every icon has a black outline.
 - **Line of fire.** Direct-fire and instant-hit weapons need a clear line through the terrain to pick, keep or fire at a target. Artillery, missiles and bombs fire over terrain.
 
 ## Provisional
@@ -72,6 +73,7 @@ Design calls Claude made while the user was away, for review.
 - **Blocked targets.** A unit on an attack order whose target is blocked by terrain keeps moving until it has a clear line. Attack-move stops only for targets with a clear line. Turrets wait for a clear target.
 - **Difficulty.** Easy: 0.8× income, 2 s reaction delay. Normal: 1.0×, 1 s. Hard: 1.5×, 0.5 s. The multiplier applies to commander and structure income, not to reclaim.
 - **AI behaviour.** The AI sends waves from its rally point every 60 s once enough units wait (8 at first, up to 40), gathers them 1,200 m short of the objective, and attacks once 60% have arrived. Objectives are a seen enemy commander, else the nearest known enemy structure. From 15 minutes it may assault the enemy base instead, more often as the match goes on. It also defends its base, scouts, guards with fighters, and raids economies with bombers and gunships. Late in the match it builds 2 shields and 2 long-range guns.
+- **Icon shapes and markings.** Shapes: a diamond for land units, a triangle for other aircraft, an arrowhead for fighters, a broad wedge for bombers, a pentagon for gunships, a large hexagon for the commander, a square for structures and a wide rectangle for factories. Markings: a dot for direct fire, a dot on a bar for the sniper, a cross for artillery, an arrow for missiles, a chevron for anti-air, a hollow square for engineers, a ring with a dot for scouts and radar, a down-pointing triangle for bombs, two bars for transports, a diamond for mass, a bolt for energy, the same on a bar for storage, a hollow diamond or triangle for land or air factories, a dome for shields and a star for the commander. One to three bars below the shape give the tier. Every unit and structure type has its own icon, and every icon has the same size on screen.
 - **Unit stats.** Every unit's health, speed, costs, build time and weapons are provisional values chosen to fit the tier-efficiency and match-length decisions. They are listed in [units.md](units.md).
 
 ## Open

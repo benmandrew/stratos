@@ -15,6 +15,7 @@ mod frame_bench;
 mod fx;
 mod gallery;
 mod hud;
+mod icons;
 mod instancing;
 mod intel;
 mod link;

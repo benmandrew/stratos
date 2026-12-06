@@ -220,8 +220,7 @@ mod instanced {
     /// radians per tick.
     const CIRCLE_M: f32 = 4.0;
     const TURN_PER_TICK: f32 = 0.12;
-    /// Icon height in logical pixels.
-    const ICON_PX: f32 = 7.0;
+    use crate::view::ICON_PX;
 
     /// One unit of the scene.
     struct Unit {
@@ -259,19 +258,16 @@ mod instanced {
             list.push(Batch::new(mesh.clone(), kind));
             list.len() - 1
         };
-        let land_icon = meshes.add(
-            Mesh::from(Rectangle::new(1.0, 1.0))
-                .rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
-        );
-        let air_icon = meshes.add(Triangle2d::new(
-            bevy::math::Vec2::new(0.0, 0.7),
-            bevy::math::Vec2::new(-0.6, -0.5),
-            bevy::math::Vec2::new(0.6, -0.5),
-        ));
-        let icons = [
-            add(&land_icon, BatchKind::Icon { px: ICON_PX }),
-            add(&air_icon, BatchKind::Icon { px: ICON_PX }),
-        ];
+        // Per type: icon batches.
+        let icons: Vec<_> = (0..models.units.len())
+            .map(|t| {
+                let icon = crate::icons::unit_icon(UnitTypeId(t as u8));
+                add(
+                    &meshes.add(crate::icons::icon_mesh(icon)),
+                    BatchKind::Icon { px: ICON_PX },
+                )
+            })
+            .collect();
         // Per type: body, turret and wreck batches.
         let per_type: Vec<_> = models
             .units
@@ -308,7 +304,7 @@ mod instanced {
                     body: if wreck { whole } else { body },
                     turret: if wreck { None } else { turret },
                     far: if wreck { whole } else { far },
-                    icon: icons[usize::from(air)],
+                    icon: icons[t],
                 }
             })
             .collect();

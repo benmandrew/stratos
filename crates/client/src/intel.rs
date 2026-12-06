@@ -237,7 +237,7 @@ fn draw_blips(
     for b in game.sim.view_for(me).blips() {
         let at = b.prev_pos + (b.pos - b.prev_pos) * f;
         let p = Vec3::new(at.x, map.sample(at) + 4.0, -at.y);
-        let size = ICON_PX * px_per_m * camera.translation.distance(p);
+        let size = ICON_PX * 0.45 * px_per_m * camera.translation.distance(p);
         let iso = Isometry3d::new(p, camera.rotation);
         gizmos.circle(iso, size, BLIP_COLOUR).resolution(10);
         gizmos.circle(iso, size * 0.25, BLIP_COLOUR).resolution(6);

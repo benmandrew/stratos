@@ -19,11 +19,13 @@
 //!
 //! Models are lit like the team material (`models/team.wesl`): the same
 //! atlas, team mask, glow and scorch, and the same PBR lighting. Icons
-//! are flat team colour at a constant size on screen, faced to the camera
+//! are flat team colour times their vertex colour, at a constant size on
+//! screen, faced to the camera
 //! and lifted towards it so hills do not clip them, as `view.rs` places
 //! them. Model meshes need every attribute `models/mesh.rs` writes:
-//! position, normal, both UVs, tangent and colour. Icon meshes need only
-//! positions, in the XY plane, 1 unit tall for `px` pixels.
+//! position, normal, both UVs, tangent and colour. Icon meshes need
+//! positions and colours, in the XY plane, 1 unit tall for `px` pixels,
+//! with +Z towards the camera.
 //!
 //! Batches are drawn in the `Transparent3d` phase, opaque with depth
 //! writes, sorted before every truly transparent item, so shields and
@@ -119,9 +121,10 @@ pub enum BatchKind {
     /// Lit with the team material. `scorch` is 0 for live units and 1
     /// for wrecks.
     Model { scorch: f32 },
-    /// Unlit flat team colour: a camera-facing quad of constant screen
-    /// size, `px` logical pixels tall (times each instance's `scale`),
-    /// lifted towards the eye by 3 times its size so hills do not clip it.
+    /// Unlit team colour times vertex colour: a camera-facing mesh of
+    /// constant screen size, `px` logical pixels tall (times each
+    /// instance's `scale`), lifted towards the eye by 3 times its size so
+    /// hills do not clip it.
     Icon { px: f32 },
 }
 

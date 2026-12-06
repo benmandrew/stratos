@@ -6,7 +6,8 @@
 //   world = T(position) · Ry(yaw) · T(pivot) · Ry(turret yaw) · vertex.
 //
 // Models are lit as models/team.wesl lights the team material. Icons are
-// flat team colour, faced to the camera at a constant size on screen.
+// flat, faced to the camera at a constant size on screen, in the team
+// colour times their vertex colour (white fill, black outline and marks).
 
 import bevy_pbr::render::{
     mesh_view_bindings::view,
@@ -162,6 +163,7 @@ fn model_fragment(in: ModelOutput, @builtin(front_facing) is_front: bool) -> @lo
 
 struct IconVertex {
     @location(0) position: vec3<f32>,
+    @location(5) color: vec4<f32>,
     @location(8) prev: vec4<f32>,
     @location(9) cur: vec4<f32>,
     @location(12) team: u32,
@@ -191,7 +193,7 @@ fn icon_vertex(v: IconVertex) -> IconOutput {
     var out: IconOutput;
     out.world_position = vec4(world, 1.0);
     out.position = view.clip_from_world * out.world_position;
-    out.colour = team_colour(v.team);
+    out.colour = team_colour(v.team) * v.color.rgb;
     return out;
 }
 

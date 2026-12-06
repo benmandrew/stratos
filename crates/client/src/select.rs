@@ -588,7 +588,7 @@ fn draw_selected_units(
         let p = units.drawn(i, f);
         let colour = player_colour(units.owners[i]).mix(&Color::WHITE, 0.6);
         if strategic {
-            let r = ICON_PX * 1.1 * px_per_m * camera.translation.distance(p);
+            let r = ICON_PX * 0.7 * px_per_m * camera.translation.distance(p);
             gizmos
                 .circle(Isometry3d::new(p, camera.rotation), r, colour)
                 .resolution(12);

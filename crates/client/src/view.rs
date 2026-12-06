@@ -5,15 +5,15 @@
 //! their own that turn towards their weapon's target. Units farther from
 //! the camera than [`FAR_M`] draw their low-detail mesh, turret included.
 //! Past the strategic-zoom threshold the models give way to flat icons of
-//! constant screen size: diamonds for land units, triangles for aircraft,
-//! and a larger hexagon for each commander.
+//! constant screen size, drawn by [`crate::icons`]: the shape gives the
+//! general type, a black marking the role and bars below it the tier.
 //! Structures are their models on a plinth at the height of the highest
 //! ground under them, with a foundation below where the ground falls
 //! away further than the plinth reaches. A shield generator's bubble is a
 //! translucent dome, cyan at full health and fading through amber to red
 //! as it weakens; it is hidden while down. Unfinished sites are
 //! translucent and grow with their build progress. At strategic zoom
-//! structures are square icons. Wrecks are scorched copies of the unit or
+//! structures are icons too. Wrecks are scorched copies of the unit or
 //! structure models, left where they died; they are hidden at strategic
 //! zoom. Deposits are green rings on the ground, and working engineers
 //! have a line to what they work on.
@@ -23,7 +23,7 @@
 //! ghosts of what was last seen there.
 
 use std::collections::HashMap;
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::prelude::*;
 use sim::{StructureKind, StructureTypeId, WreckSource};
@@ -32,6 +32,7 @@ use crate::camera::{RtsCamera, metres_per_px};
 use bevy::camera::primitives::{Frustum, Sphere as Bounds};
 
 use crate::frame::Frame;
+use crate::icons;
 use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches, InstanceGlobals};
 use crate::intel::Viewpoint;
 use crate::models::ModelAssets;
@@ -39,17 +40,9 @@ use crate::models::material::{TeamMaterial, TeamMaterials};
 use crate::models::structures::PLINTH_DEPTH_M;
 use crate::{Game, to_world};
 
-/// Icon size on screen for a medium unit, in logical pixels.
-pub const ICON_PX: f32 = 7.0;
-
-/// Icon size for a unit type, relative to [`ICON_PX`]: larger units get
-/// larger icons.
-fn icon_scale(t: &sim::UnitType) -> f32 {
-    if !t.buildable {
-        return 2.4;
-    }
-    (0.6 + t.radius / 12.0).min(1.6)
-}
+/// Height on screen of a land unit's icon, without its tier bars, in
+/// logical pixels. Every icon is drawn at this scale.
+pub const ICON_PX: f32 = 16.0;
 /// Height of a structure above the highest ground under it, in metres.
 const STRUCTURE_HEIGHT_M: f32 = 24.0;
 
@@ -120,8 +113,9 @@ impl Plugin for ViewPlugin {
 
 #[derive(Resource)]
 struct UnitAssets {
-    /// Icons for land units, aircraft, structures and commanders.
-    icons: [Handle<Mesh>; 4],
+    /// Icons by unit type and by structure type.
+    unit_icons: Vec<Handle<Mesh>>,
+    structure_icons: Vec<Handle<Mesh>>,
     icon_materials: [Handle<StandardMaterial>; PLAYERS],
     /// Unfinished sites, by owner.
     site_materials: [Handle<StandardMaterial>; PLAYERS],
@@ -200,8 +194,8 @@ struct UnitDrawn {
 /// The instance batches units are drawn in.
 struct UnitBatches {
     types: Vec<TypeBatches>,
-    /// Icons for land units, aircraft and commanders.
-    icons: [usize; 3],
+    /// Icons by unit type.
+    icons: Vec<usize>,
     staged: Vec<Staged>,
 }
 
@@ -253,12 +247,6 @@ fn load_assets(
         unlit: true,
         ..default()
     };
-    let diamond = Mesh::from(Rectangle::new(1.0, 1.0)).rotated_by(Quat::from_rotation_z(FRAC_PI_4));
-    let triangle = Mesh::from(Triangle2d::new(
-        Vec2::new(0.0, 0.7),
-        Vec2::new(-0.6, -0.5),
-        Vec2::new(0.6, -0.5),
-    ));
     let faded = |c: Color| StandardMaterial {
         base_color: c.mix(&Color::srgb(0.5, 0.5, 0.5), 0.5).with_alpha(0.3),
         alpha_mode: AlphaMode::Blend,
@@ -266,12 +254,16 @@ fn load_assets(
         ..default()
     };
     commands.insert_resource(UnitAssets {
-        icons: [
-            meshes.add(diamond),
-            meshes.add(triangle),
-            meshes.add(Rectangle::new(1.0, 1.0)),
-            meshes.add(RegularPolygon::new(0.75, 6)),
-        ],
+        unit_icons: (0..)
+            .map(sim::UnitTypeId)
+            .take_while(|t| t.get().is_some())
+            .map(|t| meshes.add(icons::icon_mesh(icons::unit_icon(t))))
+            .collect(),
+        structure_icons: (0..)
+            .map(StructureTypeId)
+            .take_while(|t| t.get().is_some())
+            .map(|t| meshes.add(icons::icon_mesh(icons::structure_icon(t))))
+            .collect(),
         icon_materials: PLAYER_COLOURS.map(|c| materials.add(unlit(c))),
         site_materials: PLAYER_COLOURS.map(|c| {
             materials.add(StandardMaterial {
@@ -381,12 +373,11 @@ fn make_batches(
             }
         })
         .collect();
-    let icon = BatchKind::Icon { px: ICON_PX };
-    let icons = [
-        add(&assets.icons[0], icon, None),
-        add(&assets.icons[1], icon, None),
-        add(&assets.icons[3], icon, None),
-    ];
+    let icons = assets
+        .unit_icons
+        .iter()
+        .map(|mesh| add(mesh, BatchKind::Icon { px: ICON_PX }, None))
+        .collect();
     UnitBatches {
         types,
         icons,
@@ -475,17 +466,9 @@ fn fill_unit_batches(
         let owner = u32::from(units.owners[i]).min(PLAYERS as u32 - 1);
         let t = units.types[i];
         if strategic {
-            let icon = if t.is_commander() {
-                2
-            } else {
-                usize::from(units.is_air(i))
-            };
-            staged[index.icons[icon]].instances.push(Instance::icon(
-                units.prev[i],
-                units.cur[i],
-                owner,
-                icon_scale(t.def()),
-            ));
+            staged[index.icons[usize::from(t.0)]]
+                .instances
+                .push(Instance::icon(units.prev[i], units.cur[i], owner, 1.0));
             continue;
         }
         let drawn = views.by_id.entry(units.ids[i]).or_default();
@@ -676,12 +659,11 @@ pub struct StructureViews {
     strategic: bool,
 }
 
-/// Marks a structure's Bevy entity, with the bottom and full height of
-/// its box and its footprint size, for placing icons.
+/// Marks a structure's Bevy entity, with the centre of the top of its
+/// box, for placing icons.
 #[derive(Component)]
 struct StructureBox {
     centre: Vec3,
-    size: f32,
 }
 
 /// A structure as the viewpoint knows it: as it is, or as a ghost of how
@@ -807,7 +789,6 @@ fn structure_look(
         skin,
         sbox: StructureBox {
             centre: Vec3::new(centre.x, top, -centre.y),
-            size: size.x.max(size.y),
         },
         turret: complete && !k.ghost,
     }
@@ -872,7 +853,7 @@ fn spawn_structure(
 
 /// After each tick, adds models for newly known structures, redraws those
 /// that grew, were upgraded or became ghosts, and removes those no longer
-/// known. At strategic zoom every structure is a square icon instead.
+/// known. At strategic zoom every structure is an icon instead.
 #[allow(clippy::too_many_arguments)]
 fn sync_structures(
     mut commands: Commands,
@@ -909,7 +890,7 @@ fn sync_structures(
                 dress(
                     commands,
                     v.entity,
-                    assets.icons[2].clone(),
+                    assets.structure_icons[usize::from(k.stype.0)].clone(),
                     Skin::Plain(icon.clone()),
                 );
             } else {
@@ -960,7 +941,7 @@ fn sync_structures(
 }
 
 /// At strategic zoom, faces structure icons to the camera at a constant
-/// screen size, larger for larger structures.
+/// screen size.
 #[allow(clippy::type_complexity)]
 fn place_structure_icons(
     views: Res<StructureViews>,
@@ -974,8 +955,7 @@ fn place_structure_icons(
     let eye = camera_transform.translation;
     let px_per_m = metres_per_px(camera);
     for (mut t, b) in &mut icons {
-        let scale = (0.7 + b.size / 60.0).min(1.5);
-        let size = ICON_PX * scale * px_per_m * eye.distance(b.centre);
+        let size = ICON_PX * px_per_m * eye.distance(b.centre);
         let to_eye = (eye - b.centre).normalize_or_zero();
         t.translation = b.centre + to_eye * size * 3.0;
         t.rotation = camera_transform.rotation;
