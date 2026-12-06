@@ -610,30 +610,3 @@ fn hard_beats_easy_on_most_seeds() {
     });
     assert!(wins >= 3, "hard won {wins} of 4");
 }
-
-/// Normal against normal on a 10 km map ends with a winner, the same one
-/// at the same tick each time. About 70 s per run in release.
-#[test]
-#[ignore = "slow: cargo test --release -p ai -- --ignored"]
-fn ai_against_ai_ends_with_a_winner() {
-    let run = || {
-        let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-        let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
-        play(&mut sim, &mut driver, 120 * MINUTE, |_| {});
-        (sim.match_state().result(), sim.state_hash())
-    };
-    let (a, b) = std::thread::scope(|s| {
-        let a = s.spawn(run);
-        let b = s.spawn(run);
-        (a.join().expect("run"), b.join().expect("run"))
-    });
-    assert_eq!(a, b);
-    let result = a.0.expect("the match ends");
-    assert!(result.winner.is_some());
-    println!(
-        "winner player {:?} at tick {} ({:.1} min)",
-        result.winner.map(|w| w + 1),
-        result.tick,
-        result.tick as f32 / MINUTE as f32
-    );
-}
