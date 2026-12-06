@@ -359,6 +359,7 @@ fn spawn_ghost(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut warm: ResMut<crate::warm_up::WarmUp>,
 ) {
     let ghost = |c: Color| StandardMaterial {
         base_color: c.with_alpha(0.35),
@@ -370,9 +371,11 @@ fn spawn_ghost(
         valid: materials.add(ghost(Color::srgb(0.3, 1.0, 0.4))),
         invalid: materials.add(ghost(Color::srgb(1.0, 0.25, 0.2))),
     };
+    let mesh = meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)).translated_by(Vec3::Y * 0.5));
+    warm.add(&mesh, materials.valid.clone());
     commands.spawn((
         Ghost,
-        Mesh3d(meshes.add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)).translated_by(Vec3::Y * 0.5))),
+        Mesh3d(mesh),
         MeshMaterial3d(materials.valid.clone()),
         Transform::default(),
         Visibility::Hidden,

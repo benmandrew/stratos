@@ -191,6 +191,7 @@ fn spawn_layers(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut warm: ResMut<crate::warm_up::WarmUp>,
 ) {
     for (kind, texture, alpha_mode) in [
         (LayerKind::Glow, glow_texture(), AlphaMode::Add),
@@ -206,6 +207,7 @@ fn spawn_layers(
             fog_enabled: false,
             ..default()
         });
+        warm.add(&mesh, material.clone());
         commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material),

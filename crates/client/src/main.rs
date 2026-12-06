@@ -26,6 +26,7 @@ mod survey;
 mod terrain;
 mod ui;
 mod view;
+mod warm_up;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -131,6 +132,8 @@ pub struct Options {
     pub frame_bench: Option<u32>,
     /// Keep the simulation running while the frame bench measures.
     pub frame_bench_live: bool,
+    /// Flip the zoom this many times while the frame bench measures.
+    pub zoom_bench: Option<u32>,
 }
 
 /// A skirmish's setup.
@@ -260,7 +263,12 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      warm-up, then print the mean and worst frame times.
                      The simulation is paused while frames are timed.
   --frame-bench-live N
-                     As --frame-bench, with the simulation running.";
+                     As --frame-bench, with the simulation running.
+  --zoom-bench N     As --frame-bench, flipping the zoom across the
+                     strategic threshold N times, and print the slowest
+                     frame after each switch. Fails if a pipeline compiles
+                     on a switch. After --frame-bench-live, the simulation
+                     keeps running.";
 
 /// A structure type by its name in lower case with dashes, such as
 /// `t1-land-factory`.
@@ -302,6 +310,7 @@ impl Options {
             gallery: None,
             frame_bench: None,
             frame_bench_live: false,
+            zoom_bench: None,
         };
         let mut no_record = false;
         let mut skirmish = false;
@@ -422,6 +431,12 @@ impl Options {
                     o.frame_bench_live = a == "--frame-bench-live";
                     let v = value()?;
                     o.frame_bench = Some(v.parse().map_err(|_| format!("bad frame count: {v}"))?);
+                }
+                "--zoom-bench" => {
+                    let v = value()?;
+                    let n: u32 = v.parse().map_err(|_| format!("bad switch count: {v}"))?;
+                    o.zoom_bench = Some(n);
+                    o.frame_bench = Some(n * frame_bench::SWITCH_EVERY as u32);
                 }
                 "-h" | "--help" => {
                     println!("{USAGE}");
@@ -1135,7 +1150,11 @@ fn main() -> AppExit {
                 .chain()
                 .after(link::Launch),
         )
-        .add_plugins((models::ModelsPlugin, instancing::InstancingPlugin))
+        .add_plugins((
+            models::ModelsPlugin,
+            instancing::InstancingPlugin,
+            warm_up::WarmUpPlugin,
+        ))
         .add_plugins((
             terrain::TerrainPlugin,
             camera::CameraPlugin,
@@ -1157,6 +1176,7 @@ fn main() -> AppExit {
         app.add_plugins(frame_bench::FrameBenchPlugin {
             frames,
             live: options.frame_bench_live,
+            zoom: options.zoom_bench,
         });
     }
     app.run()

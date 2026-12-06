@@ -83,7 +83,7 @@ impl Plugin for ViewPlugin {
             .init_resource::<StructureViews>()
             .init_resource::<WreckViews>()
             .init_resource::<ShieldViews>()
-            .add_systems(Startup, load_assets)
+            .add_systems(Startup, (load_assets, register_warm_up).chain())
             .add_systems(
                 PostUpdate,
                 cull_unit_batches.after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
@@ -296,6 +296,36 @@ fn load_assets(
             })
         }),
     });
+}
+
+/// Registers every mesh and material pair the views draw, so their
+/// pipelines compile at start-up and not on first sight: models,
+/// turrets, foundations and wrecks with the team materials, sites and
+/// ghosts, icons, and shield domes.
+fn register_warm_up(
+    assets: Res<UnitAssets>,
+    models: Res<ModelAssets>,
+    team: Res<TeamMaterials>,
+    mut warm: ResMut<crate::warm_up::WarmUp>,
+) {
+    for m in &models.structures {
+        warm.add(&m.body, team.player(0));
+        if let Some((turret, _)) = &m.turret {
+            warm.add(turret, team.player(0));
+        }
+        warm.add(&m.whole, team.wreck.clone());
+        warm.add(&m.whole, assets.site_materials[0].clone());
+        warm.add(&m.whole, assets.ghost_materials[0].clone());
+    }
+    for m in &models.units {
+        warm.add(&m.whole, team.wreck.clone());
+    }
+    warm.add(&models.foundation, team.player(0));
+    for icon in &assets.structure_icons {
+        warm.add(icon, assets.icon_materials[0].clone());
+        warm.add(icon, assets.icon_ghost_materials[0].clone());
+    }
+    warm.add(&assets.dome, assets.dome_materials[0][0].clone());
 }
 
 /// Spawns a turret for a model that has one, as a child of `parent`.
