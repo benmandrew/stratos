@@ -31,14 +31,21 @@ The user makes the game-design decisions recorded here.
 - **Storage.** Storage structures raise each player's mass and energy caps. There are no mass fabricators and no adjacency bonuses.
 - **Radar targeting.** Artillery and missiles can fire at radar blips, with extra spread. Direct-fire units need vision.
 - **Unit roster.** T1 keeps roles that stay useful late in a match: scouts, fast raiders, cheap anti-air and engineers. The unit cap counts every unit as 1, whatever its tier.
+- **Match length.** A typical 8-player match on a 20 km map lasts about 45 minutes. Build times, costs and economy growth are tuned to this.
+- **Roster size.** 4 to 5 land units and 2 to 3 air units per tier, so 18 to 24 units in all.
+- **Tier efficiency.** Higher tiers give more combat value per unit of mass: about 1.3× for T2 and 1.7× for T3, relative to T1. Each upgrade then pays back its cost, and the unit cap pushes late armies upward. T1 stays useful through its roles.
+- **T1 roster.** Land: engineer, scout, light tank, light artillery, mobile anti-air. Air: air scout, interceptor, light bomber. The commander is unique per player and outside the roster. Names are placeholders.
+- **T2 roster.** Land: engineer, main battle tank, mobile missile launcher, mobile flak. Air: gunship, transport.
+- **T3 roster.** Land: engineer, assault walker, mobile heavy artillery, heavy anti-air, sniper. Air: air-superiority fighter, strategic bomber, heavy gunship.
+- **Ferry routes.** Transports can follow a ferry route, carrying units from a rally point to a destination repeatedly without further orders.
 - **Map props.** None. Rocks and trees are scenery only, with no reclaim.
-- **Strategic weapons.** Shield generators that project bubble shields to absorb projectiles, and long-range artillery structures. Both are T3.
+- **Strategic weapons.** Shield generators that project bubble shields to absorb projectiles, and long-range artillery structures. Both are T3. Shields stop bombs as well as shells.
 - **AI opponents.** One AI personality first. It sees only what its own intel shows. Difficulty comes from resource multipliers and reaction delays. Distinct personalities (rusher, turtle, air-heavy) come later.
 - **Defeat.** When a commander dies, all of that player's units and structures are destroyed, leaving wrecks. Destruction starts after a short delay and is spread randomly over a window, so the base does not vanish in one tick. Defaults: a 3 s delay, then a 10 s window.
 
 ## Open
 
-- The units themselves: count per tier, roles, costs and speeds.
+- Costs, speeds and weapon stats for every unit.
 - Maps: hand-made, generated, or both.
 - Control scheme and UI layout.
 - Art style.
