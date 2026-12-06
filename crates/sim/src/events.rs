@@ -11,15 +11,26 @@
 //! share one sequence, counted in log order.
 
 use crate::math::Vec2;
+use crate::structures::{Footprint, StructureHandle};
+use crate::unit_types::UnitTypeId;
 use crate::units::{EntityId, UnitHandle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventKind {
     /// Create a unit. The target is [`EntityId::NONE`], so spawns apply
     /// after every event on an existing entity.
-    Spawn { owner: u8, pos: Vec2 },
+    Spawn {
+        owner: u8,
+        unit_type: UnitTypeId,
+        pos: Vec2,
+    },
     /// Remove a unit. Ignored if the unit is already gone.
     Death { unit: UnitHandle },
+    /// Create a structure. The target is [`EntityId::NONE`], as for
+    /// spawns. Refused if it overlaps another structure.
+    PlaceStructure { owner: u8, footprint: Footprint },
+    /// Remove a structure. Ignored if it is already gone.
+    RemoveStructure { structure: StructureHandle },
 }
 
 #[derive(Clone, Debug, PartialEq)]

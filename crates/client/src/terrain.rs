@@ -12,7 +12,7 @@ use crate::Game;
 
 /// Use every `STRIDE`th sample in each direction: 501 × 501 vertices for a
 /// 10 km map, 20 m apart.
-const STRIDE: u32 = 2;
+pub const STRIDE: u32 = 2;
 
 pub struct TerrainPlugin;
 
@@ -55,7 +55,10 @@ fn spawn_terrain(
 
 /// Builds a triangle mesh with one vertex per `stride` samples, in Bevy's
 /// frame, with normals from central differences and colours by height.
-fn terrain_mesh(map: &Heightmap, stride: u32) -> Mesh {
+/// The UVs run from (0, 0) at the south-west corner to (1, 1) at the
+/// north-east, so a texture with one texel per cell, row 0 to the south,
+/// lines up with the navigation grid.
+pub fn terrain_mesh(map: &Heightmap, stride: u32) -> Mesh {
     let cols = (map.cols() - 1) / stride + 1;
     let rows = (map.rows() - 1) / stride + 1;
     let metres = |col: u32, row: u32| {
@@ -75,10 +78,17 @@ fn terrain_mesh(map: &Heightmap, stride: u32) -> Mesh {
     let mut positions = Vec::with_capacity(n);
     let mut normals = Vec::with_capacity(n);
     let mut colours = Vec::with_capacity(n);
+    let mut uvs = Vec::with_capacity(n);
+    let (sx, sy) = ((map.cols() - 1) as f32, (map.rows() - 1) as f32);
     for row in 0..rows {
         for col in 0..cols {
             let h = metres(col, row);
             positions.push([col as f32 * spacing, h, -(row as f32 * spacing)]);
+            let (c, r) = (
+                (col * stride).min(map.cols() - 1),
+                (row * stride).min(map.rows() - 1),
+            );
+            uvs.push([c as f32 / sx, r as f32 / sy]);
             // Slopes along sim x and sim y (north).
             let dx = (metres((col + 1).min(cols - 1), row) - metres(col.saturating_sub(1), row))
                 / (2.0 * spacing);
@@ -105,6 +115,7 @@ fn terrain_mesh(map: &Heightmap, stride: u32) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_indices(Indices::U32(indices))
 }
 

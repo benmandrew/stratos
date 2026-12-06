@@ -49,15 +49,18 @@ Each phase runs as a `rayon` parallel iteration over the dense arrays, and each 
 
 ## Spatial grid
 
-A uniform grid, rebuilt every tick with a counting sort over cell index, with separate layers for land and air. Target acquisition, local avoidance and projectile hit tests all query it. Cell size is tuned by profiling.
+A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell index, with separate layers for land and air. Target acquisition, local avoidance and projectile hit tests all query it. Profiling picked the cell size: the mean rebuild took 2.9 ms at 24 m, 2.0 ms at 32 m, 0.8 ms at 64 m and 0.6 ms at 96 m, while movement time barely changed.
 
 ## Movement
 
-- **Navigation grid.** One per movement layer and *clearance class* (footprint size). Structures write into it when placed or destroyed. The only layer is land; aircraft need none. The layer set stays generic so naval, hover and amphibious layers can be added later.
-- **Pathfinding.** Hierarchical. The grid splits into sectors of 32 × 32 cells joined by *portals*. A* runs over the portal graph, then *flow fields* cover the sectors along the route. Flow fields are cached per destination and sector, and every unit in one move order shares them. A change to the navigation grid invalidates the cached fields in the affected sectors.
-- **Local avoidance.** Separation steering from neighbours found through the spatial grid.
-- **Group moves.** Each unit gets a formation slot relative to the group's centre and heading. The group moves at the speed of its slowest member.
-- **Air.** No grid pathfinding. Aircraft steer directly, within turn-rate limits.
+- **Unit types.** A static table gives each type its movement layer (land or air), footprint radius, maximum speed and turn rate. The current types are placeholders: small, medium and large land units, and one aircraft.
+- **Navigation grid.** 10 m cells over the heightmap, for the land layer only; aircraft need none. A cell is blocked when its slope exceeds 0.5 (about 27°) or a structure covers it. Instead of one grid per footprint size, a single *clearance field* holds each cell's distance to the nearest blocked cell, capped at 3; small, medium and large units need clearance 1, 2 and 3. Structure changes are batched and refreshed once per tick, locally, and the result matches a full rebuild. The layer set stays generic so naval, hover and amphibious layers can be added later.
+- **Pathfinding.** Hierarchical. The grid splits into sectors of 32 × 32 cells joined by *portals* per clearance class. A* runs over the portal graph, then *flow fields* cover the sectors along the route. A flow field is a pure function of the grid, sector, target and class, so caching and eviction cannot affect determinism. Each field starts its exit cells at their distance to the next step's target, so routes run diagonally instead of hugging sector edges. Before movement, the needed fields are collected, sorted, deduplicated and computed in parallel; movement only reads the cache. The cache is a `BTreeMap`, evicts fields unused for 300 ticks once it holds more than 4,096, and is excluded from the state hash. Unreachable goals resolve to the nearest reachable point.
+- **Structure changes.** A change invalidates cached fields in the affected sectors, and every group replans its route. Replanning every group will cost too much once bases build continuously; M5 must limit it to routes through affected sectors.
+- **Local avoidance.** Separation steering from neighbours found through the spatial grid. Land units never enter blocked cells.
+- **Group moves.** All units in one move command form a group. Each unit gets a formation slot around the target, spaced at twice the largest member radius plus 4 m (land) or 30 m (air). The group moves at the speed of its slowest member, and units steer to their slot near the end.
+- **Air.** No grid pathfinding. Aircraft steer directly, within turn-rate limits, at 60 m above terrain, and circle their destination at 1.3 times their turn radius.
+- **Cost.** At 16,000 units (10% aircraft) on a 40 km map with ridges and 96 structures, the mean tick is 7.6 ms on 8 threads (`cargo run --release -p sim --example bench`). Path planning spikes to 22 ms when many long orders arrive in one tick. The serial state hash takes 3.2 ms, the largest phase; M4 replaces it with a word-wise hash over chunks hashed in parallel and combined in a fixed order.
 
 ## Combat
 

@@ -7,6 +7,8 @@
 //! whole or in part, and never panics.
 
 use crate::math::Vec2;
+use crate::structures::StructureHandle;
+use crate::unit_types::UnitTypeId;
 use crate::units::UnitHandle;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,17 +29,30 @@ impl Command {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandKind {
-    /// Send units straight to a point. Units the player does not own, and
-    /// handles that do not resolve, are skipped. A point outside the map is
-    /// clamped to its edge.
+    /// Send units to a point. The land units form one group and the air
+    /// units another; each group keeps a formation around the point and
+    /// moves at its slowest member's speed. Land units path round
+    /// obstacles; if the point cannot be reached they go as near as they
+    /// can. Units the player does not own, and handles that do not
+    /// resolve, are skipped. A point outside the map is clamped to its
+    /// edge.
     Move {
         units: Vec<UnitHandle>,
         target: Vec2,
     },
-    /// Debug: spawn one unit for the player at a point, clamped to the map.
-    DebugSpawn { pos: Vec2 },
+    /// Debug: spawn one unit of a type for the player at a point, clamped
+    /// to the map. A land unit on a cell it cannot stand in moves to the
+    /// nearest one it can. An unknown type is ignored.
+    DebugSpawn { pos: Vec2, unit_type: UnitTypeId },
     /// Debug: destroy units the player owns.
     DebugKill { units: Vec<UnitHandle> },
+    /// Debug: place a structure for the player, centred on `pos`, of
+    /// `size` metres rounded to whole navigation cells (1 to 32 cells a
+    /// side). Refused if it would overlap another structure. Land units
+    /// under it move to the nearest open cell.
+    DebugPlaceStructure { pos: Vec2, size: Vec2 },
+    /// Debug: remove structures the player owns.
+    DebugRemoveStructure { structures: Vec<StructureHandle> },
 }
 
 /// A command arrived for a tick the simulation has already run.
@@ -110,6 +125,7 @@ mod tests {
             seq,
             kind: CommandKind::DebugSpawn {
                 pos: Vec2::new(seq as f32, 0.0),
+                unit_type: UnitTypeId::SMALL,
             },
         }
     }

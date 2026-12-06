@@ -4,10 +4,12 @@ use std::fmt::Write;
 
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
+use sim::PhaseTimings;
 
 use crate::Game;
 use crate::camera::RtsCamera;
 use crate::demo::UNIT_CAP;
+use crate::overlay::Overlays;
 use crate::select::Selection;
 use crate::view::{PLAYER_COLOURS, UnitViews};
 
@@ -83,7 +85,8 @@ fn spawn_hud(mut commands: Commands) {
             hud.spawn((
                 Text::new(
                     "WASD/arrows/edges pan | wheel zoom | left-click/drag select | \
-                     right-click move | Space pause | +/- speed | . step",
+                     right-click move | Space pause | +/- speed | . step | \
+                     F1-F3 overlays",
                 ),
                 font(12.0),
                 TextColor(Color::srgb(0.65, 0.65, 0.65)),
@@ -118,6 +121,7 @@ fn time_controls(
 #[allow(clippy::too_many_arguments)]
 fn update_hud(
     game: Res<Game>,
+    overlays: Res<Overlays>,
     views: Res<UnitViews>,
     selection: Res<Selection>,
     rts: Res<RtsCamera>,
@@ -136,10 +140,11 @@ fn update_hud(
     let stats = &game.demo.stats;
     for (mut t, &PlayerText(p)) in &mut players {
         t.0 = format!(
-            "Player {} ({}): {} units (cap {UNIT_CAP}), {} lost, {} waves",
+            "Player {} ({}): {} units incl. {} aircraft (cap {UNIT_CAP}), {} lost, {} waves",
             p + 1,
             ["blue", "red"][p],
             views.counts[p],
+            views.aircraft[p],
             stats.losses[p],
             stats.waves[p],
         );
@@ -161,6 +166,18 @@ fn update_hud(
         game.mean_tick().as_secs_f64() * 1e3,
         game.last_demo.as_secs_f64() * 1e3,
     );
+    let _ = write!(s, "Phases, mean ms:");
+    for (name, d) in PhaseTimings::NAMES.iter().zip(game.mean_phases()) {
+        let _ = write!(s, "  {name} {:.2}", d.as_secs_f64() * 1e3);
+    }
+    let _ = writeln!(s);
+    let _ = writeln!(
+        s,
+        "{} structures   {} groups   {} flow fields cached",
+        game.sim.structures().len(),
+        game.sim.groups().as_slice().len(),
+        game.sim.cached_flow_fields(),
+    );
     let _ = writeln!(
         s,
         "{fps:.0} fps   {} units in contact   camera {:.0} m ({})",
@@ -172,10 +189,14 @@ fn update_hud(
             "close, meshes"
         },
     );
-    let _ = write!(
+    let _ = writeln!(
         s,
         "{} selected   {} orders issued",
         selection.ids.len(),
         selection.orders
     );
+    let _ = write!(s, "Overlays:");
+    for ((key, _, label), on) in Overlays::KEYS.iter().zip(overlays.as_array()) {
+        let _ = write!(s, "  {key} {label} [{}]", if on { "on" } else { "off" });
+    }
 }

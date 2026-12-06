@@ -18,6 +18,23 @@ pub const METRES_PER_UNIT: f32 = 1.0 / 64.0;
 /// Highest point the test-map generator produces, in metres.
 pub const TEST_MAP_MAX_HEIGHT_M: f32 = 400.0;
 
+/// Relief of the test map's rolling noise, as a fraction of the map's
+/// extent, up to [`NOISE_MAX_M`]. Small maps get gentle hills rather than
+/// cliffs, so noise alone stays below the navigation grid's slope limit.
+const NOISE_RELIEF_PER_M: f32 = 0.03;
+const NOISE_MAX_M: f32 = 300.0;
+
+/// One ridge per this much map area, in square metres.
+const RIDGE_AREA_M2: f32 = 6.0e6;
+/// Ridge length and spacing scale with the map up to this extent.
+const RIDGE_FULL_SCALE_M: f32 = 8_000.0;
+/// Width of a ridge's flat crest, either side of its axis.
+const RIDGE_CREST_M: f32 = 5.0;
+/// Gaps in a ridge ramp up to full height over this distance.
+const RIDGE_RAMP_M: f32 = 30.0;
+/// Ridge ends taper over this distance.
+const RIDGE_TAPER_M: f32 = 150.0;
+
 /// A grid of `u16` heights at [`SAMPLE_SPACING_M`] spacing.
 ///
 /// Sample `(col, row)` sits at `(col * 10 m, row * 10 m)`, so the map covers
@@ -59,15 +76,23 @@ impl Heightmap {
         Self::from_raw(cols, rows, vec![0; cols as usize * rows as usize])
     }
 
-    /// Generates a test map of fractal value noise.
+    /// Generates a test map: fractal value noise with steep ridges.
     ///
-    /// The largest octave has a wavelength of up to 5,120 m (less on small
-    /// maps), and each further octave halves the wavelength and amplitude,
-    /// down to 40 m. Every lattice value comes from the counter-based
-    /// generator, so the map depends only on `seed` and the size.
+    /// The noise's largest octave has a wavelength of up to 5,120 m (less
+    /// on small maps), and each further octave halves the wavelength and
+    /// amplitude, down to 40 m. Its relief grows with the map, up to
+    /// 300 m. On top of it sit straight ridges with cliff-like flanks
+    /// (slope 2), too steep for land units, broken by gaps every few
+    /// hundred metres, so paths must find a way round or through. Every
+    /// random value comes from the counter-based generator, so the map
+    /// depends only on `seed` and the size.
     pub fn generate_test_map(seed: u64, cols: u32, rows: u32) -> Self {
         assert!(cols >= 2 && rows >= 2, "a heightmap needs 2 × 2 samples");
         let extent = (cols.max(rows) - 1) as f32 * SAMPLE_SPACING_M;
+        let size = Vec2::new(
+            (cols - 1) as f32 * SAMPLE_SPACING_M,
+            (rows - 1) as f32 * SAMPLE_SPACING_M,
+        );
 
         let mut wavelength = 5120.0f32;
         while wavelength > 80.0 && wavelength > extent * 0.5 {
@@ -84,7 +109,9 @@ impl Heightmap {
             amplitude *= 0.5;
             index += 1;
         }
-        let scale = TEST_MAP_MAX_HEIGHT_M / (total_amplitude * METRES_PER_UNIT);
+        let relief = (extent * NOISE_RELIEF_PER_M).min(NOISE_MAX_M);
+        let noise_scale = relief / total_amplitude;
+        let ridges = Ridge::generate(seed, size);
 
         let mut heights = vec![0u16; cols as usize * rows as usize];
         heights
@@ -92,15 +119,27 @@ impl Heightmap {
             .enumerate()
             .for_each(|(row, out)| {
                 let y = row as f32 * SAMPLE_SPACING_M;
-                for (col, h) in out.iter_mut().enumerate() {
-                    let x = col as f32 * SAMPLE_SPACING_M;
-                    let mut n = 0.0f32;
-                    for o in &octaves {
-                        n += o.sample(x, y);
+                let mut line: Vec<f32> = (0..cols)
+                    .map(|col| {
+                        let x = col as f32 * SAMPLE_SPACING_M;
+                        let mut n = 0.0f32;
+                        for o in &octaves {
+                            n += o.sample(x, y);
+                        }
+                        n * noise_scale
+                    })
+                    .collect();
+                for r in ridges.iter().filter(|r| r.lo.y <= y && y <= r.hi.y) {
+                    let c0 = (r.lo.x / SAMPLE_SPACING_M).max(0.0) as usize;
+                    let c1 = ((r.hi.x / SAMPLE_SPACING_M) as usize + 1).min(cols as usize);
+                    for (col, h) in line.iter_mut().enumerate().take(c1).skip(c0) {
+                        *h += r.height_at(Vec2::new(col as f32 * SAMPLE_SPACING_M, y));
                     }
-                    // `n` is in [0, total_amplitude), so this stays in range.
+                }
+                for (h, m) in out.iter_mut().zip(line) {
                     // Adding 0.5 and truncating rounds to nearest.
-                    *h = (n * scale + 0.5) as u16;
+                    let m = m.clamp(0.0, TEST_MAP_MAX_HEIGHT_M);
+                    *h = (m / METRES_PER_UNIT + 0.5) as u16;
                 }
             });
         Self::from_raw(cols, rows, heights)
@@ -161,6 +200,80 @@ impl Heightmap {
     /// A hash of the size and every sample, computed once at construction.
     pub fn digest(&self) -> u64 {
         self.digest
+    }
+}
+
+/// A straight ridge with a flat crest, linear flanks and gaps.
+struct Ridge {
+    centre: Vec2,
+    /// Unit vector along the ridge.
+    axis: Vec2,
+    half_length: f32,
+    height: f32,
+    flank: f32,
+    /// Centres of the gaps, along the axis from the centre.
+    gaps: Vec<f32>,
+    gap_half_width: f32,
+    /// Bounding box.
+    lo: Vec2,
+    hi: Vec2,
+}
+
+impl Ridge {
+    fn generate(seed: u64, size: Vec2) -> Vec<Self> {
+        let count = (size.x * size.y / RIDGE_AREA_M2 + 0.5) as u64;
+        let scale = (size.x.max(size.y) / RIDGE_FULL_SCALE_M).min(1.0);
+        (0..count)
+            .map(|k| {
+                let r = |j: u32| rand_f32(seed, j, k, rng::stream::TERRAIN_RIDGE);
+                let centre = Vec2::new(r(0) * size.x, r(1) * size.y);
+                let angle = r(2) * std::f32::consts::PI;
+                let axis = Vec2::new(libm::cosf(angle), libm::sinf(angle));
+                let half_length = (1_500.0 + 2_500.0 * r(3)) * scale * 0.5;
+                let height = (60.0 + 50.0 * r(4)) * scale.max(0.3);
+                let flank = height * 0.5;
+                let spacing = (500.0 + 400.0 * r(5)) * scale.max(0.3);
+                let gap_half_width = (80.0 + 60.0 * r(6)) * 0.5;
+                let mut gaps = Vec::new();
+                let mut s = -half_length + spacing * (0.3 + 0.4 * r(7));
+                while s < half_length {
+                    gaps.push(s);
+                    s += spacing;
+                }
+                let reach = half_length + RIDGE_CREST_M + flank;
+                let ext = Vec2::new(axis.x.abs(), axis.y.abs()) * half_length
+                    + Vec2::new(RIDGE_CREST_M + flank, RIDGE_CREST_M + flank);
+                debug_assert!(ext.x <= reach + 1.0 && ext.y <= reach + 1.0);
+                Self {
+                    centre,
+                    axis,
+                    half_length,
+                    height,
+                    flank,
+                    gaps,
+                    gap_half_width,
+                    lo: centre - ext,
+                    hi: centre + ext,
+                }
+            })
+            .collect()
+    }
+
+    fn height_at(&self, p: Vec2) -> f32 {
+        let d = p - self.centre;
+        let along = d.dot(self.axis);
+        let across = (d.x * self.axis.y - d.y * self.axis.x).abs();
+        let cross = 1.0 - ((across - RIDGE_CREST_M) / self.flank).clamp(0.0, 1.0);
+        if cross <= 0.0 {
+            return 0.0;
+        }
+        let mut lengthwise =
+            smoothstep(((self.half_length - along.abs()) / RIDGE_TAPER_M).clamp(0.0, 1.0));
+        for &g in &self.gaps {
+            let x = ((along - g).abs() - self.gap_half_width) / RIDGE_RAMP_M;
+            lengthwise = lengthwise.min(smoothstep(x.clamp(0.0, 1.0)));
+        }
+        self.height * cross * lengthwise
     }
 }
 

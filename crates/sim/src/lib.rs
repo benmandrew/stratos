@@ -8,15 +8,27 @@
 
 pub mod commands;
 pub mod events;
+pub mod groups;
 pub mod hash;
 pub mod heightmap;
 pub mod math;
+mod movement;
+pub mod nav;
 pub mod rng;
 pub mod sim;
+mod slots;
+pub mod spatial;
+pub mod structures;
+pub mod unit_types;
 pub mod units;
 
 pub use commands::{Command, CommandKind, CommandLog, LateCommand};
+pub use groups::{Group, Groups};
 pub use heightmap::Heightmap;
 pub use math::{Vec2, Vec3};
-pub use sim::{Sim, Stats, TICK_RATE_HZ, TICK_SECONDS};
+pub use movement::CRUISE_ALTITUDE_M;
+pub use nav::NavGrid;
+pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS};
+pub use structures::{Footprint, StructureHandle, Structures};
+pub use unit_types::{Layer, UNIT_TYPES, UnitType, UnitTypeId};
 pub use units::{EntityId, UnitHandle, Units};

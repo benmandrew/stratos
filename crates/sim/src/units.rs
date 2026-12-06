@@ -10,6 +10,8 @@
 
 use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
+use crate::slots::SlotTable;
+use crate::unit_types::UnitTypeId;
 
 /// A stable entity ID, never reused within a match. Used as a sort key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,19 +38,55 @@ pub struct UnitHandle {
 pub struct NewUnit {
     pub id: EntityId,
     pub owner: u8,
+    pub unit_type: UnitTypeId,
     pub pos: Vec3,
     pub heading: f32,
-    pub speed: f32,
 }
 
+/// "No group".
+pub const NO_GROUP: u32 = u32::MAX;
+/// "No route yet".
+pub const NO_ROUTE: u16 = u16::MAX;
+
+/// Movement bookkeeping for one unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Slot {
-    generation: u32,
-    /// Dense row, or [`FREE`].
-    dense: u32,
+pub struct MoveState {
+    /// The group of the unit's current move order, or [`NO_GROUP`].
+    pub group: u32,
+    /// Index into the group's routes, or [`NO_ROUTE`].
+    pub route: u16,
+    /// The route step the unit is on.
+    pub step: u16,
+    /// [`move_flags`] bits.
+    pub flags: u8,
+    /// Ticks in a row with little movement.
+    pub stuck: u16,
 }
 
-const FREE: u32 = u32::MAX;
+impl MoveState {
+    pub const IDLE: Self = Self {
+        group: NO_GROUP,
+        route: NO_ROUTE,
+        step: 0,
+        flags: 0,
+        stuck: 0,
+    };
+
+    pub fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+}
+
+/// Bits of [`MoveState::flags`].
+pub mod move_flags {
+    /// The unit needs a route from where it stands. Phase 2 plans one.
+    pub const NEED_ROUTE: u8 = 1;
+    /// The unit has a clear straight line to its slot and steers along it,
+    /// without flow fields.
+    pub const DIRECT: u8 = 2;
+    /// Phase 2 checks the straight line to the slot.
+    pub const CHECK_LINE: u8 = 4;
+}
 
 /// Structure-of-arrays unit storage.
 #[derive(Clone, Debug, Default)]
@@ -62,15 +100,19 @@ pub struct Units {
     pub(crate) prev_pos: Vec<Vec3>,
     /// Facing, in radians counter-clockwise from +x (east).
     pub(crate) heading: Vec<f32>,
-    /// Ground speed, in metres per second.
+    /// Top speed, in metres per second, from the unit's type.
     pub(crate) speed: Vec<f32>,
+    /// The point of the current move order, or `None` when idle.
     pub(crate) target: Vec<Option<Vec2>>,
+    /// Where the unit is going: its formation slot while it has a move
+    /// order. Idle aircraft circle round it.
+    pub(crate) dest: Vec<Vec2>,
     pub(crate) owner: Vec<u8>,
+    pub(crate) unit_type: Vec<UnitTypeId>,
+    pub(crate) mv: Vec<MoveState>,
 
     // Sparse indirection.
-    slots: Vec<Slot>,
-    /// Free slot indices, used last-in first-out.
-    free: Vec<u32>,
+    slots: SlotTable,
 }
 
 impl Units {
@@ -89,8 +131,7 @@ impl Units {
 
     /// The dense row of a live unit, or `None` for a stale or unknown handle.
     pub fn dense_index(&self, h: UnitHandle) -> Option<usize> {
-        let slot = self.slots.get(h.index as usize)?;
-        (slot.generation == h.generation && slot.dense != FREE).then_some(slot.dense as usize)
+        self.slots.resolve(h.index, h.generation)
     }
 
     /// The handle of the unit in dense row `i`.
@@ -102,7 +143,7 @@ impl Units {
         let index = self.slot[i];
         UnitHandle {
             index,
-            generation: self.slots[index as usize].generation,
+            generation: self.slots.generation(index),
         }
     }
 
@@ -130,41 +171,40 @@ impl Units {
         &self.target
     }
 
+    /// Each unit's destination: its formation slot, or for an idle
+    /// aircraft the point it circles.
+    pub fn destinations(&self) -> &[Vec2] {
+        &self.dest
+    }
+
     pub fn owners(&self) -> &[u8] {
         &self.owner
+    }
+
+    pub fn types(&self) -> &[UnitTypeId] {
+        &self.unit_type
+    }
+
+    pub fn move_states(&self) -> &[MoveState] {
+        &self.mv
     }
 
     /// Appends a unit and returns its handle. Reuses the most recently
     /// freed slot, if any.
     pub(crate) fn insert(&mut self, u: NewUnit) -> UnitHandle {
-        let dense = u32::try_from(self.len()).expect("unit count fits in u32");
-        assert!(dense != FREE, "unit count fits in u32");
-        let index = match self.free.pop() {
-            Some(index) => {
-                self.slots[index as usize].dense = dense;
-                index
-            }
-            None => {
-                let index = u32::try_from(self.slots.len()).expect("slot count fits in u32");
-                self.slots.push(Slot {
-                    generation: 0,
-                    dense,
-                });
-                index
-            }
-        };
+        let (index, generation) = self.slots.insert(self.len());
         self.id.push(u.id);
         self.slot.push(index);
         self.pos.push(u.pos);
         self.prev_pos.push(u.pos);
         self.heading.push(u.heading);
-        self.speed.push(u.speed);
+        self.speed.push(u.unit_type.def().max_speed);
         self.target.push(None);
+        self.dest.push(u.pos.xy());
         self.owner.push(u.owner);
-        UnitHandle {
-            index,
-            generation: self.slots[index as usize].generation,
-        }
+        self.unit_type.push(u.unit_type);
+        self.mv.push(MoveState::IDLE);
+        UnitHandle { index, generation }
     }
 
     /// Removes a unit by swap-remove. Returns `false` if the handle does not
@@ -173,11 +213,7 @@ impl Units {
         let Some(i) = self.dense_index(h) else {
             return false;
         };
-        let slot = &mut self.slots[h.index as usize];
-        slot.generation = slot.generation.wrapping_add(1);
-        slot.dense = FREE;
-        self.free.push(h.index);
-
+        self.slots.remove(h.index);
         self.id.swap_remove(i);
         self.slot.swap_remove(i);
         self.pos.swap_remove(i);
@@ -185,11 +221,13 @@ impl Units {
         self.heading.swap_remove(i);
         self.speed.swap_remove(i);
         self.target.swap_remove(i);
+        self.dest.swap_remove(i);
         self.owner.swap_remove(i);
+        self.unit_type.swap_remove(i);
+        self.mv.swap_remove(i);
         if i < self.len() {
             // The former last row now sits at `i`.
-            let moved = self.slot[i];
-            self.slots[moved as usize].dense = i as u32;
+            self.slots.repoint(self.slot[i], i);
         }
         true
     }
@@ -212,17 +250,18 @@ impl Units {
                     h.write_f32(t.y);
                 }
             }
+            h.write_f32(self.dest[i].x);
+            h.write_f32(self.dest[i].y);
             h.write_u8(self.owner[i]);
+            h.write_u8(self.unit_type[i].0);
+            let m = &self.mv[i];
+            h.write_u32(m.group);
+            h.write_u16(m.route);
+            h.write_u16(m.step);
+            h.write_u8(m.flags);
+            h.write_u16(m.stuck);
         }
-        h.write_u64(self.slots.len() as u64);
-        for s in &self.slots {
-            h.write_u32(s.generation);
-            h.write_u32(s.dense);
-        }
-        h.write_u64(self.free.len() as u64);
-        for &f in &self.free {
-            h.write_u32(f);
-        }
+        self.slots.hash_into(h);
     }
 
     /// Checks that the columns and the slot table agree.
@@ -235,53 +274,22 @@ impl Units {
             self.heading.len(),
             self.speed.len(),
             self.target.len(),
+            self.dest.len(),
             self.owner.len(),
+            self.unit_type.len(),
+            self.mv.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(format!("column lengths {lens:?} differ from {n}"));
         }
-        for (i, &s) in self.slot.iter().enumerate() {
-            match self.slots.get(s as usize) {
-                Some(slot) if slot.dense as usize == i => {}
-                other => return Err(format!("row {i} points at slot {s}, which is {other:?}")),
-            }
-        }
-        let mut live = 0;
-        for (s, slot) in self.slots.iter().enumerate() {
-            if slot.dense == FREE {
-                continue;
-            }
-            live += 1;
-            if slot.dense as usize >= n || self.slot[slot.dense as usize] as usize != s {
-                return Err(format!(
-                    "slot {s} points at row {}, which does not point back",
-                    slot.dense
-                ));
-            }
-        }
-        if live != n {
-            return Err(format!("{live} live slots for {n} rows"));
-        }
-        let mut seen = vec![false; self.slots.len()];
-        for &f in &self.free {
-            let Some(slot) = self.slots.get(f as usize) else {
-                return Err(format!("free slot {f} out of range"));
-            };
-            if slot.dense != FREE || std::mem::replace(&mut seen[f as usize], true) {
-                return Err(format!("free slot {f} is live or listed twice"));
-            }
-        }
-        if self.free.len() + n != self.slots.len() {
-            return Err(format!(
-                "{} free + {n} live != {} slots",
-                self.free.len(),
-                self.slots.len()
-            ));
-        }
+        self.slots.check(&self.slot)?;
         let mut ids = self.id.clone();
         ids.sort_unstable();
         if ids.windows(2).any(|w| w[0] == w[1]) {
             return Err("duplicate entity ID".into());
+        }
+        if let Some(i) = self.unit_type.iter().position(|t| t.get().is_none()) {
+            return Err(format!("row {i} has unknown type {:?}", self.unit_type[i]));
         }
         Ok(())
     }
@@ -301,9 +309,9 @@ mod tests {
         NewUnit {
             id: EntityId(id),
             owner: 0,
+            unit_type: UnitTypeId::SMALL,
             pos: Vec3::new(id as f32, 0.0, 0.0),
             heading: 0.0,
-            speed: 1.0,
         }
     }
 

@@ -1,65 +1,339 @@
-//! Placeholder movement: straight to the target at the unit's speed, on
-//! the terrain surface.
+//! Movement: straight moves, paths round obstacles, group moves, aircraft,
+//! unreachable goals and structures.
 
 use std::sync::Arc;
 
-use sim::{Command, CommandKind, Heightmap, Sim, TICK_SECONDS, Vec2};
+use sim::nav::cell_flags;
+use sim::{
+    CRUISE_ALTITUDE_M, Command, CommandKind, Heightmap, Sim, StructureHandle, TICK_SECONDS,
+    UnitHandle, UnitTypeId, Vec2,
+};
 
-fn sim_with_unit(start: Vec2) -> Sim {
-    let map = Arc::new(Heightmap::generate_test_map(3, 101, 101));
-    let mut sim = Sim::new(3, map);
-    sim.insert_command(Command {
-        tick: 0,
-        player: 2,
-        seq: 0,
-        kind: CommandKind::DebugSpawn { pos: start },
-    })
-    .unwrap();
-    sim.tick();
-    sim
+/// Runs a log of (tick, player, kind) entries, numbering each player's
+/// commands per tick.
+struct Driver {
+    sim: Sim,
+    seq: u32,
+}
+
+impl Driver {
+    fn new(map: Heightmap) -> Self {
+        Self {
+            sim: Sim::new(3, Arc::new(map)),
+            seq: 0,
+        }
+    }
+
+    fn cmd(&mut self, player: u8, kind: CommandKind) {
+        let tick = self.sim.current_tick();
+        self.sim
+            .insert_command(Command {
+                tick,
+                player,
+                seq: self.seq,
+                kind,
+            })
+            .unwrap();
+        self.seq += 1;
+    }
+
+    fn spawn(&mut self, player: u8, unit_type: UnitTypeId, pos: Vec2) {
+        self.cmd(player, CommandKind::DebugSpawn { pos, unit_type });
+    }
+
+    fn structure(&mut self, player: u8, pos: Vec2, size: Vec2) {
+        self.cmd(player, CommandKind::DebugPlaceStructure { pos, size });
+    }
+
+    fn move_units(&mut self, player: u8, units: Vec<UnitHandle>, target: Vec2) {
+        self.cmd(player, CommandKind::Move { units, target });
+    }
+
+    fn tick(&mut self) {
+        self.sim.tick();
+        self.seq = 0;
+        if let Err(e) = self.sim.check_invariants() {
+            panic!("tick {}: {e}", self.sim.current_tick() - 1);
+        }
+    }
+
+    fn handles(&self) -> Vec<UnitHandle> {
+        (0..self.sim.units().len())
+            .map(|i| self.sim.units().handle_at(i))
+            .collect()
+    }
+
+    /// Ticks until every unit is idle, up to `limit` ticks. Returns the
+    /// ticks taken.
+    fn run_until_idle(&mut self, limit: u32) -> u32 {
+        for n in 1..=limit {
+            self.tick();
+            if self.sim.units().targets().iter().all(Option::is_none) {
+                return n;
+            }
+        }
+        panic!("units still moving after {limit} ticks");
+    }
+}
+
+fn flat_km() -> Heightmap {
+    Heightmap::flat(101, 101)
 }
 
 #[test]
-fn moves_to_target_on_terrain() {
-    let mut sim = sim_with_unit(Vec2::new(100.0, 100.0));
-    let h = sim.units().handle_at(0);
-    let speed = sim.units().speeds()[0];
+fn moves_straight_to_target_on_open_ground() {
+    let mut d = Driver::new(flat_km());
+    let start = Vec2::new(100.0, 100.0);
+    d.spawn(2, UnitTypeId::SMALL, start);
+    d.tick();
+    let h = d.sim.units().handle_at(0);
+    let speed = d.sim.units().speeds()[0];
     let target = Vec2::new(400.0, 500.0);
-    sim.insert_command(Command {
-        tick: 1,
-        player: 2,
-        seq: 0,
-        kind: CommandKind::Move {
-            units: vec![h],
-            target,
-        },
-    })
-    .unwrap();
+    d.move_units(2, vec![h], target);
 
-    let distance = (target - Vec2::new(100.0, 100.0)).length();
+    let distance = (target - start).length();
     let ticks = (distance / (speed * TICK_SECONDS)) as u32 + 1;
     for _ in 0..ticks - 1 {
-        sim.tick();
-        let u = sim.units();
+        d.tick();
+        let u = d.sim.units();
         let p = u.positions()[0];
-        assert_eq!(p.z, sim.heightmap().sample(p.xy()));
+        assert_eq!(p.z, d.sim.heightmap().sample(p.xy()));
         let step = (p.xy() - u.prev_positions()[0].xy()).length();
         assert!((step - speed * TICK_SECONDS).abs() < 1e-3, "step {step}");
         assert!(u.targets()[0].is_some());
     }
-    sim.tick();
-    let u = sim.units();
+    d.tick();
+    let u = d.sim.units();
     assert_eq!(u.positions()[0].xy(), target);
     assert_eq!(u.targets()[0], None, "target clears on arrival");
     let heading = u.headings()[0];
     assert!((heading - libm::atan2f(400.0, 300.0)).abs() < 1e-4);
+    assert!(d.sim.groups().as_slice().is_empty(), "the group is dropped");
+}
+
+#[test]
+fn moves_to_target_on_terrain() {
+    let mut d = Driver::new(Heightmap::generate_test_map(3, 101, 101));
+    d.spawn(2, UnitTypeId::SMALL, Vec2::new(100.0, 100.0));
+    d.tick();
+    let h = d.sim.units().handle_at(0);
+    let speed = d.sim.units().speeds()[0];
+    let target = Vec2::new(800.0, 900.0);
+    d.move_units(2, vec![h], target);
+    let ticks = d.run_until_idle(2_000);
+    let u = d.sim.units();
+    assert_eq!(u.positions()[0].xy(), target);
+    let straight = (target - Vec2::new(100.0, 100.0)).length() / (speed * TICK_SECONDS);
+    assert!(
+        f64::from(ticks) <= f64::from(straight) * 1.5,
+        "{ticks} ticks"
+    );
+}
+
+#[test]
+fn paths_around_a_wall_through_the_gap() {
+    // A wall of structures across a flat 1 km map at x = 500 m, open only
+    // between y = 800 m and y = 900 m.
+    let mut d = Driver::new(flat_km());
+    for (y, len) in [(150.0, 300.0), (450.0, 300.0), (700.0, 200.0)] {
+        d.structure(0, Vec2::new(500.0, y), Vec2::new(20.0, len));
+    }
+    d.structure(0, Vec2::new(500.0, 950.0), Vec2::new(20.0, 100.0));
+    d.spawn(1, UnitTypeId::SMALL, Vec2::new(200.0, 200.0));
+    d.spawn(1, UnitTypeId::MEDIUM, Vec2::new(220.0, 200.0));
+    d.spawn(1, UnitTypeId::LARGE, Vec2::new(200.0, 230.0));
+    d.tick();
+    assert_eq!(d.sim.structures().len(), 4);
+    let nav = d.sim.nav();
+    assert!(nav.flags(nav.cell_at(Vec2::new(505.0, 400.0))) & cell_flags::STRUCTURE != 0);
+
+    let target = Vec2::new(800.0, 200.0);
+    d.move_units(1, d.handles(), target);
+    let mut max_y = [0.0f32; 3];
+    for _ in 0..3_000 {
+        d.tick();
+        if d.sim.units().targets().iter().all(Option::is_none) {
+            break;
+        }
+        for (m, p) in max_y.iter_mut().zip(d.sim.units().positions()) {
+            *m = m.max(p.y);
+        }
+    }
+    let u = d.sim.units();
+    assert!(u.targets().iter().all(Option::is_none), "still moving");
+    for (i, p) in u.positions().iter().enumerate() {
+        assert!(p.x > 600.0, "unit {i} did not cross: {p:?}");
+        assert!((p.xy() - target).length() < 60.0, "unit {i} ended at {p:?}");
+        assert!(max_y[i] > 790.0, "unit {i} never reached the gap");
+    }
+}
+
+#[test]
+fn group_moves_in_formation_at_the_slowest_speed() {
+    let mut d = Driver::new(flat_km());
+    let types = [UnitTypeId::SMALL, UnitTypeId::MEDIUM, UnitTypeId::LARGE];
+    for k in 0..12u32 {
+        let pos = Vec2::new(100.0 + (k % 4) as f32 * 30.0, 100.0 + (k / 4) as f32 * 30.0);
+        d.spawn(0, types[k as usize % 3], pos);
+    }
+    d.tick();
+    let slowest = UnitTypeId::LARGE.def().max_speed;
+    let start: Vec2 = centroid(&d.sim);
+    let target = Vec2::new(700.0, 600.0);
+    d.move_units(0, d.handles(), target);
+    d.tick();
+    let groups = d.sim.groups().as_slice();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].speed, slowest);
+    for _ in 0..30 {
+        d.tick();
+    }
+    // The group's centre advances no faster than its slowest member.
+    let moved = (centroid(&d.sim) - start).length();
+    assert!(
+        moved <= slowest * 31.0 * TICK_SECONDS + 1.0,
+        "moved {moved}"
+    );
+    assert!(moved >= slowest * 25.0 * TICK_SECONDS, "moved {moved}");
+
+    d.run_until_idle(3_000);
+    let u = d.sim.units();
+    let n = u.len();
+    for i in 0..n {
+        let pi = u.positions()[i].xy();
+        assert!((pi - target).length() < 80.0, "unit {i} at {pi:?}");
+        for j in i + 1..n {
+            let pj = u.positions()[j].xy();
+            let ri = u.types()[i].def().radius;
+            let rj = u.types()[j].def().radius;
+            assert!(
+                (pi - pj).length() > (ri + rj) * 0.8,
+                "units {i} and {j} overlap"
+            );
+        }
+    }
+}
+
+#[test]
+fn aircraft_fly_at_altitude_turn_and_circle() {
+    let mut d = Driver::new(Heightmap::generate_test_map(5, 201, 201));
+    d.spawn(0, UnitTypeId::AIRCRAFT, Vec2::new(200.0, 200.0));
+    d.spawn(0, UnitTypeId::SMALL, Vec2::new(220.0, 200.0));
+    d.tick();
+    let air = UnitTypeId::AIRCRAFT.def();
+    let target = Vec2::new(1_600.0, 1_500.0);
+    d.move_units(0, d.handles(), target);
+    // Land and air units of one order form separate groups.
+    d.tick();
+    assert_eq!(d.sim.groups().as_slice().len(), 2);
+    let a = (0..2)
+        .find(|&i| d.sim.units().types()[i] == UnitTypeId::AIRCRAFT)
+        .unwrap();
+    let mut arrived_at = None;
+    for t in 0..600 {
+        let before = d.sim.units().headings()[a];
+        d.tick();
+        let u = d.sim.units();
+        let p = u.positions()[a];
+        let ground = d.sim.heightmap().sample(p.xy());
+        assert!(p.z >= ground + 19.9, "too low at {p:?}");
+        let turn = (u.headings()[a] - before).abs();
+        let turn = turn.min(std::f32::consts::TAU - turn);
+        assert!(turn <= air.turn_rate * TICK_SECONDS + 1e-4, "turned {turn}");
+        let step = (p.xy() - u.prev_positions()[a].xy()).length();
+        assert!(step <= air.max_speed * TICK_SECONDS + 1e-3);
+        if arrived_at.is_none() && u.targets()[a].is_none() {
+            arrived_at = Some(t);
+        }
+        if let Some(t0) = arrived_at
+            && t > t0 + 20
+        {
+            // Circling round the destination.
+            let dist = (p.xy() - u.destinations()[a]).length();
+            assert!(dist < 150.0, "drifted {dist} m away");
+        }
+    }
+    assert!(arrived_at.is_some(), "never arrived");
+    let p = d.sim.units().positions()[a];
+    let ground = d.sim.heightmap().sample(p.xy());
+    assert!((p.z - ground - CRUISE_ALTITUDE_M).abs() < 30.0);
+}
+
+#[test]
+fn unreachable_target_stops_at_the_nearest_point() {
+    // A closed box of structures round (700, 700).
+    let mut d = Driver::new(flat_km());
+    d.structure(0, Vec2::new(700.0, 600.0), Vec2::new(220.0, 20.0));
+    d.structure(0, Vec2::new(700.0, 800.0), Vec2::new(220.0, 20.0));
+    d.structure(0, Vec2::new(600.0, 700.0), Vec2::new(20.0, 180.0));
+    d.structure(0, Vec2::new(800.0, 700.0), Vec2::new(20.0, 180.0));
+    d.spawn(0, UnitTypeId::SMALL, Vec2::new(150.0, 150.0));
+    d.spawn(0, UnitTypeId::LARGE, Vec2::new(150.0, 200.0));
+    d.tick();
+    assert_eq!(d.sim.structures().len(), 4);
+    let inside = Vec2::new(700.0, 700.0);
+    d.move_units(0, d.handles(), inside);
+    d.run_until_idle(3_000);
+    for p in d.sim.units().positions() {
+        let gap = (p.xy() - inside).length();
+        assert!(
+            gap > 100.0 && gap < 180.0,
+            "ended {gap} m from the goal: {p:?}"
+        );
+    }
+}
+
+#[test]
+fn structures_push_units_aside_and_force_replans() {
+    let mut d = Driver::new(flat_km());
+    d.spawn(0, UnitTypeId::MEDIUM, Vec2::new(300.0, 500.0));
+    d.spawn(0, UnitTypeId::SMALL, Vec2::new(100.0, 500.0));
+    d.tick();
+    // A structure lands on the first unit: it moves off.
+    d.structure(1, Vec2::new(300.0, 500.0), Vec2::new(60.0, 60.0));
+    d.tick();
+    let p = d.sim.units().positions()[0].xy();
+    assert!((p - Vec2::new(300.0, 500.0)).length() > 30.0);
+
+    // The second unit heads east; a wall drops across its way.
+    let h = d.sim.units().handle_at(1);
+    d.move_units(0, vec![h], Vec2::new(900.0, 500.0));
+    for _ in 0..30 {
+        d.tick();
+    }
+    d.structure(1, Vec2::new(600.0, 450.0), Vec2::new(20.0, 300.0));
+    d.tick();
+    assert_eq!(d.sim.structures().len(), 2);
+    d.run_until_idle(3_000);
+    let p = d.sim.units().positions()[1].xy();
+    assert!(
+        (p - Vec2::new(900.0, 500.0)).length() < 1.0,
+        "ended at {p:?}"
+    );
+
+    // Removing a structure frees its cells.
+    d.cmd(
+        1,
+        CommandKind::DebugRemoveStructure {
+            structures: vec![StructureHandle {
+                index: 0,
+                generation: 0,
+            }],
+        },
+    );
+    d.tick();
+    assert_eq!(d.sim.structures().len(), 1);
+    let nav = d.sim.nav();
+    assert!(!nav.is_blocked(nav.cell_at(Vec2::new(300.0, 500.0))));
 }
 
 #[test]
 fn ignores_foreign_and_stale_handles() {
-    let mut sim = sim_with_unit(Vec2::new(50.0, 50.0));
-    let h = sim.units().handle_at(0);
-    let stale = sim::UnitHandle {
+    let mut d = Driver::new(Heightmap::generate_test_map(3, 101, 101));
+    d.spawn(2, UnitTypeId::SMALL, Vec2::new(50.0, 50.0));
+    d.tick();
+    let h = d.sim.units().handle_at(0);
+    let stale = UnitHandle {
         generation: h.generation + 1,
         ..h
     };
@@ -79,7 +353,7 @@ fn ignores_foreign_and_stale_handles() {
             CommandKind::Move {
                 units: vec![
                     stale,
-                    sim::UnitHandle {
+                    UnitHandle {
                         index: 99,
                         generation: 0,
                     },
@@ -99,47 +373,63 @@ fn ignores_foreign_and_stale_handles() {
             2,
             CommandKind::DebugSpawn {
                 pos: Vec2::new(f32::INFINITY, 0.0),
+                unit_type: UnitTypeId::SMALL,
+            },
+        ),
+        // An unknown unit type.
+        (
+            2,
+            CommandKind::DebugSpawn {
+                pos: Vec2::new(10.0, 10.0),
+                unit_type: UnitTypeId(77),
+            },
+        ),
+        // Another player's structure removal, and a non-finite structure.
+        (
+            3,
+            CommandKind::DebugPlaceStructure {
+                pos: Vec2::new(f32::NAN, 5.0),
+                size: Vec2::new(10.0, 10.0),
             },
         ),
     ];
-    for (seq, (player, kind)) in cmds.into_iter().enumerate() {
-        sim.insert_command(Command {
-            tick: 1,
-            player,
-            seq: seq as u32,
-            kind,
-        })
-        .unwrap();
+    for (player, kind) in cmds {
+        d.cmd(player, kind);
     }
-    sim.tick();
-    assert_eq!(sim.units().len(), 1);
-    assert_eq!(sim.units().targets()[0], None);
-    sim.check_invariants().unwrap();
+    d.tick();
+    assert_eq!(d.sim.units().len(), 1);
+    assert_eq!(d.sim.units().targets()[0], None);
+    assert!(d.sim.structures().is_empty());
 }
 
 #[test]
 fn clamps_targets_and_refuses_late_commands() {
-    let mut sim = sim_with_unit(Vec2::new(-500.0, 1e9));
-    let extent = sim.heightmap().extent();
-    assert_eq!(sim.units().positions()[0].xy(), Vec2::new(0.0, extent.y));
-    let h = sim.units().handle_at(0);
-    sim.insert_command(Command {
-        tick: 1,
-        player: 2,
-        seq: 0,
-        kind: CommandKind::Move {
-            units: vec![h],
-            target: Vec2::new(1e6, -1e6),
-        },
-    })
-    .unwrap();
-    sim.tick();
-    assert_eq!(sim.units().targets()[0], Some(Vec2::new(extent.x, 0.0)));
+    let mut d = Driver::new(Heightmap::generate_test_map(3, 101, 101));
+    d.spawn(2, UnitTypeId::SMALL, Vec2::new(-500.0, 1e9));
+    d.tick();
+    let extent = d.sim.heightmap().extent();
+    assert_eq!(d.sim.units().positions()[0].xy(), Vec2::new(0.0, extent.y));
+    let h = d.sim.units().handle_at(0);
+    d.move_units(2, vec![h], Vec2::new(1e6, -1e6));
+    d.tick();
+    assert_eq!(d.sim.units().targets()[0], Some(Vec2::new(extent.x, 0.0)));
     let late = Command {
         tick: 0,
         player: 2,
         seq: 1,
-        kind: CommandKind::DebugSpawn { pos: Vec2::ZERO },
+        kind: CommandKind::DebugSpawn {
+            pos: Vec2::ZERO,
+            unit_type: UnitTypeId::SMALL,
+        },
     };
-    assert!(sim.insert_command(late).is_err());
+    assert!(d.sim.insert_command(late).is_err());
+}
+
+fn centroid(sim: &Sim) -> Vec2 {
+    let u = sim.units();
+    let mut c = Vec2::ZERO;
+    for p in u.positions() {
+        c += p.xy();
+    }
+    c / u.len() as f32
 }

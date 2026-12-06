@@ -1,11 +1,13 @@
 //! Random command streams, with the invariants checked after every tick.
 //! The streams include stale and invented handles, other players' units,
-//! points outside the map and non-finite numbers.
+//! unknown unit types, points outside the map and non-finite numbers.
+//! Structures come and go under moving units, and some move targets lie
+//! inside a closed box of structures, so they cannot be reached.
 
 use std::sync::Arc;
 
 use proptest::prelude::*;
-use sim::{Command, CommandKind, Heightmap, Sim, UnitHandle, Vec2};
+use sim::{Command, CommandKind, Heightmap, Sim, StructureHandle, UnitHandle, UnitTypeId, Vec2};
 
 const TICKS: u32 = 40;
 const MAP_SAMPLES: u32 = 33;
@@ -28,27 +30,71 @@ fn handle() -> impl Strategy<Value = UnitHandle> {
     (0u32..40, 0u32..4).prop_map(|(index, generation)| UnitHandle { index, generation })
 }
 
-fn kind() -> impl Strategy<Value = CommandKind> {
+/// Mostly near the closed box, so many targets cannot be reached.
+fn target() -> impl Strategy<Value = Vec2> {
     prop_oneof![
-        3 => point().prop_map(|pos| CommandKind::DebugSpawn { pos }),
-        3 => (prop::collection::vec(handle(), 0..8), point())
-            .prop_map(|(units, target)| CommandKind::Move { units, target }),
-        1 => prop::collection::vec(handle(), 0..4)
-            .prop_map(|units| CommandKind::DebugKill { units }),
+        3 => point(),
+        1 => (225.0f32..275.0, 225.0f32..275.0).prop_map(|(x, y)| Vec2::new(x, y)),
     ]
 }
 
+fn structure_handle() -> impl Strategy<Value = StructureHandle> {
+    (0u32..12, 0u32..3).prop_map(|(index, generation)| StructureHandle { index, generation })
+}
+
+fn kind() -> impl Strategy<Value = CommandKind> {
+    prop_oneof![
+        3 => (point(), 0u8..6).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+            pos,
+            unit_type: UnitTypeId(t),
+        }),
+        4 => (prop::collection::vec(handle(), 0..12), target())
+            .prop_map(|(units, target)| CommandKind::Move { units, target }),
+        1 => prop::collection::vec(handle(), 0..4)
+            .prop_map(|units| CommandKind::DebugKill { units }),
+        1 => (point(), (coord(), coord())).prop_map(|(pos, (w, h))| {
+            CommandKind::DebugPlaceStructure { pos, size: Vec2::new(w * 0.2, h * 0.2) }
+        }),
+        1 => prop::collection::vec(structure_handle(), 0..3)
+            .prop_map(|structures| CommandKind::DebugRemoveStructure { structures }),
+    ]
+}
+
+/// A closed box of structures round (250, 250), placed by player 4 so the
+/// random removals never name it.
+fn walls() -> Vec<Command> {
+    [
+        (Vec2::new(250.0, 210.0), Vec2::new(100.0, 10.0)),
+        (Vec2::new(250.0, 290.0), Vec2::new(100.0, 10.0)),
+        (Vec2::new(205.0, 250.0), Vec2::new(10.0, 70.0)),
+        (Vec2::new(295.0, 250.0), Vec2::new(10.0, 70.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(seq, (pos, size))| Command {
+        tick: 0,
+        player: 4,
+        seq: seq as u32,
+        kind: CommandKind::DebugPlaceStructure { pos, size },
+    })
+    .collect()
+}
+
 fn commands() -> impl Strategy<Value = Vec<Command>> {
-    prop::collection::vec((0..TICKS, 0u8..4, kind()), 0..200).prop_map(|cmds| {
-        cmds.into_iter()
-            .enumerate()
-            .map(|(seq, (tick, player, kind))| Command {
-                tick,
-                player,
-                seq: seq as u32,
-                kind,
-            })
-            .collect()
+    // Random commands start at tick 1, after the box is in place.
+    prop::collection::vec((1..TICKS, 0u8..4, kind()), 0..200).prop_map(|cmds| {
+        let mut out = walls();
+        out.extend(
+            cmds.into_iter()
+                .enumerate()
+                .map(|(seq, (tick, player, kind))| Command {
+                    tick,
+                    player,
+                    seq: seq as u32,
+                    kind,
+                }),
+        );
+        out
     })
 }
 
@@ -74,10 +120,15 @@ proptest! {
             prop_assert_eq!(hash, b.tick());
         }
 
-        // Every finite spawn applies; deaths cannot exceed kill requests.
+        // Every finite spawn of a known type applies; deaths cannot exceed
+        // kill requests.
         let spawns = cmds
             .iter()
-            .filter(|c| matches!(&c.kind, CommandKind::DebugSpawn { pos } if pos.is_finite()))
+            .filter(|c| matches!(
+                &c.kind,
+                CommandKind::DebugSpawn { pos, unit_type }
+                    if pos.is_finite() && unit_type.get().is_some()
+            ))
             .count() as u64;
         let kill_requests: usize = cmds
             .iter()
@@ -90,5 +141,6 @@ proptest! {
         prop_assert_eq!(stats.spawned, spawns);
         prop_assert!(stats.died <= kill_requests as u64);
         prop_assert_eq!(a.units().len() as u64, stats.spawned - stats.died);
+        prop_assert!(stats.structures_placed >= 4, "the box was placed");
     }
 }

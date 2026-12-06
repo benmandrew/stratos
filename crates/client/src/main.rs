@@ -8,6 +8,7 @@
 mod camera;
 mod demo;
 mod hud;
+mod overlay;
 mod select;
 mod terrain;
 mod view;
@@ -21,16 +22,17 @@ use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::WindowResolution;
-use sim::{Heightmap, Sim};
+use sim::{Heightmap, PhaseTimings, Sim};
 
 use crate::demo::Demo;
+use crate::overlay::Overlays;
 
 /// Match seed for the terrain, the simulation and the demo driver.
 const SEED: u64 = 0x5EED_0002;
 /// A 10 km test map at 10 m spacing.
 const MAP_SAMPLES: u32 = 1_001;
 /// Default fast-forward: 5 minutes of game time.
-const DEFAULT_START_TICK: u32 = 4_500;
+const DEFAULT_START_TICK: u32 = 3_000;
 /// Ticks kept for the mean tick time in the HUD.
 const TICK_TIME_WINDOW: usize = 100;
 /// Frames to wait before taking a `--screenshot`.
@@ -54,19 +56,24 @@ pub struct Options {
     pub headless: Option<u32>,
     /// Select every unit within this many metres of the starting view.
     pub select_radius: Option<f32>,
+    /// Overlays on at start.
+    pub overlays: Overlays,
 }
 
 const USAGE: &str = "\
 Usage: client [--start-tick N] [--zoom strategic|close] [--select METRES]
-              [--screenshot PATH]
+              [--overlay LIST] [--screenshot PATH]
        client --headless N
 
   --start-tick N     Fast-forward the demo to tick N before showing it
-                     (default 4500, 7.5 minutes of game time).
+                     (default 3000, 5 minutes of game time).
   --zoom MODE        Start the camera over the whole map (strategic, the
                      default) or close to the ground over the fighting.
   --select METRES    Start with every unit within METRES of the centre of
                      the view selected.
+  --overlay LIST     Start with debug overlays on: a comma-separated list
+                     of blocked, sectors and flow, or all. F1, F2 and F3
+                     toggle them while running.
   --screenshot PATH  Save a screenshot to PATH a few frames after start,
                      then exit.
   --headless N       Run the demo to tick N without a window, printing
@@ -80,6 +87,7 @@ impl Options {
             zoom: StartZoom::Strategic,
             headless: None,
             select_radius: None,
+            overlays: Overlays::default(),
         };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
@@ -105,6 +113,7 @@ impl Options {
                     let v = value()?;
                     o.select_radius = Some(v.parse().map_err(|_| format!("bad radius: {v}"))?);
                 }
+                "--overlay" => o.overlays = Overlays::parse(&value()?)?,
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
@@ -124,6 +133,7 @@ pub struct Game {
     pub last_tick: Duration,
     pub last_demo: Duration,
     recent_ticks: VecDeque<Duration>,
+    recent_phases: VecDeque<PhaseTimings>,
 }
 
 impl Game {
@@ -136,6 +146,7 @@ impl Game {
             last_tick: Duration::ZERO,
             last_demo: Duration::ZERO,
             recent_ticks: VecDeque::with_capacity(TICK_TIME_WINDOW),
+            recent_phases: VecDeque::with_capacity(TICK_TIME_WINDOW),
         }
     }
 
@@ -149,8 +160,23 @@ impl Game {
         self.last_tick = t.elapsed();
         if self.recent_ticks.len() == TICK_TIME_WINDOW {
             self.recent_ticks.pop_front();
+            self.recent_phases.pop_front();
         }
         self.recent_ticks.push_back(self.last_tick);
+        self.recent_phases.push_back(self.sim.timings());
+    }
+
+    /// Mean time per simulation phase over the last [`TICK_TIME_WINDOW`]
+    /// ticks, in the order of [`PhaseTimings::NAMES`].
+    pub fn mean_phases(&self) -> [Duration; 7] {
+        let n = self.recent_phases.len().max(1) as u32;
+        let mut sum = [Duration::ZERO; 7];
+        for t in &self.recent_phases {
+            for (s, d) in sum.iter_mut().zip(t.as_array()) {
+                *s += d;
+            }
+        }
+        sum.map(|s| s / n)
     }
 
     /// Mean simulation tick time over the last [`TICK_TIME_WINDOW`] ticks.
@@ -201,6 +227,7 @@ fn main() -> AppExit {
         t.elapsed()
     );
     game.recent_ticks.clear();
+    game.recent_phases.clear();
 
     let mut app = App::new();
     app.add_plugins((
@@ -218,12 +245,14 @@ fn main() -> AppExit {
     .insert_resource(Time::<Fixed>::from_hz(f64::from(sim::TICK_RATE_HZ)))
     .insert_resource(game)
     .insert_resource(options.clone())
+    .insert_resource(options.overlays)
     .add_systems(FixedUpdate, run_tick)
     .add_plugins((
         terrain::TerrainPlugin,
         camera::CameraPlugin,
         view::ViewPlugin,
         select::SelectPlugin,
+        overlay::OverlayPlugin,
         hud::HudPlugin,
     ));
     if options.screenshot.is_some() {

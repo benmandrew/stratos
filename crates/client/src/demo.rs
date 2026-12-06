@@ -6,18 +6,25 @@
 //! choice comes from the counter-based generator keyed by seed and tick, so
 //! the same seed always gives the same match.
 //!
-//! - Each player has a base in one corner, with factories that spawn units
-//!   until the player has [`UNIT_CAP`] units.
+//! - Each player has a base in one corner, with factories (structures,
+//!   placed at tick 0) that spawn units until the player has [`UNIT_CAP`]
+//!   units. One factory is an airfield that builds aircraft; the others
+//!   build a mix of small, medium and large land units.
 //! - New units walk to a rally point in front of the base. Every
 //!   [`WAVE_PERIOD`] ticks, most of the units waiting there attack, either
-//!   straight at the enemy or round one of the flanks.
+//!   straight at the enemy or round one of the flanks. A wave is one group
+//!   move per unit type, so each type keeps formation at its own pace.
 //! - At tick 0 each player also gets a garrison at its rally point and an
 //!   advance guard in the field, so the armies meet within a few minutes.
+//! - Idle units are ordered in batches: one group move for the idle units
+//!   of a player in one cell of a coarse grid.
 //! - Combat is a placeholder. Units within [`CONTACT_RANGE_M`] of an enemy
 //!   are removed at random with `DebugKill`, faster when outnumbered.
 
+use std::collections::BTreeMap;
+
 use sim::rng::{rand_f32, rand_u64, unit_f32};
-use sim::{Command, CommandKind, Sim, Vec2};
+use sim::{Command, CommandKind, Sim, UnitHandle, UnitTypeId, Vec2};
 
 /// Players in the demo.
 pub const PLAYERS: usize = 2;
@@ -28,11 +35,25 @@ pub const UNIT_CAP: usize = 2_000;
 /// Enemy units closer than this are in contact, in metres.
 pub const CONTACT_RANGE_M: f32 = 60.0;
 
-/// Ticks between spawns at one factory.
+/// Ticks between spawns at one land factory.
 const SPAWN_PERIOD: u32 = 5;
-/// Factories per base, on a circle around the base centre.
+/// Ticks between spawns at the airfield.
+const AIR_SPAWN_PERIOD: u32 = 30;
+/// Factories per base, on a circle around the base centre. Factory 0 is
+/// the airfield.
 const FACTORIES: usize = 5;
 const FACTORY_RING_M: f32 = 450.0;
+/// Side of a factory's square footprint, in metres.
+pub const FACTORY_SIZE_M: f32 = 80.0;
+/// Land units leave a factory this far out from its centre.
+const FACTORY_EXIT_M: f32 = 70.0;
+/// Land factory output, in turn.
+const LAND_MIX: [UnitTypeId; 4] = [
+    UnitTypeId::SMALL,
+    UnitTypeId::SMALL,
+    UnitTypeId::MEDIUM,
+    UnitTypeId::LARGE,
+];
 
 /// Units of each side's advance guard, placed in the field at tick 0.
 const ADVANCE_GUARD: u32 = 900;
@@ -64,6 +85,12 @@ const FLANK_OFFSET_M: f32 = 2_000.0;
 /// Idle units are reconsidered on one tick in this many, staggered by ID,
 /// so orders are spread out rather than sent in bursts.
 const IDLE_STAGGER: u64 = 10;
+/// Idle units in one cell of this size, in metres, move as one group.
+const BATCH_CELL_M: f32 = 800.0;
+/// Lateral offsets of a wave's groups by unit type, as fractions of
+/// [`WAVE_FRONT_M`]: small on one wing, large on the other.
+const WAVE_SLOTS: [f32; 4] = [-1.0, 0.0, 1.0, 0.0];
+const WAVE_FRONT_M: f32 = 350.0;
 
 /// Chance per tick, per enemy in range (up to [`MAX_ODDS`]), that a unit in
 /// contact is removed.
@@ -84,6 +111,18 @@ mod stream {
     pub const PUSH: u64 = 0xD006;
     pub const KILL: u64 = 0xD007;
     pub const MILL: u64 = 0xD008;
+    pub const MIX: u64 = 0xD009;
+}
+
+/// The unit type for the `i`th unit of a starting force: as in the
+/// benchmark, 40% small, 30% medium, 20% large and 10% aircraft.
+fn opening_type(seed: u64, key: u64) -> UnitTypeId {
+    match rand_u64(seed, 0, key, stream::MIX) % 10 {
+        0..=3 => UnitTypeId::SMALL,
+        4..=6 => UnitTypeId::MEDIUM,
+        7 | 8 => UnitTypeId::LARGE,
+        _ => UnitTypeId::AIRCRAFT,
+    }
 }
 
 /// One player's fixed layout.
@@ -163,6 +202,7 @@ impl Demo {
         self.seq = [0; PLAYERS];
         let mut out = Vec::new();
         if tick == 0 {
+            self.place_factories(&mut out);
             self.opening_forces(&mut out);
         }
         self.produce(sim, tick, &mut out);
@@ -183,23 +223,36 @@ impl Demo {
         }
     }
 
+    fn place_factories(&self, out: &mut Vec<(usize, CommandKind)>) {
+        for (p, layout) in self.players.iter().enumerate() {
+            for &pos in &layout.factories {
+                let size = Vec2::new(FACTORY_SIZE_M, FACTORY_SIZE_M);
+                out.push((p, CommandKind::DebugPlaceStructure { pos, size }));
+            }
+        }
+    }
+
     fn opening_forces(&self, out: &mut Vec<(usize, CommandKind)>) {
         for (p, layout) in self.players.iter().enumerate() {
             for i in 0..ADVANCE_GUARD {
                 let key = (p as u64) << 32 | u64::from(i);
                 let pos = layout.advance + disc(self.seed, 0, key, stream::ADVANCE) * 700.0;
-                out.push((p, CommandKind::DebugSpawn { pos }));
+                let unit_type = opening_type(self.seed, key);
+                out.push((p, CommandKind::DebugSpawn { pos, unit_type }));
             }
             for i in 0..STARTING_GARRISON {
-                let key = (p as u64) << 32 | u64::from(i);
+                let key = (p as u64) << 32 | u64::from(ADVANCE_GUARD + i);
                 let pos = layout.rally + disc(self.seed, 0, key, stream::RALLY) * RALLY_SPREAD_M;
-                out.push((p, CommandKind::DebugSpawn { pos }));
+                let unit_type = opening_type(self.seed, key);
+                out.push((p, CommandKind::DebugSpawn { pos, unit_type }));
             }
         }
     }
 
-    /// Each factory spawns a unit every [`SPAWN_PERIOD`] ticks, staggered,
-    /// while its player is under the cap.
+    /// Each land factory spawns a unit every [`SPAWN_PERIOD`] ticks, and
+    /// the airfield an aircraft every [`AIR_SPAWN_PERIOD`] ticks,
+    /// staggered, while the player is under the cap. Land units appear on
+    /// the outer side of the factory, aircraft over its centre.
     fn produce(&self, sim: &Sim, tick: u32, out: &mut Vec<(usize, CommandKind)>) {
         let mut counts = [0usize; PLAYERS];
         for &o in sim.units().owners() {
@@ -207,13 +260,26 @@ impl Demo {
         }
         for (p, layout) in self.players.iter().enumerate() {
             for (f, &factory) in layout.factories.iter().enumerate() {
-                if counts[p] >= UNIT_CAP || !(tick + f as u32).is_multiple_of(SPAWN_PERIOD) {
+                let period = if f == 0 {
+                    AIR_SPAWN_PERIOD
+                } else {
+                    SPAWN_PERIOD
+                };
+                let phase = tick + f as u32;
+                if counts[p] >= UNIT_CAP || !phase.is_multiple_of(period) {
                     continue;
                 }
                 counts[p] += 1;
                 let key = (p as u64) << 32 | f as u64;
-                let pos = factory + disc(self.seed, tick, key, stream::FACTORY) * 40.0;
-                out.push((p, CommandKind::DebugSpawn { pos }));
+                let jitter = disc(self.seed, tick, key, stream::FACTORY) * 15.0;
+                let (pos, unit_type) = if f == 0 {
+                    (factory + jitter, UnitTypeId::AIRCRAFT)
+                } else {
+                    let out_dir = (factory - layout.base) / FACTORY_RING_M;
+                    let k = (phase / period) as usize % LAND_MIX.len();
+                    (factory + out_dir * FACTORY_EXIT_M + jitter, LAND_MIX[k])
+                };
+                out.push((p, CommandKind::DebugSpawn { pos, unit_type }));
             }
         }
     }
@@ -221,9 +287,19 @@ impl Demo {
     /// Gives idle units something to do, by where they stand: fresh units
     /// go to the rally point, units in the field push on to the enemy base,
     /// and units inside the enemy base move about it. Units at the rally
-    /// point wait for a wave.
+    /// point wait for a wave. Idle units of one player, with the same
+    /// errand, in one cell of a coarse grid, move as one group.
     fn handle_idle(&self, sim: &Sim, tick: u32, out: &mut Vec<(usize, CommandKind)>) {
+        /// What a batch of idle units does next.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Errand {
+            Rally,
+            Push,
+            Mill,
+        }
         let u = sim.units();
+        let cols = (self.extent.x / BATCH_CELL_M) as u32 + 1;
+        let mut batches: BTreeMap<(usize, Errand, u32), Vec<UnitHandle>> = BTreeMap::new();
         for i in 0..u.len() {
             let id = u.ids()[i].0;
             if u.targets()[i].is_some() || !(u64::from(tick) + id).is_multiple_of(IDLE_STAGGER) {
@@ -233,25 +309,40 @@ impl Demo {
             let me = &self.players[p];
             let enemy = &self.players[me.enemy];
             let here = u.positions()[i].xy();
-            let target = if (here - me.base).length() < BASE_RADIUS_M {
-                me.rally + disc(self.seed, tick, id, stream::RALLY) * RALLY_SPREAD_M
+            let errand = if (here - me.base).length() < BASE_RADIUS_M {
+                Errand::Rally
             } else if (here - me.rally).length() < RALLY_RADIUS_M {
                 continue;
             } else if (here - enemy.base).length() < ENEMY_BASE_RADIUS_M {
-                if rand_f32(self.seed, tick, id, stream::MILL) > 0.3 {
-                    continue;
-                }
-                enemy.base + disc(self.seed, tick, id, stream::PUSH) * 900.0
+                Errand::Mill
             } else {
-                enemy.base + disc(self.seed, tick, id, stream::PUSH) * 700.0
+                Errand::Push
             };
-            out.push((
-                p,
-                CommandKind::Move {
-                    units: vec![u.handle_at(i)],
-                    target: self.clamp(target),
-                },
-            ));
+            let c = (here / BATCH_CELL_M).clamp(Vec2::ZERO, Vec2::new(1e6, 1e6));
+            let cell = c.y as u32 * cols + c.x as u32;
+            batches
+                .entry((p, errand, cell))
+                .or_default()
+                .push(u.handle_at(i));
+        }
+        for ((p, errand, cell), units) in batches {
+            let me = &self.players[p];
+            let enemy = &self.players[me.enemy];
+            let key = (p as u64) << 40 | (errand as u64) << 32 | u64::from(cell);
+            let target = match errand {
+                Errand::Rally => {
+                    me.rally + disc(self.seed, tick, key, stream::RALLY) * RALLY_SPREAD_M
+                }
+                Errand::Mill => {
+                    if rand_f32(self.seed, tick, key, stream::MILL) > 0.3 {
+                        continue;
+                    }
+                    enemy.base + disc(self.seed, tick, key, stream::PUSH) * 900.0
+                }
+                Errand::Push => enemy.base + disc(self.seed, tick, key, stream::PUSH) * 700.0,
+            };
+            let target = self.clamp(target);
+            out.push((p, CommandKind::Move { units, target }));
         }
     }
 
@@ -294,20 +385,27 @@ impl Demo {
                 1 => mid + side * FLANK_OFFSET_M,
                 _ => mid - side * FLANK_OFFSET_M,
             };
+            // One group per unit type, side by side across the line of
+            // advance, so each keeps formation at its own speed.
+            let mut groups: [Vec<UnitHandle>; 4] = Default::default();
             for &i in &reserve {
                 let id = u.ids()[i].0;
                 if rand_f32(self.seed, tick, id, stream::JOIN) >= WAVE_JOIN_CHANCE {
                     continue;
                 }
-                let spread = (u.positions()[i].xy() - centroid) * 0.8;
-                let jitter = disc(self.seed, tick, id, stream::WAVE_JITTER) * 80.0;
-                out.push((
-                    p,
-                    CommandKind::Move {
-                        units: vec![u.handle_at(i)],
-                        target: self.clamp(waypoint + spread + jitter),
-                    },
-                ));
+                let t = usize::from(u.types()[i].0).min(groups.len() - 1);
+                groups[t].push(u.handle_at(i));
+            }
+            let forward = (waypoint - centroid) / (waypoint - centroid).length().max(1.0);
+            let across = Vec2::new(-forward.y, forward.x);
+            let jitter = disc(self.seed, tick, p as u64, stream::WAVE_JITTER) * 80.0;
+            for (t, units) in groups.into_iter().enumerate() {
+                if units.is_empty() {
+                    continue;
+                }
+                let target = waypoint + across * (WAVE_SLOTS[t] * WAVE_FRONT_M) + jitter;
+                let target = self.clamp(target);
+                out.push((p, CommandKind::Move { units, target }));
             }
             self.stats.waves[p] += 1;
         }

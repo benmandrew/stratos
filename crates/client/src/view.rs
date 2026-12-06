@@ -1,21 +1,27 @@
-//! Units: one Bevy entity per simulation unit, sharing one mesh and one
-//! material per player so Bevy batches them. Positions are interpolated
-//! between the last two ticks. Past the strategic-zoom threshold the meshes
-//! give way to flat icons of constant screen size.
+//! Units and structures. One Bevy entity per simulation unit, sharing one
+//! mesh per unit type and one material per player so Bevy batches them.
+//! Positions are interpolated between the last two ticks. Past the
+//! strategic-zoom threshold the meshes give way to flat icons of constant
+//! screen size: diamonds for land units, triangles for aircraft.
+//! Structures are boxes over their footprints.
 
 use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use sim::{Layer, UNIT_TYPES, UnitTypeId};
 
 use crate::camera::{FOV, RtsCamera};
 use crate::demo::PLAYERS;
 use crate::{Game, to_world};
 
-/// Placeholder unit size, in metres: length, height, width.
-const UNIT_SIZE: Vec3 = Vec3::new(14.0, 5.0, 8.0);
-/// Icon size on screen, in logical pixels.
+/// Icon size on screen for a medium unit, in logical pixels.
 pub const ICON_PX: f32 = 7.0;
+/// Icon size per unit type, relative to [`ICON_PX`].
+const ICON_SCALE: [f32; UNIT_TYPES.len()] = [0.8, 1.0, 1.3, 1.6];
+/// Height of a structure above the highest ground under it, in metres.
+const STRUCTURE_HEIGHT_M: f32 = 24.0;
 
 /// Player colours: blue and red.
 pub const PLAYER_COLOURS: [Color; PLAYERS] =
@@ -26,8 +32,16 @@ pub struct ViewPlugin;
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UnitViews>()
+            .init_resource::<StructureViews>()
             .add_systems(Startup, load_assets)
-            .add_systems(Update, (sync_units, place_units).chain());
+            .add_systems(
+                Update,
+                (
+                    (sync_units, place_units).chain(),
+                    sync_structures,
+                    draw_altitude,
+                ),
+            );
     }
 }
 
@@ -37,10 +51,15 @@ pub struct UnitView;
 
 #[derive(Resource)]
 struct UnitAssets {
-    mesh: Handle<Mesh>,
-    icon: Handle<Mesh>,
+    /// One mesh per unit type, with its base at the origin and its nose
+    /// along +x.
+    meshes: [Handle<Mesh>; UNIT_TYPES.len()],
+    /// Icons for land units and aircraft.
+    icons: [Handle<Mesh>; 2],
     materials: [Handle<StandardMaterial>; PLAYERS],
     icon_materials: [Handle<StandardMaterial>; PLAYERS],
+    structure: Handle<Mesh>,
+    structure_materials: [Handle<StandardMaterial>; PLAYERS],
 }
 
 /// The mapping from simulation units to Bevy entities.
@@ -51,7 +70,34 @@ pub struct UnitViews {
     pub rows: Vec<Entity>,
     synced_tick: Option<u32>,
     pub counts: [usize; PLAYERS],
+    /// Aircraft per player.
+    pub aircraft: [usize; PLAYERS],
     strategic: bool,
+}
+
+/// The mapping from simulation structures to Bevy entities.
+#[derive(Resource, Default)]
+struct StructureViews {
+    by_id: HashMap<u64, (Entity, u32)>,
+    synced_tick: Option<u32>,
+}
+
+/// A land unit: a box sized by its footprint radius. An aircraft: a
+/// flattened cone, a dart pointing along +x.
+fn unit_mesh(t: &sim::UnitType) -> Mesh {
+    let r = t.radius;
+    match t.layer {
+        Layer::Land => {
+            let h = 0.7 * r;
+            Mesh::from(Cuboid::new(2.0 * r, h, 1.4 * r)).translated_by(Vec3::Y * (h * 0.5))
+        }
+        Layer::Air => Mesh::from(Cone {
+            radius: r,
+            height: 3.0 * r,
+        })
+        .rotated_by(Quat::from_rotation_z(-FRAC_PI_2))
+        .scaled_by(Vec3::new(1.0, 0.3, 1.0)),
+    }
 }
 
 fn load_assets(
@@ -69,12 +115,42 @@ fn load_assets(
         unlit: true,
         ..default()
     };
+    let diamond = Mesh::from(Rectangle::new(1.0, 1.0)).rotated_by(Quat::from_rotation_z(FRAC_PI_4));
+    let triangle = Mesh::from(Triangle2d::new(
+        Vec2::new(0.0, 0.7),
+        Vec2::new(-0.6, -0.5),
+        Vec2::new(0.6, -0.5),
+    ));
     commands.insert_resource(UnitAssets {
-        mesh: meshes.add(Cuboid::from_size(UNIT_SIZE)),
-        icon: meshes.add(Rectangle::new(1.0, 1.0)),
+        meshes: UNIT_TYPES.each_ref().map(|t| meshes.add(unit_mesh(t))),
+        icons: [meshes.add(diamond), meshes.add(triangle)],
         materials: PLAYER_COLOURS.map(|c| materials.add(lit(c))),
         icon_materials: PLAYER_COLOURS.map(|c| materials.add(unlit(c))),
+        structure: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        structure_materials: PLAYER_COLOURS
+            .map(|c| materials.add(lit(c.mix(&Color::srgb(0.35, 0.35, 0.38), 0.6)))),
     });
+}
+
+/// The mesh and material for a unit of `owner` and type `t`.
+fn looks(
+    assets: &UnitAssets,
+    strategic: bool,
+    owner: usize,
+    t: UnitTypeId,
+) -> (Mesh3d, MeshMaterial3d<StandardMaterial>) {
+    if strategic {
+        let icon = usize::from(t.def().layer == Layer::Air);
+        (
+            Mesh3d(assets.icons[icon].clone()),
+            MeshMaterial3d(assets.icon_materials[owner].clone()),
+        )
+    } else {
+        (
+            Mesh3d(assets.meshes[usize::from(t.0)].clone()),
+            MeshMaterial3d(assets.materials[owner].clone()),
+        )
+    }
 }
 
 /// After each tick, spawns entities for new units and despawns those of
@@ -88,65 +164,50 @@ fn sync_units(
     rts: Res<RtsCamera>,
 ) {
     let strategic = rts.is_strategic();
-    let looks = |owner: usize| {
-        if strategic {
-            (
-                Mesh3d(assets.icon.clone()),
-                MeshMaterial3d(assets.icon_materials[owner].clone()),
-            )
-        } else {
-            (
-                Mesh3d(assets.mesh.clone()),
-                MeshMaterial3d(assets.materials[owner].clone()),
-            )
-        }
-    };
     let units = game.sim.units();
     let tick = game.sim.current_tick();
     let views = &mut *views;
     if views.synced_tick != Some(tick) {
         views.synced_tick = Some(tick);
-        sync_rows(&mut commands, views, units, tick, &looks);
+        views.rows.clear();
+        views.counts = [0; PLAYERS];
+        views.aircraft = [0; PLAYERS];
+        for (i, id) in units.ids().iter().enumerate() {
+            let owner = usize::from(units.owners()[i]);
+            let t = units.types()[i];
+            views.counts[owner] += 1;
+            if t.def().layer == Layer::Air {
+                views.aircraft[owner] += 1;
+            }
+            let entry = views.by_id.entry(id.0).or_insert_with(|| {
+                let e = commands
+                    .spawn((
+                        UnitView,
+                        looks(&assets, views.strategic, owner, t),
+                        Transform::from_translation(to_world(units.positions()[i])),
+                    ))
+                    .id();
+                (e, tick)
+            });
+            entry.1 = tick;
+            views.rows.push(entry.0);
+        }
+        views.by_id.retain(|_, &mut (e, seen)| {
+            if seen != tick {
+                commands.entity(e).despawn();
+            }
+            seen == tick
+        });
     }
     if views.strategic != strategic {
         views.strategic = strategic;
-        for (&e, &owner) in views.rows.iter().zip(units.owners()) {
-            commands.entity(e).insert(looks(usize::from(owner)));
+        for (i, &e) in views.rows.iter().enumerate() {
+            let owner = usize::from(units.owners()[i]);
+            commands
+                .entity(e)
+                .insert(looks(&assets, strategic, owner, units.types()[i]));
         }
     }
-}
-
-fn sync_rows<B: Bundle>(
-    commands: &mut Commands,
-    views: &mut UnitViews,
-    units: &sim::Units,
-    tick: u32,
-    looks: &impl Fn(usize) -> B,
-) {
-    views.rows.clear();
-    views.counts = [0; PLAYERS];
-    for (i, id) in units.ids().iter().enumerate() {
-        let owner = usize::from(units.owners()[i]);
-        views.counts[owner] += 1;
-        let entry = views.by_id.entry(id.0).or_insert_with(|| {
-            let e = commands
-                .spawn((
-                    UnitView,
-                    looks(owner),
-                    Transform::from_translation(to_world(units.positions()[i])),
-                ))
-                .id();
-            (e, tick)
-        });
-        entry.1 = tick;
-        views.rows.push(entry.0);
-    }
-    views.by_id.retain(|_, &mut (e, seen)| {
-        if seen != tick {
-            commands.entity(e).despawn();
-        }
-        seen == tick
-    });
 }
 
 /// Every frame, places each unit between its previous and current
@@ -173,18 +234,99 @@ fn place_units(
         let b = to_world(units.positions()[i]);
         let p = a.lerp(b, f);
         if views.strategic {
-            let size = ICON_PX * px_per_m * eye.distance(p);
+            let scale = ICON_SCALE[usize::from(units.types()[i].0)];
+            let size = ICON_PX * scale * px_per_m * eye.distance(p);
             let to_eye = (eye - p).normalize_or_zero();
             // Lift the icon towards the camera so hills do not clip it.
             t.translation = p + to_eye * size * 3.0;
-            t.rotation = camera.rotation * Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+            t.rotation = camera.rotation;
             t.scale = Vec3::splat(size);
         } else {
-            t.translation = p + Vec3::Y * (UNIT_SIZE.y * 0.5);
+            t.translation = p;
             t.rotation = Quat::from_rotation_y(units.headings()[i]);
             t.scale = Vec3::ONE;
         }
     }
+}
+
+/// In close view, a faint line from each aircraft down to the ground, so
+/// its height reads at a glance.
+fn draw_altitude(
+    game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
+    rts: Res<RtsCamera>,
+    mut gizmos: Gizmos,
+) {
+    if rts.is_strategic() {
+        return;
+    }
+    let units = game.sim.units();
+    let map = game.sim.heightmap();
+    for i in 0..units.len() {
+        if units.types()[i].def().layer != Layer::Air {
+            continue;
+        }
+        let p = drawn_position(&game, &fixed, i);
+        let ground = map.sample(crate::to_ground(p));
+        let colour = PLAYER_COLOURS[usize::from(units.owners()[i])].with_alpha(0.35);
+        gizmos.line(p, Vec3::new(p.x, ground, p.z), colour);
+    }
+}
+
+/// After each tick, adds boxes for new structures and removes those of
+/// structures that are gone.
+fn sync_structures(
+    mut commands: Commands,
+    game: Res<Game>,
+    mut views: ResMut<StructureViews>,
+    assets: Res<UnitAssets>,
+) {
+    let tick = game.sim.current_tick();
+    if views.synced_tick == Some(tick) {
+        return;
+    }
+    views.synced_tick = Some(tick);
+    let s = game.sim.structures();
+    let map = game.sim.heightmap();
+    for i in 0..s.len() {
+        let id = s.ids()[i].0;
+        let entry = views.by_id.entry(id).or_insert_with(|| {
+            let (lo, hi) = s.footprints()[i].bounds();
+            let corners = [
+                lo,
+                hi,
+                sim::Vec2::new(lo.x, hi.y),
+                sim::Vec2::new(hi.x, lo.y),
+            ];
+            let heights = corners.map(|c| map.sample(c));
+            let bottom = heights.iter().copied().fold(f32::INFINITY, f32::min) - 2.0;
+            let top =
+                heights.iter().copied().fold(f32::NEG_INFINITY, f32::max) + STRUCTURE_HEIGHT_M;
+            let centre = (lo + hi) * 0.5;
+            let size = hi - lo;
+            let owner = usize::from(s.owners()[i]).min(PLAYERS - 1);
+            let e = commands
+                .spawn((
+                    Mesh3d(assets.structure.clone()),
+                    MeshMaterial3d(assets.structure_materials[owner].clone()),
+                    Transform::from_translation(Vec3::new(
+                        centre.x,
+                        (bottom + top) * 0.5,
+                        -centre.y,
+                    ))
+                    .with_scale(Vec3::new(size.x, top - bottom, size.y)),
+                ))
+                .id();
+            (e, tick)
+        });
+        entry.1 = tick;
+    }
+    views.by_id.retain(|_, &mut (e, seen)| {
+        if seen != tick {
+            commands.entity(e).despawn();
+        }
+        seen == tick
+    });
 }
 
 /// The interpolated world position of dense row `i`, as drawn.

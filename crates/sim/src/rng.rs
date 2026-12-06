@@ -8,8 +8,8 @@
 pub mod stream {
     /// Test-map generation. One stream per noise octave, from this base.
     pub const TERRAIN: u64 = 0x1000;
-    /// Speed of a newly spawned unit.
-    pub const SPAWN_SPEED: u64 = 0x2000;
+    /// Test-map ridges.
+    pub const TERRAIN_RIDGE: u64 = 0x1800;
 }
 
 /// The splitmix64 finaliser: a bijective 64-bit mixing function.

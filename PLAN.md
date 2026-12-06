@@ -28,11 +28,11 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M3: Movement
 
-- [ ] Spatial grid rebuilt every tick.
-- [ ] Navigation grid per clearance class; structures write into it.
-- [ ] Sectors, portals, A* over the portal graph, and cached flow fields.
-- [ ] Local avoidance and group moves at the slowest member's speed.
-- [ ] Aircraft steering.
+- [x] Spatial grid rebuilt every tick.
+- [x] Navigation grid per clearance class; structures write into it.
+- [x] Sectors, portals, A* over the portal graph, and cached flow fields.
+- [x] Local avoidance and group moves at the slowest member's speed.
+- [x] Aircraft steering.
 
 ## M4: Combat
 
