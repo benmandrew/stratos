@@ -53,9 +53,9 @@ use crate::survey::Survey;
 pub const SEED: u64 = 0x5EED_0002;
 /// A 10 km test map at 10 m spacing.
 pub const MAP_SAMPLES: u32 = 1_001;
-/// Default fast-forward for the spectator demo: 18 minutes of game time,
-/// when both sides have T3 factories and their waves are fighting.
-const DEFAULT_START_TICK: u32 = 10_800;
+/// Default fast-forward for the spectator demo: 28 minutes of game time,
+/// when both sides have finished their shields and long-range guns.
+const DEFAULT_START_TICK: u32 = 16_800;
 /// Where `--battle` starts: 15 seconds in, with the forces engaged.
 const BATTLE_START_TICK: u32 = 150;
 /// Ticks kept for the mean tick time in the HUD.
@@ -209,7 +209,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      what blue's intel shows. Without it both sides are
                      scripted and the viewer spectates.
   --start-tick N     Fast-forward the demo to tick N before showing it
-                     (default 10800, 18 minutes of game time; 0 with
+                     (default 16800, 28 minutes of game time; 0 with
                      --play). With --play, the script plays blue until
                      then and the viewer takes over.
   --zoom MODE        Start the camera over the whole map (strategic, the
