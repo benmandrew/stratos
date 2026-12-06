@@ -7,6 +7,14 @@
 //! their identity, enemies on radar as [`Blip`]s with a position only,
 //! and remembered enemy structures as [`Ghost`]s. Enemies the player
 //! has no intel on do not appear at all.
+//!
+//! Each blip carries a [`BlipKey`], which an attack order can name in
+//! place of a handle. The key is a hash of the match seed, the viewer and
+//! the entity ID, so it reveals neither the ID nor the handle, type or
+//! owner, and two viewers get different keys for one entity. It stays the
+//! same while the entity lives, so an order on a blip goes on when vision
+//! identifies it. An own unit's attack order on an enemy out of vision
+//! shows the key, not the handle.
 
 use std::sync::Arc;
 
@@ -19,11 +27,12 @@ use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, INTEL_CELL_M, flags};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
+use crate::rng::{rand_u64, stream};
 use crate::sim::Sim;
 use crate::structure_types::{StructureKind, StructureTypeId};
 use crate::structures::{Factory, Footprint, ShieldState, StructureHandle};
 use crate::unit_types::UnitTypeId;
-use crate::units::{EntityId, Order, UnitHandle};
+use crate::units::{EntityId, Order, Target, UnitHandle};
 use crate::wrecks::{WreckHandle, WreckSource};
 
 /// A unit the player owns or sees.
@@ -64,7 +73,7 @@ pub struct OwnUnitInfo {
     pub info: UnitInfo,
     /// Where the unit's move order takes it, if it has one.
     pub move_target: Option<Vec2>,
-    pub order: Order,
+    pub order: OrderInfo,
     /// Whether any of its weapons has a target.
     pub engaged: bool,
     /// An engineer's jobs, front first; empty for other units.
@@ -85,9 +94,35 @@ pub struct OwnStructureInfo {
     pub upgrade: Option<f32>,
 }
 
+/// What one of the player's own units does about enemies: its
+/// [`Order`], with an attack target out of the player's vision shown by
+/// its blip key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrderInfo {
+    #[default]
+    Move,
+    AttackMove,
+    /// Attack a unit in vision, or a structure in vision or remembered.
+    Attack(Target),
+    /// Attack an enemy the player does not see.
+    AttackBlip(BlipKey),
+}
+
+/// An opaque name for an enemy on radar, for attack orders. See the
+/// module documentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlipKey(pub u64);
+
+/// The key `viewer` knows the entity `id` by.
+pub(crate) fn blip_key(seed: u64, viewer: u8, id: EntityId) -> BlipKey {
+    BlipKey(rand_u64(seed, u32::from(viewer), id.0, stream::BLIP_KEY))
+}
+
 /// An enemy on radar but out of vision: where it is, nothing more.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blip {
+    /// Names the blip in [`AttackBlip`](crate::CommandKind::AttackBlip).
+    pub key: BlipKey,
     pub pos: Vec2,
     /// Position at the start of the last tick, for interpolation.
     pub prev_pos: Vec2,
@@ -209,7 +244,7 @@ impl<'a> PlayerView<'a> {
             .map(move |i| OwnUnitInfo {
                 info: self.unit(i),
                 move_target: u.target[i],
-                order: u.order[i],
+                order: self.order_info(u.order[i]),
                 engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some()),
                 jobs: u.work[i].jobs.clone(),
                 active: u.work[i].active,
@@ -296,6 +331,41 @@ impl<'a> PlayerView<'a> {
         }
     }
 
+    /// An own unit's order as the player knows it.
+    fn order_info(&self, order: Order) -> OrderInfo {
+        let target = match order {
+            Order::Move => return OrderInfo::Move,
+            Order::AttackMove => return OrderInfo::AttackMove,
+            Order::Attack(t) => t,
+        };
+        let (id, shown) = match target {
+            Target::Unit(h) => match self.sim.units.dense_index(h) {
+                Some(i) => (
+                    self.sim.units.id[i],
+                    self.unit_flags(i) & flags::VISION != 0,
+                ),
+                None => return OrderInfo::Move,
+            },
+            Target::Structure(h) => match self.sim.structures.dense_index(h) {
+                Some(j) => {
+                    let id = self.sim.structures.id[j];
+                    let seen = self.structure_flags(j) & flags::VISION != 0;
+                    (id, seen || self.sim.intel.remembers(self.player, id))
+                }
+                None => return OrderInfo::Move,
+            },
+        };
+        if shown {
+            OrderInfo::Attack(target)
+        } else {
+            OrderInfo::AttackBlip(self.blip_key(id))
+        }
+    }
+
+    fn blip_key(&self, id: EntityId) -> BlipKey {
+        blip_key(self.sim.seed(), self.player, id)
+    }
+
     /// The intel flags over unit row `i`.
     fn unit_flags(&self, i: usize) -> u8 {
         let u = &self.sim.units;
@@ -369,6 +439,7 @@ impl<'a> PlayerView<'a> {
         let mut out: Vec<Blip> = (0..u.len())
             .filter(|&i| u.owner[i] != self.player && radar_only(self.unit_flags(i)))
             .map(|i| Blip {
+                key: self.blip_key(u.id[i]),
                 pos: u.pos[i].xy(),
                 prev_pos: u.prev_pos[i].xy(),
             })
@@ -385,6 +456,7 @@ impl<'a> PlayerView<'a> {
                 .map(|j| {
                     let c = s.footprint[j].centre();
                     Blip {
+                        key: self.blip_key(s.id[j]),
                         pos: c,
                         prev_pos: c,
                     }

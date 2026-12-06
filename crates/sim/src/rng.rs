@@ -15,6 +15,8 @@ pub mod stream {
     /// When each of a defeated player's units and structures is
     /// destroyed, keyed by the defeat tick.
     pub const DEFEAT: u64 = 0x3000;
+    /// Blip keys, keyed by the viewer in place of the tick.
+    pub const BLIP_KEY: u64 = 0x4000;
 }
 
 /// The splitmix64 finaliser: a bijective 64-bit mixing function.

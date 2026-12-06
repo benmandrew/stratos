@@ -48,6 +48,7 @@ use crate::structure_types::StructureTypeId;
 use crate::structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
 use crate::unit_types::{Layer, UnitTypeId};
 use crate::units::{Combat, EntityId, MoveState, Order, Target, UnitHandle, Units, WeaponState};
+use crate::view::BlipKey;
 use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 
 /// The first bytes of every save file.
@@ -585,6 +586,7 @@ persist_struct!(StructureTypeId { 0 });
 persist_struct!(UnitHandle { index, generation });
 persist_struct!(StructureHandle { index, generation });
 persist_struct!(WreckHandle { index, generation });
+persist_struct!(BlipKey { 0 });
 persist_struct!(Footprint { x0, y0, w, h });
 persist_enum!(Layer {
     0 => Land {},
@@ -878,6 +880,7 @@ persist_enum!(CommandKind {
     20 => DebugKill { units: a },
     21 => DebugPlaceStructure { pos: a, size: b },
     22 => DebugRemoveStructure { structures: a },
+    23 => AttackBlip { units: a, blip: b },
 });
 persist_struct!(Command {
     tick,
@@ -1112,6 +1115,10 @@ mod tests {
             CommandKind::Attack {
                 units: u.clone(),
                 target: Target::Structure(s[0]),
+            },
+            CommandKind::AttackBlip {
+                units: u.clone(),
+                blip: BlipKey(0xDEAD_BEEF_0123_4567),
             },
             CommandKind::Build {
                 units: u.clone(),

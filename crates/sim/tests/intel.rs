@@ -8,8 +8,8 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use sim::intel::flags;
 use sim::{
-    Command, CommandKind, Heightmap, INTEL_CELL_M, INTEL_PERIOD, MapInfo, Sim, StructureHandle,
-    StructureTypeId as S, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId as U, Vec2,
+    BlipKey, Command, CommandKind, Heightmap, INTEL_CELL_M, INTEL_PERIOD, MapInfo, OrderInfo, Sim,
+    StructureHandle, StructureTypeId as S, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId as U, Vec2,
 };
 
 /// 2 km square, 10 m between samples. The scenes use the south-west
@@ -189,6 +189,235 @@ fn attack_orders_need_intel() {
         u.orders()[u.dense_index(tank).unwrap()],
         sim::Order::Attack(attack)
     );
+}
+
+/// The key of the only blip `player` has.
+fn only_blip(sim: &Sim, player: u8) -> BlipKey {
+    let blips = sim.view_for(player).blips();
+    assert_eq!(blips.len(), 1, "player {player} blips");
+    blips[0].key
+}
+
+/// The key of `player`'s blip at `at`.
+fn blip_at(sim: &Sim, player: u8, at: Vec2) -> BlipKey {
+    let blips = sim.view_for(player).blips();
+    blips
+        .iter()
+        .find(|b| b.pos == at)
+        .expect("a blip there")
+        .key
+}
+
+/// The order of one of `player`'s units, as its view shows it.
+fn order_info(sim: &Sim, player: u8, unit: UnitHandle) -> OrderInfo {
+    let v = sim.view_for(player);
+    let u = v.own_unit_details().find(|u| u.info.handle == unit);
+    u.unwrap().order
+}
+
+/// Two viewers know one enemy by different keys, and a key names only
+/// what its own viewer detects.
+#[test]
+fn blip_keys_differ_between_viewers() {
+    let mut s = Scene::new();
+    let enemy = s.spawn(2, U::ENGINEER_T1, p(800.0, 500.0));
+    s.place(0, S::RADAR_T1, p(100.0, 100.0));
+    s.place(1, S::RADAR_T1, p(900.0, 100.0));
+    let tank0 = s.spawn(0, U::LIGHT_TANK, p(150.0, 300.0));
+    let tank1 = s.spawn(1, U::LIGHT_TANK, p(950.0, 150.0));
+    s.refresh();
+    let at = p(800.0, 500.0);
+    let (k0, k1) = (blip_at(&s.sim, 0, at), blip_at(&s.sim, 1, at));
+    assert_ne!(k0, k1);
+    let id = s.sim.units().ids()[s.sim.units().dense_index(enemy).unwrap()];
+    for k in [k0, k1] {
+        assert_ne!(k.0, id.0);
+        assert_ne!(k.0, u64::from(enemy.index));
+    }
+    // Player 1 cannot use player 0's key.
+    s.command(
+        1,
+        CommandKind::AttackBlip {
+            units: vec![tank1],
+            blip: k0,
+        },
+    );
+    s.command(
+        0,
+        CommandKind::AttackBlip {
+            units: vec![tank0],
+            blip: k0,
+        },
+    );
+    s.tick();
+    let u = s.sim.units();
+    assert_eq!(u.orders()[u.dense_index(tank1).unwrap()], sim::Order::Move);
+    assert_eq!(
+        u.orders()[u.dense_index(tank0).unwrap()],
+        sim::Order::Attack(Target::Unit(enemy))
+    );
+    // The owner's view shows the key, not the handle.
+    assert_eq!(order_info(&s.sim, 0, tank0), OrderInfo::AttackBlip(k0));
+}
+
+/// Artillery ordered on a blip fires on it, with radar spread.
+#[test]
+fn artillery_attacks_a_blip() {
+    let mut s = Scene::new();
+    s.place(0, S::RADAR_T1, p(100.0, 100.0));
+    let enemy = s.spawn(1, U::ENGINEER_T3, p(700.0, 500.0));
+    let arty = s.spawn(0, U::LIGHT_ARTILLERY, p(200.0, 500.0));
+    s.refresh();
+    let key = only_blip(&s.sim, 0);
+    s.command(
+        0,
+        CommandKind::AttackBlip {
+            units: vec![arty],
+            blip: key,
+        },
+    );
+    let mut hits = 0;
+    for _ in 0..30 * TICK_RATE_HZ {
+        s.tick();
+        hits += s.sim.impacts().len();
+    }
+    assert_eq!(s.weapon_target(arty), Some(Target::Unit(enemy)));
+    assert!(hits > 0, "no shell landed");
+    assert!(!s.sim.view_for(0).sees(p(700.0, 500.0)));
+    assert_eq!(order_info(&s.sim, 0, arty), OrderInfo::AttackBlip(key));
+}
+
+/// A tank ordered on a blip holds fire and closes in; once it sees the
+/// target the order goes on, now on the identified unit, and it fires.
+#[test]
+fn direct_fire_closes_in_on_a_blip() {
+    let mut s = Scene::new();
+    s.place(0, S::RADAR_T1, p(100.0, 100.0));
+    let enemy = s.spawn(1, U::ENGINEER_T1, p(800.0, 500.0));
+    let tank = s.spawn(0, U::LIGHT_TANK, p(200.0, 500.0));
+    s.refresh();
+    let key = only_blip(&s.sim, 0);
+    s.command(
+        0,
+        CommandKind::AttackBlip {
+            units: vec![tank],
+            blip: key,
+        },
+    );
+    s.run_secs(2.0);
+    assert_eq!(s.weapon_target(tank), None, "direct fire needs vision");
+    assert_eq!(order_info(&s.sim, 0, tank), OrderInfo::AttackBlip(key));
+    let mut fired = false;
+    for _ in 0..60 * TICK_RATE_HZ {
+        s.tick();
+        if s.sim.units().dense_index(enemy).is_none() {
+            break;
+        }
+        if s.weapon_target(tank) == Some(Target::Unit(enemy)) {
+            fired = true;
+            let u = s.sim.units();
+            let at = u.positions()[u.dense_index(enemy).unwrap()].xy();
+            assert!(s.sim.view_for(0).sees(at));
+            assert_eq!(
+                order_info(&s.sim, 0, tank),
+                OrderInfo::Attack(Target::Unit(enemy))
+            );
+        }
+    }
+    assert!(fired, "the tank never engaged");
+    assert!(
+        s.sim.units().dense_index(enemy).is_none(),
+        "the target lives"
+    );
+    assert_eq!(order_info(&s.sim, 0, tank), OrderInfo::Move);
+}
+
+/// An attack on a blip ends when the blip leaves radar, as if the target
+/// had died.
+#[test]
+fn attack_on_a_blip_ends_when_radar_loses_it() {
+    let mut s = Scene::new();
+    let radar = s.place(0, S::RADAR_T1, p(100.0, 100.0));
+    s.spawn(1, U::ENGINEER_T1, p(800.0, 500.0));
+    let tank = s.spawn(0, U::LIGHT_TANK, p(200.0, 500.0));
+    s.refresh();
+    let key = only_blip(&s.sim, 0);
+    s.command(
+        0,
+        CommandKind::AttackBlip {
+            units: vec![tank],
+            blip: key,
+        },
+    );
+    s.tick();
+    let row = |s: &Scene| s.sim.units().dense_index(tank).unwrap();
+    assert!(matches!(
+        s.sim.units().orders()[row(&s)],
+        sim::Order::Attack(_)
+    ));
+    s.command(
+        0,
+        CommandKind::DebugRemoveStructure {
+            structures: vec![radar],
+        },
+    );
+    s.refresh();
+    let u = s.sim.units();
+    assert_eq!(u.orders()[row(&s)], sim::Order::Move);
+    assert_eq!(u.targets()[row(&s)], None);
+    // A stale key does nothing.
+    s.command(
+        0,
+        CommandKind::AttackBlip {
+            units: vec![tank],
+            blip: key,
+        },
+    );
+    s.tick();
+    assert_eq!(s.sim.units().orders()[row(&s)], sim::Order::Move);
+}
+
+/// An order on a blip survives a save and load, pending or under way, and
+/// the match goes on as it would have.
+#[test]
+fn blip_orders_save_and_replay() {
+    let run = |save_at: Option<u32>| {
+        let mut s = Scene::new();
+        s.place(0, S::RADAR_T1, p(100.0, 100.0));
+        s.spawn(1, U::ENGINEER_T1, p(800.0, 500.0));
+        let tank = s.spawn(0, U::LIGHT_TANK, p(200.0, 500.0));
+        let arty = s.spawn(0, U::LIGHT_ARTILLERY, p(200.0, 450.0));
+        s.refresh();
+        let key = only_blip(&s.sim, 0);
+        let tick = s.sim.current_tick() + 3;
+        s.sim
+            .insert_command(Command {
+                tick,
+                player: 0,
+                seq: 0,
+                kind: CommandKind::AttackBlip {
+                    units: vec![tank, arty],
+                    blip: key,
+                },
+            })
+            .unwrap();
+        let mut hashes = Vec::new();
+        for k in 0..400 {
+            if save_at == Some(k) {
+                let info = sim::SaveInfo::default();
+                let bytes = s.sim.save(&info);
+                let (b, _) = Sim::load(&bytes, None).unwrap();
+                assert_eq!(b.save(&info), bytes);
+                s.sim = b;
+            }
+            hashes.push(s.sim.tick());
+        }
+        hashes
+    };
+    let straight = run(None);
+    assert_eq!(run(None), straight);
+    assert_eq!(run(Some(1)), straight, "saved with the order pending");
+    assert_eq!(run(Some(50)), straight, "saved under way");
 }
 
 /// The mean distance from the target of the artillery's impacts over 60
@@ -457,7 +686,13 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
     }
     let got: Vec<_> = v.units().map(|x| x.handle).collect();
     prop_assert_eq!(got, expect_units);
-    let blips: Vec<_> = v.blips().iter().map(|b| b.pos).collect();
+    let all_blips = v.blips();
+    let blips: Vec<_> = all_blips.iter().map(|b| b.pos).collect();
+    // Keys tell blips apart and hide their handles.
+    let mut keys: Vec<_> = all_blips.iter().map(|b| b.key).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    prop_assert_eq!(keys.len(), all_blips.len());
     prop_assert!(blips.len() >= expect_blips.len());
     prop_assert_eq!(&blips[..expect_blips.len()], &expect_blips[..]);
     let st = sim.structures();
@@ -490,6 +725,20 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
     prop_assert_eq!(own, detailed);
     for x in v.own_unit_details() {
         prop_assert_eq!(x.info.owner, me);
+        // An attack order names by handle only what the player sees or
+        // remembers.
+        match x.order {
+            OrderInfo::Attack(Target::Unit(h)) => {
+                let i = u.dense_index(h).unwrap();
+                prop_assert!(flags_at(u.positions()[i].xy()) & flags::VISION != 0);
+            }
+            OrderInfo::Attack(Target::Structure(h)) => {
+                let j = st.dense_index(h).unwrap();
+                let f = sim.intel().footprint_flags(me, st.footprints()[j]);
+                prop_assert!(f & flags::VISION != 0 || sim.intel().remembers(me, st.ids()[j]));
+            }
+            _ => {}
+        }
     }
     let own: Vec<_> = v.own_structures().map(|x| x.handle).collect();
     let detailed: Vec<_> = v.own_structure_details().map(|x| x.info.handle).collect();
@@ -550,6 +799,18 @@ proptest! {
             .unwrap();
         }
         for _ in 0..80 {
+            // Now and then each player sends its units at its first blip.
+            let now = sim.current_tick();
+            if now.is_multiple_of(10) {
+                for me in 0..3u8 {
+                    if let Some(b) = sim.view_for(me).blips().first() {
+                        let units = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
+                        let kind = CommandKind::AttackBlip { units, blip: b.key };
+                        let seq = 1_000 + u32::from(me);
+                        sim.insert_command(Command { tick: now, player: me, seq, kind }).unwrap();
+                    }
+                }
+            }
             let rebuild = sim.current_tick().is_multiple_of(INTEL_PERIOD);
             let expect: Vec<_> = if rebuild {
                 (0..3).map(|me| naive_grid(&sim, me)).collect()

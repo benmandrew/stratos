@@ -66,6 +66,7 @@ pub use structures::{Factory, Footprint, ShieldState, StructureHandle, Structure
 pub use unit_types::{Layer, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind};
 pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
 pub use view::{
-    Blip, IntelMap, OwnStructureInfo, OwnUnitInfo, PlayerView, StructureInfo, UnitInfo, WreckInfo,
+    Blip, BlipKey, IntelMap, OrderInfo, OwnStructureInfo, OwnUnitInfo, PlayerView, StructureInfo,
+    UnitInfo, WreckInfo,
 };
 pub use wrecks::{WreckHandle, WreckSource, Wrecks};

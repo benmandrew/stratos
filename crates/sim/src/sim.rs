@@ -28,6 +28,7 @@ use crate::unit_types::{Layer, UNIT_TYPES, UnitTypeId};
 use crate::units::{
     EntityId, MoveState, NO_GROUP, NO_ROUTE, NewUnit, Order, Target, UnitHandle, Units, move_flags,
 };
+use crate::view::{BlipKey, blip_key};
 use crate::wrecks::{WRECK_MASS_FRACTION, WreckSource, Wrecks};
 
 /// Ticks per second.
@@ -432,6 +433,7 @@ impl Sim {
         timings.intel = lap();
         self.engineer_logic();
         timings.engineers = lap();
+        self.drop_lost_targets();
         self.follow_attack_targets();
         self.plan_routes();
         timings.paths = lap();
@@ -493,45 +495,11 @@ impl Sim {
                 self.clear_jobs(player, units);
                 self.order_units(player, units, *target, Order::AttackMove, None);
             }
-            CommandKind::Attack { units, target } => {
-                let (owner, goal) = match *target {
-                    Target::Unit(h) => {
-                        let Some(j) = self.units.dense_index(h) else {
-                            return;
-                        };
-                        // Only a unit the player detects can be ordered on.
-                        let p = self.units.pos[j].xy();
-                        if self.intel.flags(player, p) == 0 {
-                            return;
-                        }
-                        (self.units.owner[j], p)
-                    }
-                    Target::Structure(h) => {
-                        let Some(j) = self.structures.dense_index(h) else {
-                            return;
-                        };
-                        if !self.structures.stype[j].def().targetable() {
-                            return;
-                        }
-                        // A structure the player detects, or remembers.
-                        let fp = self.structures.footprint[j];
-                        let known = self.intel.footprint_flags(player, fp) != 0
-                            || self.intel.remembers(player, self.structures.id[j]);
-                        if !known {
-                            return;
-                        }
-                        (
-                            self.structures.owner[j],
-                            self.structures.footprint[j].centre(),
-                        )
-                    }
-                };
-                if owner == player {
-                    return;
+            CommandKind::Attack { units, target } => self.attack(player, units, *target),
+            CommandKind::AttackBlip { units, blip } => {
+                if let Some(target) = self.resolve_blip(player, *blip) {
+                    self.attack(player, units, target);
                 }
-                self.clear_jobs(player, units);
-                let order = Order::Attack(*target);
-                self.order_units(player, units, goal, order, Some(*target));
             }
             CommandKind::Stop { units } => self.stop_units(player, units),
             CommandKind::Build {
@@ -926,6 +894,92 @@ impl Sim {
     /// in whole cells and inside the map.
     fn footprint(&self, pos: Vec2, size: Vec2) -> Footprint {
         footprint_at(&self.nav, &self.heightmap, pos, size)
+    }
+
+    /// Whether `player` knows of a unit or structure well enough to
+    /// attack it: a unit it detects, or a targetable structure it detects
+    /// or remembers. Returns where it is, or `None`.
+    fn known_target(&self, player: u8, target: Target) -> Option<Vec2> {
+        match target {
+            Target::Unit(h) => {
+                let j = self.units.dense_index(h)?;
+                let p = self.units.pos[j].xy();
+                (self.intel.flags(player, p) != 0).then_some(p)
+            }
+            Target::Structure(h) => {
+                let j = self.structures.dense_index(h)?;
+                let fp = self.structures.footprint[j];
+                let known = self.structures.stype[j].def().targetable()
+                    && (self.intel.footprint_flags(player, fp) != 0
+                        || self.intel.remembers(player, self.structures.id[j]));
+                known.then(|| fp.centre())
+            }
+        }
+    }
+
+    /// Phase 1: orders units to attack an enemy the player knows of.
+    fn attack(&mut self, player: u8, units: &[UnitHandle], target: Target) {
+        let Some(goal) = self.known_target(player, target) else {
+            return;
+        };
+        let owner = match target {
+            Target::Unit(h) => self.units.dense_index(h).map(|j| self.units.owner[j]),
+            Target::Structure(h) => self
+                .structures
+                .dense_index(h)
+                .map(|j| self.structures.owner[j]),
+        };
+        if owner == Some(player) {
+            return;
+        }
+        self.clear_jobs(player, units);
+        self.order_units(player, units, goal, Order::Attack(target), Some(target));
+    }
+
+    /// The enemy unit or structure `player` knows by `key`, if any. A scan
+    /// over every row: commands are rare, and the key cannot be inverted.
+    fn resolve_blip(&self, player: u8, key: BlipKey) -> Option<Target> {
+        let u = &self.units;
+        let unit = (0..u.len())
+            .find(|&i| u.owner[i] != player && blip_key(self.seed, player, u.id[i]) == key)
+            .map(|i| Target::Unit(u.handle_at(i)));
+        unit.or_else(|| {
+            let s = &self.structures;
+            (0..s.len())
+                .find(|&j| s.owner[j] != player && blip_key(self.seed, player, s.id[j]) == key)
+                .map(|j| Target::Structure(s.handle_at(j)))
+        })
+    }
+
+    /// Phase 2: ends the attack orders, and stops the attack groups, of
+    /// players that have lost their target, as if it had died. The intel
+    /// is as of the last rebuild, and the positions as of now.
+    fn drop_lost_targets(&mut self) {
+        let lost = |owner: u8, t: Target| self.known_target(owner, t).is_none();
+        let mut ended: Vec<usize> = Vec::new();
+        for i in 0..self.units.len() {
+            if let Order::Attack(t) = self.units.order[i]
+                && lost(self.units.owner[i], t)
+            {
+                ended.push(i);
+            }
+        }
+        let gone: Vec<usize> = (0..self.groups.list.len())
+            .filter(|&k| {
+                let g = &self.groups.list[k];
+                g.attack.is_some_and(|t| lost(g.owner, t))
+            })
+            .collect();
+        for k in gone {
+            self.groups.list[k].attack = None;
+        }
+        let u = &mut self.units;
+        for i in ended {
+            u.order[i] = Order::Move;
+            u.target[i] = None;
+            u.mv[i] = MoveState::IDLE;
+            u.combat[i].engaged = false;
+        }
     }
 
     /// Orders a player's units to a point: one group per layer.

@@ -11,6 +11,7 @@ use crate::structure_types::StructureTypeId;
 use crate::structures::StructureHandle;
 use crate::unit_types::UnitTypeId;
 use crate::units::{Target, UnitHandle};
+use crate::view::BlipKey;
 use crate::wrecks::WreckHandle;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,11 +53,22 @@ pub enum CommandKind {
     /// Close in on one enemy unit or structure and fire at it. The units
     /// move towards it until it is in range of a weapon that can hit it,
     /// and follow a unit if it moves. Weapons that cannot hit it fire at
-    /// will. Ignored if the target is dead, stale or the player's own; the
-    /// units stop when it dies. Move orders clear engineers' jobs.
+    /// will. Ignored if the target is dead, stale, the player's own or
+    /// unknown to the player; the units stop when it dies, or when the
+    /// player loses it: a unit off radar and out of vision, or a structure
+    /// undetected and not remembered. Move orders clear engineers' jobs.
     Attack {
         units: Vec<UnitHandle>,
         target: Target,
+    },
+    /// As [`Attack`](Self::Attack), on the enemy the player knows by a
+    /// blip key ([`Blip::key`](crate::Blip::key)). Weapons that fire on
+    /// radar fire on it; the others hold fire, and their units close in,
+    /// until it is in vision. The order goes on once vision identifies
+    /// it. Ignored if no enemy the player detects has the key.
+    AttackBlip {
+        units: Vec<UnitHandle>,
+        blip: BlipKey,
     },
     /// Stop: clear move orders and engineers' jobs.
     Stop { units: Vec<UnitHandle> },

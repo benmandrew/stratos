@@ -12,7 +12,8 @@
 //! under the cursor: a wreck is reclaimed by the engineers; an unfinished
 //! or damaged own structure is built or repaired by them; an enemy unit or
 //! structure is attacked, and so is a remembered enemy structure (a
-//! ghost); the ground is a move. Q (or Ctrl held) makes the
+//! ghost) and, by the viewpoint's own units, a radar blip; the ground is
+//! a move. Q (or Ctrl held) makes the
 //! next order an attack-move, R an area reclaim round the point and T a
 //! patrol that reclaims on the way. Shift queues engineer jobs. With only
 //! structures selected, a right-click sets the factories' rally point.
@@ -344,6 +345,8 @@ enum Under {
     Structure(usize),
     /// A remembered enemy structure out of vision.
     Ghost(sim::StructureHandle, u8),
+    /// A radar blip of the viewpoint player, at its drawn position.
+    Blip(sim::BlipKey, u8, sim::Vec2),
     Wreck(usize),
     Ground,
 }
@@ -441,8 +444,24 @@ fn order_units(
             .find(|gh| gh.footprint.distance(g) <= 0.0)
             .map(|gh| Under::Ghost(gh.structure, gh.owner))
     });
+    let map = game.sim.heightmap();
+    let blip = viewpoint.0.and_then(|me| {
+        game.sim
+            .view_for(me)
+            .blips()
+            .into_iter()
+            .filter_map(|b| {
+                let at = b.prev_pos + (b.pos - b.prev_pos) * f;
+                let d = on_screen(at.extend(map.sample(at) + 4.0))?;
+                Some((Under::Blip(b.key, me, at), d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(u, _)| u)
+    });
     let under = if let Some(i) = nearest_unit {
         Under::Unit(i)
+    } else if let Some(b) = blip {
+        b
     } else if let Some(j) = structure_at(&game, cam, transform, cursor, |j| {
         viewpoint.shows_structure(&game.sim, j)
     }) {
@@ -463,6 +482,7 @@ fn order_units(
     let point = match under {
         Under::Unit(i) => Some(units.positions()[i].xy()),
         Under::Wreck(k) => Some(w.positions()[k].xy()),
+        Under::Blip(_, _, at) => Some(at),
         Under::Structure(_) | Under::Ghost(..) | Under::Ground => ground,
     };
     let Some(point) = point else {
@@ -549,6 +569,11 @@ fn order_units(
             (_, Under::Ghost(h, owner)) if owner != player => CommandKind::Attack {
                 units: movers,
                 target: Target::Structure(h),
+            },
+            // A blip's key is the viewpoint player's alone.
+            (_, Under::Blip(blip, me, _)) if me == player => CommandKind::AttackBlip {
+                units: movers,
+                blip,
             },
             _ => CommandKind::Move {
                 units: movers,

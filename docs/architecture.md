@@ -53,6 +53,8 @@ The simulation runs at a fixed 10 Hz, so each tick has a budget of 100 ms. The c
 
 The log orders commands by tick, player and sequence. A command for a tick that has already run is refused. A command naming a dead, stale or foreign unit, or a non-finite point, is ignored; points outside the map are clamped. `DebugSpawn` and `DebugKill` exist for tests and the demo, and queue events for phase 6 like any other spawn or death. Spawns sort after every event on an existing entity, so a tick's deaths apply before its spawns.
 
+`AttackBlip` names its target by a blip key instead of a handle. Phase 1 finds the key by hashing every enemy row's ID, since the key cannot be inverted, and then applies it as `Attack`. Every attack order, by handle or by key, ends in phase 2 once its player loses the target: a unit off radar and out of vision, or a structure undetected and not remembered. The units stop as for a dead target.
+
 ## Entity storage
 
 Each entity kind (unit, structure, projectile) has its own dense *structure-of-arrays* storage, addressed by *generational handles*. Removal is swap-remove. A general entity component system (ECS) crate is not used, because the kinds are few and their components are known at compile time.
@@ -117,7 +119,8 @@ Wrecks have their own dense storage and need no per-tick update. Each wreck hold
 - **Rebuild.** Every 5 ticks, in an intel phase after the spatial grid. Each player is one parallel task, split into 64-row strips. Each circle is stamped from a stencil of row runs, centred on the centre of its source's cell, so intel is accurate to about 28 m. Only the widest circle per cell is stamped. The phase averages 118 µs and its rebuild ticks 0.6 ms at 16,000 units.
 - **Targeting.** Target acquisition reads the attacker's owner's grid. Direct-fire, instant-hit and bomb weapons need vision; artillery and homing weapons accept radar, with 3× spread on radar-only targets. Attack orders need detection, or a ghost for structures.
 - **Ghosts.** Remembered enemy structures are game state. The state hash covers them and a digest of each grid.
-- **View API.** `Sim::view_for(player)` returns copies only: own units and structures, enemies in vision, blips with position only, ghosts out of vision, and wrecks in vision. A property test checks that no hidden enemy data leaks through it. The client and the M8 AI read the game through this view.
+- **View API.** `Sim::view_for(player)` returns copies only: own units and structures, enemies in vision, blips with a position and a key only, ghosts out of vision, and wrecks in vision. An own unit's attack order on a target out of vision shows the target's blip key, not its handle. A property test checks that no hidden enemy data leaks through it. The client and the M8 AI read the game through this view.
+- **Blip keys.** A blip's key is the counter-based hash of the match seed, the viewer and the entity ID. It hides the ID, handle, type and owner, differs between viewers, and stays the same while the entity lives, so an order on a blip goes on once vision identifies it. The key adds no state and no save field. It is opaque, not secret: code that knows the seed and the hash could match keys to IDs, which the AI does not do.
 - **Radar upkeep.** All or nothing: a radar without energy goes dark, and restarts once storage holds 5 s of its upkeep.
 
 ## Defeat

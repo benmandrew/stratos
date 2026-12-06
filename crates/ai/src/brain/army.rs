@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use sim::rng::unit_f32;
 use sim::{
-    CommandKind, Layer, Order, OwnUnitInfo, StructureKind, Target, UnitHandle, UnitTypeId as U,
+    CommandKind, Layer, OrderInfo, OwnUnitInfo, StructureKind, Target, UnitHandle, UnitTypeId as U,
     Vec2,
 };
 
@@ -245,7 +245,7 @@ impl Brain<'_> {
             .filter(|u| {
                 let r = role(u.info.unit_type);
                 let near = (u.info.pos.xy() - at).length() < COMMANDER_PULL_M;
-                u.order != Order::Attack(target)
+                u.order != OrderInfo::Attack(target)
                     && ((r == Role::Land && near) || r == Role::Strike)
                     && !is_anti_air(u.info.unit_type)
             })
@@ -398,7 +398,7 @@ impl Brain<'_> {
         !u.engaged
             && near(u.info.pos.xy())
             && u.move_target
-                .is_none_or(|t| u.order == Order::Move && near(t))
+                .is_none_or(|t| u.order == OrderInfo::Move && near(t))
     }
 
     /// Whether this think falls in the player's window of a period.
