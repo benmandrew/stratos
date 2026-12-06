@@ -317,6 +317,7 @@ fn update_hud(
         .and_then(|d| d.smoothed())
         .unwrap_or(0.0);
     let stats = &game.survey;
+    let seen_tiers = viewpoint.0.map(|me| seen_factory_tiers(&game.sim, me));
     for (mut t, &PlayerText(p)) in &mut players {
         let k = p.min(PLAYERS - 1);
         let who = match game.player_kind(p as u8) {
@@ -331,6 +332,24 @@ fn update_hud(
         } else {
             ""
         };
+        // Through a player's eyes, an enemy shows only what that player
+        // has seen: the units in vision, and no losses or waves.
+        if let Some(tiers) = &seen_tiers
+            && viewpoint.0 != Some(p as u8)
+        {
+            let tier = match tiers.get(p).copied().unwrap_or(0) {
+                0 => "no factories seen".to_owned(),
+                n => format!("T{n} factories seen"),
+            };
+            t.0 = format!(
+                "Player {} ({}{who}): {tier}, {} units seen incl. {} aircraft{defeated}",
+                p + 1,
+                player_name(p as u8),
+                views.counts[k],
+                views.aircraft[k],
+            );
+            continue;
+        }
         let waves = game
             .waves(p)
             .map_or(String::new(), |w| format!(", {w} waves"));
@@ -429,6 +448,27 @@ fn update_hud(
     for ((key, _, label), on) in Overlays::KEYS.iter().zip(overlays.as_array()) {
         let _ = write!(s, "  {key} {label} [{}]", if on { "on" } else { "off" });
     }
+}
+
+/// The highest tier of finished factory that player `me` sees or
+/// remembers for each player, 0 for none.
+fn seen_factory_tiers(sim: &sim::Sim, me: u8) -> Vec<u8> {
+    let view = sim.view_for(me);
+    let mut tiers = vec![0u8; PLAYERS];
+    let seen = view
+        .enemy_structures()
+        .map(|s| (s.owner, s.stype, s.build))
+        .chain(view.ghosts().map(|g| (g.owner, g.stype, g.build)));
+    for (owner, stype, build) in seen {
+        let def = stype.def();
+        if let Some(t) = tiers.get_mut(usize::from(owner))
+            && def.kind.is_factory()
+            && build >= 1.0
+        {
+            *t = (*t).max(def.tier);
+        }
+    }
+    tiers
 }
 
 /// The end-of-match banner's root and its two lines.

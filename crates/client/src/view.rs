@@ -232,8 +232,9 @@ pub struct UnitViews {
     resets: u32,
     strategic: bool,
     eye: Vec3,
+    /// Units per player that the viewpoint shows.
     pub counts: [usize; PLAYERS],
-    /// Aircraft per player.
+    /// Aircraft per player that the viewpoint shows.
     pub aircraft: [usize; PLAYERS],
 }
 
@@ -460,18 +461,19 @@ fn fill_unit_batches(
     views.eye = eye;
     let units = &frame.units;
 
+    // Counted on every fill, so a new viewpoint counts at once.
+    views.counts = [0; PLAYERS];
+    views.aircraft = [0; PLAYERS];
+    for i in (0..units.len()).filter(|&i| units.shown[i]) {
+        let owner = usize::from(units.owners[i]).min(PLAYERS - 1);
+        views.counts[owner] += 1;
+        views.aircraft[owner] += usize::from(units.is_air(i));
+    }
     if advance {
-        views.counts = [0; PLAYERS];
-        views.aircraft = [0; PLAYERS];
         let before = std::mem::take(&mut views.by_id);
         views.by_id.reserve(units.len());
         let step = TURRET_TURN * TICK_S * ticks as f32;
         for i in 0..units.len() {
-            let owner = usize::from(units.owners[i]).min(PLAYERS - 1);
-            views.counts[owner] += 1;
-            if units.is_air(i) {
-                views.aircraft[owner] += 1;
-            }
             let was = before.get(&units.ids[i]).copied().unwrap_or_default();
             let want = units.aims[i].map_or(0.0, |a| a - units.headings[i]);
             views.by_id.insert(

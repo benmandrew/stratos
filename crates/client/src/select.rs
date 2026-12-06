@@ -52,6 +52,7 @@ impl Plugin for SelectPlugin {
                 Update,
                 (
                     (
+                        drop_hidden,
                         select_units,
                         arm_modes,
                         order_units,
@@ -588,6 +589,41 @@ fn order_units(
     }
 }
 
+/// Drops selected units and structures that the viewpoint no longer
+/// shows, such as enemies that have left vision, so their rings and
+/// details go with them. Own units and structures always show.
+fn drop_hidden(
+    mut selection: ResMut<Selection>,
+    frame: Res<Frame>,
+    game: Res<Game>,
+    viewpoint: Res<Viewpoint>,
+) {
+    if viewpoint.0.is_none() || selection.is_empty() {
+        return;
+    }
+    let units = &frame.units;
+    let hidden: Vec<u64> = (0..units.len())
+        .filter(|&i| !units.shown[i] && selection.ids.contains(&units.ids[i]))
+        .map(|i| units.ids[i])
+        .collect();
+    let s = game.sim.structures();
+    let hidden_structures: Vec<u64> = (0..s.len())
+        .filter(|&j| {
+            selection.structures.contains(&s.ids()[j].0) && !viewpoint.shows_structure(&game.sim, j)
+        })
+        .map(|j| s.ids()[j].0)
+        .collect();
+    if hidden.is_empty() && hidden_structures.is_empty() {
+        return;
+    }
+    for id in hidden {
+        selection.ids.remove(&id);
+    }
+    for id in hidden_structures {
+        selection.structures.remove(&id);
+    }
+}
+
 /// Rings round the selected units, and lines to where they are going.
 fn draw_selected_units(
     selection: Res<Selection>,
@@ -607,7 +643,7 @@ fn draw_selected_units(
     let px_per_m = crate::camera::metres_per_px(cam);
     let ground = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     for i in 0..units.len() {
-        if !selection.ids.contains(&units.ids[i]) {
+        if !units.shown[i] || !selection.ids.contains(&units.ids[i]) {
             continue;
         }
         let p = units.drawn(i, f);
@@ -656,5 +692,43 @@ fn draw_selected_structures(
                 .circle(Isometry3d::new(goal, ground), 8.0, colour)
                 .resolution(12);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::*;
+
+    fn world(viewpoint: Option<u8>) -> World {
+        let mut world = World::new();
+        world.insert_resource(Game::demo());
+        world.insert_resource(Viewpoint(viewpoint));
+        let mut frame = Frame::default();
+        frame.units.ids = vec![1, 2, 3];
+        frame.units.shown = vec![true, false, true];
+        world.insert_resource(frame);
+        let mut selection = Selection::default();
+        selection.ids.extend([1, 2, 3, 99]);
+        world.insert_resource(selection);
+        world
+    }
+
+    #[test]
+    fn units_out_of_view_leave_the_selection() {
+        let mut w = world(Some(0));
+        w.run_system_once(drop_hidden).unwrap();
+        let ids = &w.resource::<Selection>().ids;
+        assert_eq!(ids.len(), 3);
+        assert!(!ids.contains(&2), "the hidden unit is dropped");
+        assert!(ids.contains(&99), "units not in the frame stay");
+    }
+
+    #[test]
+    fn the_all_seeing_view_keeps_the_selection() {
+        let mut w = world(None);
+        w.run_system_once(drop_hidden).unwrap();
+        assert_eq!(w.resource::<Selection>().ids.len(), 4);
     }
 }

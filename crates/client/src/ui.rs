@@ -42,6 +42,9 @@ const BUTTON_LOCKED: Color = Color::srgb(0.1, 0.11, 0.13);
 const BUTTON_ON: Color = Color::srgb(0.2, 0.42, 0.3);
 /// Width of the resource bars, in pixels.
 const BAR_PX: f32 = 150.0;
+/// Width of the stored, income and spending text: 30 characters of the
+/// 13 px monospaced font, which [`resource_text`] never exceeds.
+const RESOURCE_TEXT_PX: f32 = 240.0;
 /// Height of the economy bar for one player, in pixels.
 pub const BAR_ROW_PX: f32 = 26.0;
 
@@ -144,10 +147,10 @@ enum Eco {
     Stall(usize),
 }
 
-/// The row that names a player's opponents, when one player is in
+/// An opponent's entry in the row that names them, when one player is in
 /// control.
 #[derive(Component)]
-struct Opponents;
+struct Opponent(u8);
 
 /// Factory panel parts updated every frame.
 #[derive(Component)]
@@ -246,8 +249,9 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                         font(13.0),
                         TextColor(BRIGHT),
                         Eco::MassText(p),
+                        TextLayout::no_wrap(),
                         Node {
-                            width: px(245),
+                            width: px(RESOURCE_TEXT_PX),
                             ..default()
                         },
                     ));
@@ -258,62 +262,62 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                         font(13.0),
                         TextColor(BRIGHT),
                         Eco::EnergyText(p),
+                        TextLayout::no_wrap(),
                         Node {
-                            width: px(240),
+                            width: px(RESOURCE_TEXT_PX),
                             ..default()
                         },
                     ));
-                    row.spawn((Text::default(), font(13.0), TextColor(DIM), Eco::Info(p)));
+                    row.spawn((
+                        Text::default(),
+                        font(13.0),
+                        TextColor(DIM),
+                        TextLayout::no_wrap(),
+                        Eco::Info(p),
+                    ));
                     row.spawn((Text::default(), font(14.0), TextColor(WARN), Eco::Stall(p)));
                 });
             }
-            if control.player.is_some() && control.players > 1 {
+            if let Some(me) = control.player
+                && control.players > 1
+            {
                 top.spawn(Node {
                     height: px(BAR_ROW_PX - 6.0),
                     align_items: AlignItems::Center,
+                    column_gap: px(18),
                     ..default()
                 })
-                .with_child((
-                    Text::default(),
-                    font(13.0),
-                    TextColor(DIM),
-                    Opponents,
-                ));
+                .with_children(|row| {
+                    row.spawn((Text::new("Opponents:"), font(13.0), TextColor(DIM)));
+                    for q in (0..control.players as u8).filter(|&q| q != me) {
+                        row.spawn((
+                            Text::default(),
+                            font(13.0),
+                            TextColor(PLAYER_COLOURS[usize::from(q).min(PLAYER_COLOURS.len() - 1)]),
+                            TextLayout::no_wrap(),
+                            Opponent(q),
+                        ));
+                    }
+                });
             }
         });
 }
 
-/// Names each opponent, who plays it and whether it is out.
-fn update_opponents(
-    game: Res<Game>,
-    control: Res<Control>,
-    mut text: Query<&mut Text, With<Opponents>>,
-) {
-    let Some(me) = control.player else {
-        return;
-    };
-    for mut t in &mut text {
-        t.0.clear();
-        t.0.push_str("Opponents:");
-        for q in (0..game.players as u8).filter(|&q| q != me) {
-            let who = match game.player_kind(q) {
-                crate::PlayerKind::Ai(d) => format!(" (AI {})", d.name()),
-                crate::PlayerKind::Scripted => " (scripted)".to_owned(),
-                crate::PlayerKind::Idle => " (idle)".to_owned(),
-                crate::PlayerKind::Human => String::new(),
-            };
-            let out = if game.sim.match_state().is_defeated(q) {
-                ", defeated"
-            } else {
-                ""
-            };
-            let _ = write!(
-                t.0,
-                "   Player {} {}{who}{out}",
-                q + 1,
-                crate::view::player_name(q)
-            );
-        }
+/// Names each opponent in its colour, with who plays it, or that it is
+/// out. Seven opponents fit across 1,600 pixels.
+fn update_opponents(game: Res<Game>, mut text: Query<(&mut Text, &Opponent)>) {
+    for (mut t, &Opponent(q)) in &mut text {
+        let who = if game.sim.match_state().is_defeated(q) {
+            "defeated".to_owned()
+        } else {
+            match game.player_kind(q) {
+                crate::PlayerKind::Ai(d) => format!("AI {}", d.name()),
+                crate::PlayerKind::Scripted => "scripted".to_owned(),
+                crate::PlayerKind::Idle => "idle".to_owned(),
+                crate::PlayerKind::Human => "human".to_owned(),
+            }
+        };
+        set(&mut t, format!("{} {who}", crate::view::player_name(q)));
     }
 }
 
@@ -696,6 +700,48 @@ fn draw_ghost(
     );
 }
 
+/// A non-negative amount in at most five characters: one decimal below
+/// 100 when `fine`, whole numbers below 10,000, then thousands (12.3k,
+/// 123k) and millions.
+fn compact(v: f32, fine: bool) -> String {
+    let v = v.max(0.0);
+    if fine && v < 99.95 {
+        format!("{v:.1}")
+    } else if v < 9_999.5 {
+        format!("{v:.0}")
+    } else {
+        let (v, unit) = if v < 999_500.0 {
+            (v / 1e3, 'k')
+        } else {
+            (v / 1e6, 'M')
+        };
+        if v < 99.95 {
+            format!("{v:.1}{unit}")
+        } else {
+            format!("{v:.0}{unit}")
+        }
+    }
+}
+
+/// Stored against capacity, income and spending, in fixed-width columns
+/// of the monospaced font, so the text keeps its width as values grow.
+fn resource_text(stored: f32, capacity: f32, income: f32, expense: f32) -> String {
+    format!(
+        "{:>5} / {:<5}  +{:<5} -{}/s",
+        compact(stored, false),
+        compact(capacity, false),
+        compact(income, true),
+        compact(expense, true),
+    )
+}
+
+/// Replaces a text only when it changes, so the layout is not redone.
+fn set(text: &mut Mut<Text>, s: String) {
+    if text.0 != s {
+        text.0 = s;
+    }
+}
+
 fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Option<&mut Text>)>) {
     for (part, node, text) in &mut parts {
         let p = match part {
@@ -717,15 +763,20 @@ fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Op
                 n.width = percent(100.0 * e.energy / e.energy_capacity.max(1.0));
             }
             (Eco::MassText(_), _, Some(mut t)) => {
-                t.0 = format!(
-                    "{:.0} / {:.0}  +{:.1}  -{:.1}/s",
-                    e.mass, e.mass_capacity, e.mass_income, e.mass_expense
+                set(
+                    &mut t,
+                    resource_text(e.mass, e.mass_capacity, e.mass_income, e.mass_expense),
                 );
             }
             (Eco::EnergyText(_), _, Some(mut t)) => {
-                t.0 = format!(
-                    "{:.0} / {:.0}  +{:.0}  -{:.0}/s",
-                    e.energy, e.energy_capacity, e.energy_income, e.energy_expense
+                set(
+                    &mut t,
+                    resource_text(
+                        e.energy,
+                        e.energy_capacity,
+                        e.energy_income,
+                        e.energy_expense,
+                    ),
                 );
             }
             (Eco::Info(_), _, Some(mut t)) => {
@@ -1235,5 +1286,39 @@ fn update_command_panel(
             Action::Repeat if group.repeat => BUTTON_ON,
             _ => BUTTON,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amounts_are_compact() {
+        assert_eq!(compact(0.0, true), "0.0");
+        assert_eq!(compact(12.34, true), "12.3");
+        assert_eq!(compact(99.96, true), "100");
+        assert_eq!(compact(1_234.0, true), "1234");
+        assert_eq!(compact(9_999.6, false), "10.0k");
+        assert_eq!(compact(21_000.0, false), "21.0k");
+        assert_eq!(compact(123_456.0, false), "123k");
+        assert_eq!(compact(999_600.0, false), "1.0M");
+        assert_eq!(compact(-0.01, true), "0.0");
+    }
+
+    #[test]
+    fn resource_text_keeps_its_width() {
+        let mut values = vec![0.0f32, 0.04, 9.95, 99.94, 99.96, 999.5, 9_999.4];
+        let mut v = 1.0f32;
+        while v < 1e9 {
+            values.extend([v, v * 0.9999]);
+            v *= 3.7;
+        }
+        for &a in &values {
+            for &b in &values {
+                let s = resource_text(a, b, a, b);
+                assert!(s.chars().count() <= 30, "{s:?} is too wide");
+            }
+        }
     }
 }

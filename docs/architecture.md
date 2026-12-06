@@ -126,6 +126,7 @@ Reclaim searches read a wreck grid of 128 m cells, each a doubly linked list of 
 - **View API.** `Sim::view_for(player)` returns copies only: own units and structures, enemies in vision, blips with a position and a key only, ghosts out of vision, and wrecks in vision. An own unit's attack order on a target out of vision shows the target's blip key, not its handle. A property test checks that no hidden enemy data leaks through it. The client and the M8 AI read the game through this view.
 - **Blip keys.** A blip's key is the counter-based hash of the match seed, the viewer and the entity ID. It hides the ID, handle, type and owner, differs between viewers, and stays the same while the entity lives, so an order on a blip goes on once vision identifies it. The key adds no state and no save field. It is opaque, not secret: code that knows the seed and the hash could match keys to IDs, which the AI does not do.
 - **Radar upkeep.** All or nothing: a radar without energy goes dark, and restarts once storage holds 5 s of its upkeep.
+- **Client.** Through a player's eyes, the debug HUD counts only the units the viewpoint shows, takes an enemy's factory tier from structures in vision or remembered as ghosts, and leaves out enemy losses. Selected units and structures that the viewpoint stops showing leave the selection. The all-seeing spectator shows everything.
 
 ## Defeat
 
