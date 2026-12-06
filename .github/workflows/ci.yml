@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
-        run: rustup toolchain install
+        run: .github/scripts/install-rust.sh
       - name: Install Bevy's system libraries
         run: |
           sudo apt-get update
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
-        run: rustup toolchain install
+        run: .github/scripts/install-rust.sh
       - uses: Swatinem/rust-cache@v2
       - name: Record AI-only matches
         run: |
@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain
-        run: rustup toolchain install
+        run: .github/scripts/install-rust.sh
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
         with:
