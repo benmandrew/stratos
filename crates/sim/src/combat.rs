@@ -633,6 +633,45 @@ pub fn intercept_time(from: Vec3, p: Vec3, v: Vec3, speed: f32) -> Option<f32> {
     }
 }
 
+/// Turn rates below this, in radians per second, count as flying
+/// straight.
+const MIN_TURN: f32 = 1e-3;
+
+/// Times the flight time is refined when leading an aircraft.
+const LEAD_STEPS: u32 = 3;
+
+/// Where a straight shot at `speed` from `from` should aim to meet an
+/// aircraft now at `p` that moved at `v` over the last tick and turns at
+/// `turn` radians per second. The aircraft is followed along its arc.
+/// Phase 5 tests each step of a shot against where the target stands at
+/// the end of the tick, so the flight time is rounded up to whole ticks:
+/// the shot then passes the point the target will reach. The flight time
+/// is refined a fixed number of times.
+pub fn lead_aircraft(from: Vec3, p: Vec3, v: Vec3, turn: f32, speed: f32) -> Vec3 {
+    let straight = turn.abs() < MIN_TURN;
+    // Each tick the aircraft turns, then steps along its new heading, so
+    // its path is closest to an arc that starts half a turn step ahead
+    // of the last step's heading.
+    let half = 0.5 * turn * TICK_SECONDS;
+    let (s, c) = (libm::sinf(half), libm::cosf(half));
+    let v0 = Vec2::new(c * v.x - s * v.y, s * v.x + c * v.y);
+    let at = |t: f32| {
+        if straight {
+            return p + v * t;
+        }
+        let a = turn * t;
+        let (k1, k2) = (libm::sinf(a) / turn, (1.0 - libm::cosf(a)) / turn);
+        p + Vec3::new(k1 * v0.x - k2 * v0.y, k2 * v0.x + k1 * v0.y, v.z * t)
+    };
+    let step = speed * TICK_SECONDS;
+    let ticks = |q: Vec3| libm::ceilf((q - from).length() / step).max(1.0) * TICK_SECONDS;
+    let mut t = intercept_time(from, p, v, speed).map_or_else(|| ticks(p), |t| ticks(p + v * t));
+    for _ in 0..LEAD_STEPS {
+        t = ticks(at(t));
+    }
+    at(t)
+}
+
 /// The launch velocity of a shell at `speed` from `from` that lands on
 /// `to` under gravity, on the low arc, and its flight time. Out of reach,
 /// it fires at 45 degrees. `None` if `to` is straight above or below.
@@ -737,6 +776,7 @@ impl Sim {
     /// turrets.
     pub(crate) fn acquire_targets(&mut self) {
         let tick = u64::from(self.tick);
+        self.prev_heading.clone_from(&self.units.heading);
         let Units {
             id,
             slot,
@@ -836,8 +876,10 @@ impl Sim {
             unit_type,
             combat,
             slots,
+            heading,
             ..
         } = &mut self.units;
+        let headings = [&heading[..], &self.prev_heading[..]];
         let s = &self.structures;
         let world = World {
             grid: &self.spatial,
@@ -867,13 +909,14 @@ impl Sim {
                         weapons: t.weapons,
                         source: WeaponSource::Unit(world.types[i]),
                     };
-                    fire(&world, seed, tick, &sh, c, &mut out);
+                    fire(&world, headings, seed, tick, &sh, c, &mut out);
                 }
                 out
             })
             .reduce(Out::default, Out::merge);
 
         let u = &self.units;
+        let headings = [&u.heading[..], &self.prev_heading[..]];
         let s = &mut self.structures;
         let world = World {
             grid: &self.spatial,
@@ -906,7 +949,7 @@ impl Sim {
                         weapons: t.weapons,
                         source: WeaponSource::Structure(st),
                     };
-                    fire(&world, seed, tick, &sh, c, &mut out);
+                    fire(&world, headings, seed, tick, &sh, c, &mut out);
                 }
                 out
             })
@@ -1115,7 +1158,17 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
     None
 }
 
-fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: &mut Out) {
+/// Fires one shooter's ready weapons. `headings` holds each unit's
+/// heading now and before this tick's movement.
+fn fire(
+    world: &World,
+    headings: [&[f32]; 2],
+    seed: u64,
+    tick: u32,
+    sh: &Shooter,
+    c: &mut Combat,
+    out: &mut Out,
+) {
     let me = sh.me;
     let mine = sh.owner;
     let source = sh.id;
@@ -1181,7 +1234,14 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
         let shot = match w.kind {
             WeaponKind::Direct => {
                 let v = world.row_velocity(r);
-                let at = intercept_time(me, aim, v, w.speed).map_or(aim, |s| aim + v * s);
+                let at = match r {
+                    Row::Unit(j) if world.types[j].def().layer == Layer::Air => {
+                        let d = headings[0][j] - headings[1][j];
+                        let turn = libm::remainderf(d, std::f32::consts::TAU) / TICK_SECONDS;
+                        lead_aircraft(me, aim, v, turn, w.speed)
+                    }
+                    _ => intercept_time(me, aim, v, w.speed).map_or(aim, |s| aim + v * s),
+                };
                 let vel = (at - me).normalize_or_zero() * w.speed;
                 Some(new(me, apply_spread(vel, spread, rnd), None))
             }
@@ -1327,6 +1387,43 @@ mod tests {
         assert!((shot - at).length() < 1e-3);
         // A target outrunning the shot, straight away, cannot be met.
         assert!(intercept_time(from, p, Vec3::new(200.0, 0.0, 0.0), 120.0).is_none());
+    }
+
+    /// A shot aimed by [`lead_aircraft`] passes close to an aircraft that
+    /// turns steadily as phase 3 moves it, tick by tick; aimed as if the
+    /// aircraft flew straight, it misses by more than an aircraft's
+    /// radius.
+    #[test]
+    fn lead_meets_a_turning_target() {
+        let from = Vec3::new(0.0, 0.0, 10.0);
+        for (turn, speed, start) in [
+            (0.92, 55.0, Vec2::new(120.0, 40.0)),
+            (-1.1, 45.0, Vec2::new(-60.0, 110.0)),
+            (0.5, 35.0, Vec2::new(30.0, -130.0)),
+        ] {
+            let step = |h: f32| Vec2::new(libm::cosf(h), libm::sinf(h)) * (speed * TICK_SECONDS);
+            let theta = turn * TICK_SECONDS;
+            let h = 1.0;
+            let p = (start + step(h)).extend(60.0);
+            let v = (p - start.extend(60.0)) / TICK_SECONDS;
+            let miss = |turn: f32| {
+                let vel =
+                    (lead_aircraft(from, p, v, turn, 300.0) - from).normalize_or_zero() * 300.0;
+                let (mut q, mut h, mut best) = (p, h, f32::INFINITY);
+                for k in 1..20 {
+                    h += theta;
+                    q += step(h).extend(0.0);
+                    let a = from + vel * ((k - 1) as f32 * TICK_SECONDS);
+                    let d = vel * TICK_SECONDS;
+                    let s = ((q - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+                    best = best.min((a + d * s - q).length());
+                }
+                best
+            };
+            let (turning, linear) = (miss(turn), miss(0.0));
+            assert!(turning < 0.1, "turning lead misses by {turning} m");
+            assert!(linear > 1.5, "straight lead misses by only {linear} m");
+        }
     }
 
     #[test]

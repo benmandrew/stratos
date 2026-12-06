@@ -199,6 +199,9 @@ pub struct Sim {
     pub(crate) scratch: Scratch,
     /// Rows of projectiles that finished in phase 5, sorted.
     pub(crate) finished_projectiles: Vec<u32>,
+    /// Each unit's heading before this tick's movement, copied in phase
+    /// 2, so phase 4 can lead aircraft along their turn.
+    pub(crate) prev_heading: Vec<f32>,
     /// Beams and impacts of the last tick, for the client.
     pub(crate) beams: Vec<Beam>,
     pub(crate) impacts: Vec<Impact>,
@@ -246,6 +249,7 @@ impl Sim {
             flow_cache: FlowCache::default(),
             scratch: Scratch::default(),
             finished_projectiles: Vec::new(),
+            prev_heading: Vec::new(),
             beams: Vec::new(),
             impacts: Vec::new(),
             timings: PhaseTimings::default(),

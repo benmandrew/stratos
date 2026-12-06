@@ -637,3 +637,48 @@ fn death_leaves_a_wreck() {
     assert_eq!(s.sim.units().len(), 1);
     assert_eq!(s.sim.stats().died, 1);
 }
+
+/// Interceptors sent to attack interceptors circling their posts hit with
+/// nearly every shot, both sides: guns lead each aircraft along its turn
+/// and by whole ticks of flight. Leading in a straight line, as before,
+/// 89% of shots hit here.
+#[test]
+fn interceptors_hit_circling_aircraft() {
+    let posts: Vec<Vec2> = (0..8)
+        .map(|k| p(200.0 + 200.0 * (k % 4) as f32, [150.0, 550.0][k / 4]))
+        .collect();
+    let n = posts.len();
+    let mut units: Vec<(u8, UnitTypeId, Vec2)> = posts
+        .iter()
+        .map(|&at| (1, UnitTypeId::INTERCEPTOR, at))
+        .collect();
+    // In sight but out of range at first, while the defenders settle into
+    // their circles.
+    for &at in &posts {
+        units.push((0, UnitTypeId::INTERCEPTOR, at + p(0.0, 250.0)));
+    }
+    let mut s = Scene::flat(&units);
+    s.run_secs(30);
+    assert_eq!(s.sim.stats().shots, 0);
+    for k in 0..n {
+        s.command(
+            0,
+            CommandKind::Attack {
+                units: vec![s.handles[n + k]],
+                target: Target::Unit(s.handles[k]),
+            },
+        );
+        s.run_ticks(1);
+    }
+    s.run_secs(60);
+    let damage = UnitTypeId::INTERCEPTOR.def().weapons[0].damage;
+    // Every hit does the same damage; a kill may waste part of one.
+    let hits: f32 = (0..2 * n)
+        .map(|k| ((s.max_health(k) - s.health(k)) / damage).ceil())
+        .sum();
+    let stats = s.sim.stats();
+    let rate = hits / stats.shots_done as f32;
+    println!("{hits} hits of {} shots: {rate:.2}", stats.shots_done);
+    assert!(stats.shots_done >= 150, "{stats:?}");
+    assert!(rate >= 0.95, "hit rate {rate:.2}, {hits} hits of {stats:?}");
+}

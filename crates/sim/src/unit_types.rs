@@ -56,7 +56,7 @@ impl Targets {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WeaponKind {
     /// A straight, fast projectile with no drop. Leads a moving target
-    /// linearly.
+    /// linearly, and an aircraft along its turn.
     Direct,
     /// A shell on an analytic gravity arc, the low solution, leading a
     /// moving target linearly. Usually with area damage.
