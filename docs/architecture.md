@@ -72,7 +72,8 @@ A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell 
 - **Projectiles.** Their own dense storage without handles. Fired in phase 4, created in phase 6, so they first fly on the next tick. Phase 5 moves them and sweeps each step against unit bounding spheres through the spatial grid and against the heightmap, in parallel. Finished rows are removed by an order-keeping compaction.
 - **Instant-hit weapons.** Resolved in phase 4 when they fire. A ray is cast through the spatial grid and the heightmap, and the first enemy unit or terrain cell it meets takes the hit.
 - **Orders.** An attack group re-aims every 10 ticks when its target has moved more than 40 m. Aircraft chase their targets unless on a plain move order.
-- **Shields.** Each shield generator carries a shield with a radius and a hit-point pool, registered in a shield layer of the spatial grid. Projectile hit tests and instant-hit rays test shield spheres before units, and a projectile fired from inside a shield passes out through it. A shield whose pool reaches zero drops, and recharges after a delay.
+- **Shields.** Each shield generator carries a shield with a radius and a hit-point pool, registered in a shield layer of the spatial grid. Projectile hit tests, bombs and instant-hit rays test enemy shield spheres before units and terrain. A shot fired from inside a shield passes out through it, and friendly shots pass through. A shield hit absorbs the whole shot, with no blast. A shield whose pool reaches zero drops, and returns at half its pool after a delay. A shield without energy for its upkeep is held down.
+- **Long-range weapons.** Weapons with a range over 2 km rescan every 10 ticks instead of every 5. An idle long-range gun still searches its whole 12 km ring, about 0.4 ms per tick for 32 guns; a coarse occupancy grid would cut this.
 - **Damage.** Queued as events and resolved in phase 6. A unit at zero health dies there and leaves a wreck.
 - **Cost.** At 16,000 units in two opposing forces, with up to 4,373 projectiles in flight, the mean tick is 4.8 ms on 8 threads and the worst 51 ms (`cargo run --release -p sim --example bench`). The worst tick is the route planner when many orders arrive at once.
 
@@ -84,7 +85,8 @@ A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell 
 - **Factories.** A factory group owns one queue; each idle member takes the next item its tier allows. Factories spread their exit points so new units do not stack.
 - **Replanning.** A structure change invalidates cached flow fields in the sectors it touches, and replans only the group routes through those sectors.
 - **Maps.** The test-map generator places mass deposits symmetrically for 2 to 8 start positions: a cluster near each base and contested ones between.
-- **Cost.** In the economy benchmark (8 players with about 150 structures each, engineers working, and the 16,000-unit combat load) the mean tick is 5.8 ms and the economy phase 34 µs.
+- **Cost.** In the economy benchmark (8 players with about 150 structures each, including shields, long-range artillery and T3 radar, engineers working, and the 16,000-unit combat load) the mean tick is 6.3 ms and the worst 54 ms.
+- **Commander.** Each player's commander supplies its base income and storage, so they stop when it dies.
 
 ## Wrecks
 
@@ -101,7 +103,9 @@ Wrecks have their own dense storage and need no per-tick update. Each wreck hold
 
 ## Defeat
 
-When a commander dies, phase 6 marks its owner defeated and gives each of that player's units and structures a destruction tick: the defeat tick plus a fixed delay plus a random offset within the window. The offset comes from the counter-based generator, so the order of destruction is deterministic. Phase 6 destroys each entity when its tick arrives, which leaves a wreck as for any other death.
+When a player's last commander dies, phase 6 marks it defeated and gives each of that player's units and structures a destruction tick: the defeat tick plus a fixed delay plus a random offset within the window. The offset comes from the counter-based generator, keyed by seed, defeat tick and entity ID, so the destruction tick is not stored: the hashed defeat tick determines it. Phase 6 destroys each entity when its tick arrives, which leaves a wreck as for any other death. A defeated player's commands are ignored.
+
+At the end of phase 6, if a player fell in that tick and at most one player still stands, the match is over and that player, if any, wins. Players that fall in the same tick fall together, so the result is a draw. The result is final. The match state is hashed.
 
 ## AI
 

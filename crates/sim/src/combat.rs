@@ -15,6 +15,12 @@
 //! point. Weapons prefer threats: the nearest enemy unit or armed
 //! structure, and only when none is in range the nearest other
 //! structure.
+//!
+//! Enemy shield bubbles that are up stand in the way of every shot: a
+//! shot, ray or beam that meets one from outside ends on its surface and
+//! damages the bubble alone, area damage included. A shot launched inside
+//! a bubble passes out through it, and friendly bubbles let shots through.
+//! Area damage centred outside a bubble does not reach what is inside.
 
 use rayon::prelude::*;
 
@@ -28,7 +34,7 @@ use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid, StructureGrid};
 use crate::structure_types::StructureTypeId;
-use crate::structures::{Footprint, StructureHandle, Structures};
+use crate::structures::{Footprint, ShieldState, StructureHandle, Structures};
 use crate::unit_types::{
     GRAVITY, Layer, MAX_RADIUS, Targets, UnitType, UnitTypeId, Weapon, WeaponKind,
 };
@@ -37,6 +43,10 @@ use crate::units::{Combat, EntityId, Order, Target, UnitHandle, Units};
 /// Each shooter looks for new targets once in this many ticks, on the tick
 /// where `(tick + entity ID) % SCAN_PERIOD == 0`.
 pub const SCAN_PERIOD: u64 = 5;
+
+/// Weapons that reach past [`LONG_RANGE_M`](crate::unit_types::LONG_RANGE_M)
+/// look for new targets once in this many ticks instead.
+pub const LONG_SCAN_PERIOD: u64 = 10;
 
 /// Terrain is sampled along shots at most this far apart, in metres.
 const TERRAIN_STEP_M: f32 = 5.0;
@@ -94,8 +104,17 @@ pub struct Hit {
     /// Fraction of the segment travelled, in `[0, 1]`.
     pub t: f32,
     pub point: Vec3,
-    /// The unit or structure hit, or `None` for terrain.
+    /// The unit or structure hit, or `None` for terrain or a shield.
     pub(crate) row: Option<Row>,
+    /// The structure row of the shield generator whose bubble was hit.
+    pub(crate) shield: Option<usize>,
+}
+
+/// What a segment meets, before the terrain check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Struck {
+    Row(Row),
+    Shield(usize),
 }
 
 /// Read-only view of the structures for hit tests and targeting.
@@ -108,10 +127,13 @@ pub(crate) struct StructView<'a> {
     pub footprint: &'a [Footprint],
     pub stype: &'a [StructureTypeId],
     pub z: &'a [f32],
+    pub shield: &'a [ShieldState],
+    /// Shield generators by the area of their bubbles.
+    pub shields: &'a StructureGrid,
 }
 
 impl<'a> StructView<'a> {
-    pub fn of(s: &'a Structures, grid: &'a StructureGrid) -> Self {
+    pub fn of(s: &'a Structures, grid: &'a StructureGrid, shields: &'a StructureGrid) -> Self {
         Self {
             grid,
             id: &s.id,
@@ -121,7 +143,38 @@ impl<'a> StructView<'a> {
             footprint: &s.footprint,
             stype: &s.stype,
             z: &s.z,
+            shield: &s.shield,
+            shields,
         }
+    }
+
+    /// The bubble of shield generator `j`, centre and radius, if it is up.
+    pub fn bubble(&self, j: usize) -> Option<(Vec3, f32)> {
+        let def = self.stype[j].def().shield?;
+        self.shield[j]
+            .is_up()
+            .then(|| (self.footprint[j].centre().extend(self.z[j]), def.radius))
+    }
+
+    /// Calls `f(centre, radius, row)` for every bubble that is up, not
+    /// `owner`'s, and may lie within `reach` of `p`, in a fixed order.
+    pub fn for_each_enemy_bubble(
+        &self,
+        p: Vec2,
+        reach: f32,
+        owner: u8,
+        mut f: impl FnMut(Vec3, f32, usize),
+    ) {
+        if self.shields.is_empty() {
+            return;
+        }
+        self.shields.for_each_near(p, reach, |j| {
+            if self.owner[j] != owner
+                && let Some((c, r)) = self.bubble(j)
+            {
+                f(c, r, j);
+            }
+        });
     }
 
     pub fn resolve(&self, h: StructureHandle) -> Option<usize> {
@@ -289,25 +342,54 @@ impl World<'_> {
         }
     }
 
+    /// The damage event for a hit on the bubble of shield generator `j`.
+    pub fn shield_damage(&self, j: usize, amount: f32) -> (EntityId, EventKind) {
+        (
+            self.st.id[j],
+            EventKind::DamageShield {
+                structure: self.st.handle(j),
+                amount,
+            },
+        )
+    }
+
     /// The first enemy of `owner`, in a layer `targets` covers, enemy
-    /// structure, if `targets` covers land, or terrain cell, that the
-    /// segment from `a` to `b` meets. Friendly units and structures are
-    /// passed through. Aircraft count as hit within `fuse` metres of their
-    /// bounding sphere: shells with a proximity fuse burst beside them.
-    /// Ties go to the lower entity ID.
-    pub fn cast(&self, a: Vec3, b: Vec3, targets: Targets, owner: u8, fuse: f32) -> Option<Hit> {
+    /// structure, if `targets` covers land, enemy shield bubble, or
+    /// terrain cell, that the segment from `a` to `b` meets. Friendly
+    /// units, structures and bubbles are passed through, and so are
+    /// bubbles round `origin`, where the shot was launched. Aircraft count
+    /// as hit within `fuse` metres of their bounding sphere: shells with a
+    /// proximity fuse burst beside them. Ties go to the lower entity ID.
+    pub fn cast(
+        &self,
+        a: Vec3,
+        b: Vec3,
+        targets: Targets,
+        owner: u8,
+        fuse: f32,
+        origin: Vec3,
+    ) -> Option<Hit> {
         let d = b - a;
         let len = d.length();
         let terrain = self.terrain_hit(a, b, len);
         let limit = terrain.unwrap_or(1.0);
-        let mut best: Option<(f32, EntityId, Row)> = None;
+        let mut best: Option<(f32, EntityId, Struck)> = None;
         let mid = ((a + b) * 0.5).xy();
         let reach = len * 0.5 + MAX_RADIUS + MAX_STEP_M + fuse;
-        let mut offer = |s: f32, id: EntityId, r: Row| {
+        let mut offer = |s: f32, id: EntityId, r: Struck| {
             if s <= limit && best.is_none_or(|(bs, bid, _)| (s, id) < (bs, bid)) {
                 best = Some((s, id, r));
             }
         };
+        self.st
+            .for_each_enemy_bubble(mid, len * 0.5, owner, |c, r, j| {
+                if (origin - c).length_squared() <= r * r {
+                    return;
+                }
+                if let Some(s) = segment_sphere(a, d, c, r) {
+                    offer(s, self.st.id[j], Struck::Shield(j));
+                }
+            });
         for layer in [Layer::Land, Layer::Air] {
             if !targets.hits(layer) {
                 continue;
@@ -324,7 +406,7 @@ impl World<'_> {
                 let j = g.rows[e] as usize;
                 let t = self.types[j].def();
                 if let Some(s) = segment_sphere(a, d, centre(self.pos[j], t), t.radius + margin) {
-                    offer(s, self.id[j], Row::Unit(j));
+                    offer(s, self.id[j], Struck::Row(Row::Unit(j)));
                 }
             });
         }
@@ -335,21 +417,20 @@ impl World<'_> {
                 }
                 let (lo, hi) = self.st.bounds(j);
                 if let Some(s) = segment_box(a, d, lo, hi) {
-                    offer(s, self.st.id[j], Row::Structure(j));
+                    offer(s, self.st.id[j], Struck::Row(Row::Structure(j)));
                 }
             });
         }
+        let hit = |s: f32, row, shield| Hit {
+            t: s,
+            point: a + d * s,
+            row,
+            shield,
+        };
         match (best, terrain) {
-            (Some((s, _, r)), _) => Some(Hit {
-                t: s,
-                point: a + d * s,
-                row: Some(r),
-            }),
-            (None, Some(s)) => Some(Hit {
-                t: s,
-                point: a + d * s,
-                row: None,
-            }),
+            (Some((s, _, Struck::Row(r))), _) => Some(hit(s, Some(r), None)),
+            (Some((s, _, Struck::Shield(j))), _) => Some(hit(s, None, Some(j))),
+            (None, Some(s)) => Some(hit(s, None, None)),
             (None, None) => None,
         }
     }
@@ -384,7 +465,9 @@ impl World<'_> {
 
     /// Calls `f(row)` for every enemy of `owner`, in a layer `targets`
     /// covers, whose bounding sphere, or box for a structure, reaches
-    /// within `radius` of `p`, in a fixed order.
+    /// within `radius` of `p`, in a fixed order. Targets whose centre lies
+    /// inside a bubble that is up, not `owner`'s, and does not hold `p`
+    /// are spared.
     pub fn for_each_in_blast(
         &self,
         p: Vec3,
@@ -394,6 +477,14 @@ impl World<'_> {
         mut f: impl FnMut(Row),
     ) {
         let reach = radius + MAX_RADIUS + MAX_STEP_M;
+        let mut cover: Vec<(Vec3, f32)> = Vec::new();
+        self.st
+            .for_each_enemy_bubble(p.xy(), reach, owner, |c, r, _| {
+                if (p - c).length_squared() > r * r {
+                    cover.push((c, r));
+                }
+            });
+        let sheltered = |q: Vec3| cover.iter().any(|&(c, r)| (q - c).length_squared() < r * r);
         for layer in [Layer::Land, Layer::Air] {
             if !targets.hits(layer) {
                 continue;
@@ -406,14 +497,18 @@ impl World<'_> {
                 let j = g.rows[e] as usize;
                 let t = self.types[j].def();
                 let r = radius + t.radius;
-                if (centre(self.pos[j], t) - p).length_squared() <= r * r {
+                let c = centre(self.pos[j], t);
+                if (c - p).length_squared() <= r * r && !sheltered(c) {
                     f(Row::Unit(j));
                 }
             });
         }
         if targets.hits(Layer::Land) && !self.st.grid.is_empty() {
             self.st.grid.for_each_near(p.xy(), radius, |j| {
-                if self.st.owner[j] != owner && self.st.dist2(j, p) <= radius * radius {
+                if self.st.owner[j] != owner
+                    && self.st.dist2(j, p) <= radius * radius
+                    && !sheltered(self.st.aim(j))
+                {
                     f(Row::Structure(j));
                 }
             });
@@ -575,7 +670,7 @@ struct Shooter<'a> {
 /// Borrows the structure columns a [`StructView`] reads, leaving the
 /// combat column free.
 macro_rules! struct_view {
-    ($s:expr, $grid:expr) => {
+    ($s:expr, $grid:expr, $shields:expr) => {
         StructView {
             grid: $grid,
             id: &$s.id,
@@ -585,6 +680,8 @@ macro_rules! struct_view {
             footprint: &$s.footprint,
             stype: &$s.stype,
             z: &$s.z,
+            shield: &$s.shield,
+            shields: $shields,
         }
     };
 }
@@ -619,7 +716,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
-            st: struct_view!(s, &self.structure_grid),
+            st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
         let order = &*order;
@@ -636,7 +733,7 @@ impl Sim {
                     Order::Attack(h) => world.resolve_target(h).map(|r| (h, r)),
                     _ => None,
                 };
-                let scan = (tick + world.id[i].0).is_multiple_of(SCAN_PERIOD);
+                let scan = |w: &Weapon| (tick + world.id[i].0).is_multiple_of(w.scan_period());
                 acquire(
                     &world,
                     world.centre(i),
@@ -660,7 +757,7 @@ impl Sim {
             types: &u.unit_type,
             owner: &u.owner,
             slots: &u.slots,
-            st: struct_view!(s, &self.structure_grid),
+            st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
         let build = &s.build;
@@ -673,7 +770,7 @@ impl Sim {
                 if t.weapons.is_empty() || build[j] < 1.0 {
                     return;
                 }
-                let scan = (tick + world.st.id[j].0).is_multiple_of(SCAN_PERIOD);
+                let scan = |w: &Weapon| (tick + world.st.id[j].0).is_multiple_of(w.scan_period());
                 let me = turret_guns(&world.st, j);
                 acquire(&world, me, world.st.owner[j], t.weapons, None, scan, c);
             });
@@ -708,7 +805,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
-            st: struct_view!(s, &self.structure_grid),
+            st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
         let out = combat
@@ -744,7 +841,7 @@ impl Sim {
             types: &u.unit_type,
             owner: &u.owner,
             slots: &u.slots,
-            st: struct_view!(s, &self.structure_grid),
+            st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
         let build = &s.build;
@@ -791,7 +888,7 @@ fn acquire(
     mine: u8,
     weapons: &[Weapon],
     forced: Option<(Target, Row)>,
-    scan: bool,
+    scan: impl Fn(&Weapon) -> bool,
     c: &mut Combat,
 ) {
     // Whether `r` is a target `w` may keep.
@@ -816,7 +913,7 @@ fn acquire(
             .is_some_and(|r| valid(w, r));
         if !kept {
             ws.target = None;
-            if scan {
+            if scan(w) {
                 ws.target = nearest_target(world, w, me, mine);
             }
         }
@@ -1034,7 +1131,7 @@ fn fire_ray(
     let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
     let dir = apply_spread((world.aim(r) - me).normalize_or_zero(), w.spread, rnd);
     let end = me + dir * w.range;
-    let hit = world.cast(me, end, w.targets, sh.owner, 0.0);
+    let hit = world.cast(me, end, w.targets, sh.owner, 0.0, me);
     let to = hit.map_or(end, |h| h.point);
     out.beams.push(Beam {
         from: me,
@@ -1048,6 +1145,9 @@ fn fire_ray(
     };
     if let Some(row) = hit.row {
         let (target, kind) = world.damage(row, w.damage);
+        push(out, target, kind);
+    } else if let Some(j) = hit.shield {
+        let (target, kind) = world.shield_damage(j, w.damage);
         push(out, target, kind);
     }
     out.impacts.push(Impact {

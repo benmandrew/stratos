@@ -12,8 +12,10 @@ use sim::{
     StructureTypeId as S, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId as U, Vec2,
 };
 
-/// 1 km square, 10 m between samples.
-const SAMPLES: u32 = 101;
+/// 2 km square, 10 m between samples. The scenes use the south-west
+/// kilometre; the commanders, which bring the base income, wait in the
+/// east, out of sight of it.
+const SAMPLES: u32 = 201;
 
 struct Scene {
     sim: Sim,
@@ -27,10 +29,24 @@ impl Scene {
             starts: vec![Vec2::new(100.0, 100.0), Vec2::new(900.0, 900.0)],
             deposits: Vec::new(),
         };
-        Self {
+        let mut s = Self {
             sim: Sim::with_map(3, map, Arc::new(info)),
             seq: 0,
+        };
+        for (p, at) in [
+            (0, Vec2::new(1_900.0, 100.0)),
+            (1, Vec2::new(1_900.0, 1_900.0)),
+        ] {
+            s.command(
+                p,
+                CommandKind::DebugSpawn {
+                    pos: at,
+                    unit_type: U::COMMANDER,
+                },
+            );
         }
+        s.tick();
+        s
     }
 
     fn command(&mut self, player: u8, kind: CommandKind) {
@@ -473,11 +489,11 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
 fn spawn_kind() -> impl Strategy<Value = CommandKind> {
     let pos = (0.0f32..1000.0, 0.0f32..1000.0).prop_map(|(x, y)| p(x, y));
     prop_oneof![
-        4 => (pos.clone(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+        4 => (pos.clone(), 0u8..23).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
             unit_type: U(t),
         }),
-        1 => (pos.clone(), 0u8..22).prop_map(|(pos, t)| CommandKind::DebugStructure {
+        1 => (pos.clone(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugStructure {
             structure_type: S(t),
             pos,
         }),

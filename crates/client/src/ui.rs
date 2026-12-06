@@ -959,7 +959,8 @@ fn rebuild_command_panel(
                 panel.spawn(row()).with_children(|r| {
                     r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
                     for (k, def) in UNIT_TYPES.iter().enumerate() {
-                        if def.layer == layer && def.tier == t {
+                        // The commander is not buildable.
+                        if def.buildable && def.layer == layer && def.tier == t {
                             let id = UnitTypeId(k as u8);
                             button(r, Action::Queue(id), def.name, Some((def.mass, def.energy)));
                         }

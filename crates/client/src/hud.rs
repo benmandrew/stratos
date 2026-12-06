@@ -1,4 +1,5 @@
-//! Heads-up display and time controls.
+//! Heads-up display, time controls, and the banner that announces the end
+//! of the match.
 
 use std::fmt::Write;
 
@@ -24,8 +25,11 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Speed(NORMAL_SPEED))
-            .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (time_controls, toggle_hud, update_hud).chain());
+            .add_systems(Startup, (spawn_hud, spawn_banner))
+            .add_systems(
+                Update,
+                (time_controls, toggle_hud, update_hud, update_banner).chain(),
+            );
     }
 }
 
@@ -257,5 +261,116 @@ fn update_hud(
     let _ = write!(s, "Overlays:");
     for ((key, _, label), on) in Overlays::KEYS.iter().zip(overlays.as_array()) {
         let _ = write!(s, "  {key} {label} [{}]", if on { "on" } else { "off" });
+    }
+}
+
+/// The end-of-match banner's root and its two lines.
+#[derive(Component)]
+struct Banner;
+
+#[derive(Component)]
+struct BannerTitle;
+
+#[derive(Component)]
+struct BannerDetail;
+
+/// A hidden banner across the middle of the screen.
+fn spawn_banner(mut commands: Commands) {
+    commands
+        .spawn((
+            Banner,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                top: percent(36),
+                left: px(0),
+                right: px(0),
+                padding: UiRect::axes(px(20), px(18)),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(6),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::default(),
+                TextFont {
+                    font_size: FontSize::Px(64.0),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+                BannerTitle,
+            ));
+            b.spawn((
+                Text::default(),
+                TextFont {
+                    font_size: FontSize::Px(20.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.85, 0.85, 0.85)),
+                BannerDetail,
+            ));
+        });
+}
+
+/// The banner's title text and colour.
+type BannerTitleText<'a> = (&'a mut Text, &'a mut TextColor);
+
+/// Once the match is over, or the controlled player has lost, shows who
+/// won: "Victory" or "Defeat" for a player, the winner's colour for a
+/// spectator.
+fn update_banner(
+    game: Res<Game>,
+    control: Res<Control>,
+    mut banner: Single<&mut Visibility, With<Banner>>,
+    mut title: Single<BannerTitleText, (With<BannerTitle>, Without<BannerDetail>)>,
+    mut detail: Single<&mut Text, (With<BannerDetail>, Without<BannerTitle>)>,
+) {
+    let m = game.sim.match_state();
+    let me = control.player;
+    let lost = me.and_then(|p| m.defeated_at(p));
+    let Some(end) = m.result().map(|r| r.tick).or(lost) else {
+        if **banner != Visibility::Hidden {
+            **banner = Visibility::Hidden;
+        }
+        return;
+    };
+    let winner = m.result().and_then(|r| r.winner);
+    let name = |p: u8| {
+        ["Blue", "Red"]
+            .get(usize::from(p))
+            .copied()
+            .unwrap_or("Player")
+    };
+    let colour = |p: u8| PLAYER_COLOURS[usize::from(p).min(PLAYER_COLOURS.len() - 1)];
+    let (text, tint) = match (me, winner) {
+        (Some(p), Some(w)) if p == w => ("Victory".to_owned(), colour(p)),
+        (Some(p), _) if lost.is_some() => ("Defeat".to_owned(), colour(p)),
+        (_, Some(w)) => (format!("{} wins", name(w)), colour(w)),
+        (_, None) => ("Draw".to_owned(), Color::WHITE),
+    };
+    let secs = end as f32 * sim::TICK_SECONDS;
+    let fallen: Vec<&str> = (0..PLAYER_COLOURS.len() as u8)
+        .filter(|&p| m.is_defeated(p))
+        .map(name)
+        .collect();
+    let line = format!(
+        "{} commander destroyed at {}:{:02}",
+        fallen.join(" and "),
+        (secs / 60.0) as u32,
+        secs as u32 % 60,
+    );
+    let (t, c) = &mut *title;
+    if t.0 != text {
+        t.0 = text;
+        c.0 = tint.mix(&Color::WHITE, 0.35);
+    }
+    if detail.0 != line {
+        detail.0 = line;
+    }
+    if **banner != Visibility::Inherited {
+        **banner = Visibility::Inherited;
     }
 }

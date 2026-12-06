@@ -1,8 +1,10 @@
 //! The same seed and command log must give the same per-tick hashes, on
 //! repeated runs and on any `rayon` thread count, with pathfinding,
 //! structures, aircraft, full combat and the economy in play: engineers
-//! build, repair and reclaim, factories produce, repeat and upgrade, and
-//! radar and scouts feed every player's intel.
+//! build, repair and reclaim, factories produce, repeat and upgrade,
+//! radar and scouts feed every player's intel, shields and long-range
+//! artillery stand in every base, and one player loses its commander and
+//! its base goes down.
 
 use std::sync::Arc;
 
@@ -15,8 +17,13 @@ use sim::{
 
 const PLAYERS: u8 = 8;
 const UNITS_PER_PLAYER: u32 = 500;
+/// Tick-0 unit slots per player: the commander, then the army.
+const SLOTS_PER_PLAYER: u32 = UNITS_PER_PLAYER + 1;
 const TICKS: u32 = 300;
 const MAP_SAMPLES: u32 = 201;
+/// The player whose commander dies, and when.
+const LOSER: u8 = 7;
+const DEFEAT_TICK: u32 = 150;
 
 /// Unit types by spawn index: a mix of the roster, every weapon kind
 /// included, one in five an aircraft.
@@ -33,7 +40,8 @@ const TYPES: [UnitTypeId; 10] = [
     UnitTypeId::MOBILE_FLAK,
 ];
 
-/// A fixed log: spawns and two structures per player at tick 0, periodic
+/// A fixed log: a commander, spawns and two structures per player at
+/// tick 0, periodic
 /// group moves, attack-moves and attacks, kills at tick 50 and respawns
 /// into the freed slots at tick 60. Each player removes a structure at tick 100, and walls drop across
 /// the map at tick 120 while groups are on the move, forcing replans.
@@ -69,17 +77,26 @@ fn map_info(seed: u64) -> Arc<MapInfo> {
     })
 }
 
+/// Player `p`'s commander, the first unit it spawns at tick 0.
+fn commander(p: u8) -> UnitHandle {
+    UnitHandle {
+        index: u32::from(p) * SLOTS_PER_PLAYER,
+        generation: 0,
+    }
+}
+
 /// Each player's economy: at tick 1 three engineers (unit slots after the
 /// tick-0 spawns, unless a death frees one sooner), a land factory and a
 /// generator (structure slots after the blocks); then builds, a factory
-/// queue on repeat with a rally point, an upgrade, repairs and an area
-/// reclaim.
+/// queue on repeat with a rally point, a shield and a long-range gun, an
+/// upgrade, repairs and an area reclaim. The commander of [`LOSER`] dies
+/// at [`DEFEAT_TICK`], unless combat killed it first.
 fn economy_log(seed: u64, push: &mut impl FnMut(u32, u8, CommandKind)) {
     let extent = (MAP_SAMPLES - 1) as f32 * 10.0;
     let engineers = |p: u8| -> Vec<UnitHandle> {
         (0..3)
             .map(|k| UnitHandle {
-                index: u32::from(PLAYERS) * UNITS_PER_PLAYER + u32::from(p) * 3 + k,
+                index: u32::from(PLAYERS) * SLOTS_PER_PLAYER + u32::from(p) * 3 + k,
                 generation: 0,
             })
             .collect()
@@ -190,6 +207,29 @@ fn economy_log(seed: u64, push: &mut impl FnMut(u32, u8, CommandKind)) {
             let pos = b + Vec2::new(0.0, -200.0);
             push(3, p, CommandKind::DebugSpawn { pos, unit_type });
         }
+        // Strategic weapons: a shield over the base and a long-range gun.
+        for (t, off) in [
+            (StructureTypeId::SHIELD_GENERATOR, Vec2::new(0.0, -40.0)),
+            (StructureTypeId::ARTILLERY_T3, Vec2::new(-260.0, -60.0)),
+        ] {
+            push(
+                3,
+                p,
+                CommandKind::DebugStructure {
+                    structure_type: t,
+                    pos: snap(b + off),
+                },
+            );
+        }
+        if p == LOSER {
+            push(
+                DEFEAT_TICK,
+                p,
+                CommandKind::DebugKill {
+                    units: vec![commander(p)],
+                },
+            );
+        }
         push(
             150,
             p,
@@ -238,6 +278,14 @@ fn scenario_log(seed: u64) -> Vec<Command> {
 
     for p in 0..PLAYERS {
         let base = base(seed, p);
+        push(
+            0,
+            p,
+            CommandKind::DebugSpawn {
+                pos: base + Vec2::new(0.0, -100.0),
+                unit_type: UnitTypeId::COMMANDER,
+            },
+        );
         for i in 0..UNITS_PER_PLAYER {
             let e = u64::from(p) << 32 | u64::from(i);
             let off = Vec2::new(rf(0, e, 3) * 200.0 - 100.0, rf(0, e, 4) * 200.0 - 100.0);
@@ -259,7 +307,7 @@ fn scenario_log(seed: u64) -> Vec<Command> {
     }
 
     let handle = |p: u8, i: u32, generation: u32| UnitHandle {
-        index: u32::from(p) * UNITS_PER_PLAYER + i,
+        index: u32::from(p) * SLOTS_PER_PLAYER + 1 + i,
         generation,
     };
     for tick in (5..TICKS).step_by(25) {
@@ -339,10 +387,16 @@ fn run(seed: u64) -> Vec<u64> {
     assert!(sim.groups().as_slice().iter().any(|g| !g.routes.is_empty()));
     // The debug kills, and more in combat.
     assert!(stats.died > u64::from(PLAYERS) * 50 + 100, "{stats:?}");
-    assert_eq!(
-        stats.spawned,
-        u64::from(PLAYERS) * (u64::from(UNITS_PER_PLAYER) + 50 + 5) + stats.produced
-    );
+    // Debug spawns by tick. Combat may kill a commander, and a defeated
+    // player's later commands are ignored.
+    let m = sim.match_state();
+    let spawns = [(0, SLOTS_PER_PLAYER), (1, 3), (3, 2), (60, 50)];
+    let expected: u64 = (0..PLAYERS)
+        .flat_map(|p| spawns.map(|(t, n)| (p, t, n)))
+        .filter(|&(p, t, _)| m.defeated_at(p).is_none_or(|d| d >= t))
+        .map(|(_, _, n)| u64::from(n))
+        .sum();
+    assert_eq!(stats.spawned, expected + stats.produced);
     assert!(stats.produced > 0, "{stats:?}");
     assert!(stats.shots > 1_000, "{stats:?}");
     assert_eq!(
@@ -363,6 +417,19 @@ fn run(seed: u64) -> Vec<u64> {
     assert!((0..PLAYERS).any(|p| sim.economy().player(p).unwrap().energy_upkeep > 0.0));
     assert!((0..PLAYERS).any(|p| !intel.ghosts(p).is_empty()));
     assert!((0..PLAYERS).any(|p| !sim.view_for(p).blips().is_empty()));
+    // The loser's base went down; the rest stand.
+    assert!(m.defeated_at(LOSER).is_some_and(|d| d <= DEFEAT_TICK));
+    let e = sim.economy().player(LOSER).unwrap();
+    assert_eq!((e.units, e.structures), (0, 0));
+    assert!(m.standing().count() >= 2);
+    assert!(m.result().is_none());
+    // Shields and long-range guns stood in the bases.
+    let st = sim.structures();
+    assert!((0..st.len()).any(|j| st.shields()[j].is_up()));
+    assert!(
+        (0..st.len()).any(|j| st.types()[j] == StructureTypeId::ARTILLERY_T3),
+        "no long-range gun"
+    );
     hashes
 }
 

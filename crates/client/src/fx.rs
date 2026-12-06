@@ -1,9 +1,11 @@
 //! Combat effects, drawn with gizmos: projectiles as short tracers, beams,
 //! a flash where each blast or instant hit lands, and health bars over
 //! damaged and selected units. All of them are close-view only: at
-//! strategic zoom they would be smaller than a pixel. Through a player's
-//! eyes, only effects in that player's vision show, and the player's own
-//! shots.
+//! strategic zoom they would be smaller than a pixel. The exception is
+//! the long-range artillery's shells, whose arcs climb kilometres: they
+//! show at every zoom as a glowing head with a long fading trail, scaled
+//! with the camera's distance. Through a player's eyes, only effects in
+//! that player's vision show, and the player's own shots.
 
 use bevy::gizmos::config::{GizmoConfig, GizmoLineConfig};
 use bevy::prelude::*;
@@ -52,7 +54,13 @@ impl Plugin for FxPlugin {
             Update,
             (
                 collect_flashes,
-                (draw_projectiles, draw_beams, draw_flashes, draw_health_bars),
+                (
+                    draw_projectiles,
+                    draw_long_shells,
+                    draw_beams,
+                    draw_flashes,
+                    draw_health_bars,
+                ),
             )
                 .chain(),
         );
@@ -132,6 +140,9 @@ fn draw_projectiles(
         } else {
             to_world(p.velocities()[k]).normalize_or_zero()
         };
+        if is_long(p.weapons()[k].def()) {
+            continue;
+        }
         let (len, colour) = match p.weapons()[k].def().kind {
             WeaponKind::Direct => (12.0, fx_colour(p.owners()[k])),
             WeaponKind::Ballistic => (6.0, Color::srgb(1.0, 0.7, 0.3)),
@@ -149,6 +160,50 @@ fn draw_projectiles(
                 Color::srgba(0.8, 0.8, 0.8, 0.6),
             );
         }
+    }
+}
+
+/// Whether a weapon's shells are drawn as long-range ones.
+fn is_long(w: &sim::Weapon) -> bool {
+    w.range > sim::unit_types::LONG_RANGE_M
+}
+
+/// Long-range shells at every zoom: a bright head and a trail behind it
+/// along the arc, both sized with the camera's distance so they stay
+/// visible from the strategic view.
+fn draw_long_shells(
+    game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
+    rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
+    mut gizmos: Gizmos<FxGizmos>,
+) {
+    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
+    let p = game.sim.projectiles();
+    let trail = (0.06 * rts.dist).max(120.0);
+    let head = (0.004 * rts.dist).max(3.0);
+    for k in 0..p.len() {
+        if !is_long(p.weapons()[k].def()) {
+            continue;
+        }
+        let own = viewpoint.0 == Some(p.owners()[k]);
+        if !own && !viewpoint.sees(&game.sim, p.positions()[k].xy()) {
+            continue;
+        }
+        let at = to_world(p.prev_positions()[k]).lerp(to_world(p.positions()[k]), f);
+        let dir = to_world(p.velocities()[k]).normalize_or_zero();
+        let glow = Color::srgb(1.0, 0.55, 0.15);
+        gizmos.line_gradient(
+            at - dir * trail,
+            at,
+            glow.with_alpha(0.0),
+            glow.with_alpha(0.9),
+        );
+        gizmos.sphere(
+            Isometry3d::from_translation(at),
+            head,
+            Color::srgb(1.0, 0.9, 0.6),
+        );
     }
 }
 

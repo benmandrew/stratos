@@ -227,6 +227,15 @@ fn main() {
         let st = sim.structures();
         let sites = (0..built).filter(|&j| !st.is_complete(j)).count();
         println!("  under construction {sites}");
+        let shields = (0..built).filter(|&j| st.types()[j] == S::SHIELD_GENERATOR);
+        let up = shields.clone().filter(|&j| st.shields()[j].is_up()).count();
+        println!("  shields up    {up} of {}", shields.count());
+        let m = sim.match_state();
+        println!(
+            "  standing      {} of {} players",
+            m.standing().count(),
+            ECONOMY_PLAYERS
+        );
         println!(
             "  produced units {}, wrecks reclaimed {}",
             stats.produced, stats.wrecks_removed
@@ -350,11 +359,24 @@ fn base_cell(start: Vec2, gx: i32, gy: i32) -> Option<(S, Vec2)> {
     }
     let k = ((gx + h) * BASE_GRID + gy + h) as usize;
     let pos = start + Vec2::new(gx as f32, gy as f32) * BASE_SPACING_M;
-    Some((BASE_MIX[k % BASE_MIX.len()], pos))
+    // Strategic structures: a long-range gun in each corner, a T3 radar
+    // to find them targets, and eight shields over the base.
+    let (ax, ay) = (gx.abs(), gy.abs());
+    let special = if ax == h && ay == h {
+        Some(S::ARTILLERY_T3)
+    } else if (gx, gy) == (h, 0) {
+        Some(S::RADAR_T3)
+    } else if (ax == 3 && ay == 3) || (ax.min(ay) == 0 && ax.max(ay) == 4) {
+        Some(S::SHIELD_GENERATOR)
+    } else {
+        None
+    };
+    Some((special.unwrap_or(BASE_MIX[k % BASE_MIX.len()]), pos))
 }
 
 /// Tick 0 of the economy scenario: extractors on every base deposit, the
-/// base grid, the engineers, and factory queues.
+/// base grid with its shields and long-range guns, the commander, the
+/// engineers, and factory queues.
 fn place_bases(sim: &mut Sim, info: &MapInfo) {
     let h = BASE_GRID / 2;
     for p in 0..ECONOMY_PLAYERS {
@@ -392,6 +414,13 @@ fn place_bases(sim: &mut Sim, info: &MapInfo) {
                 }
             }
         }
+        push(
+            sim,
+            CommandKind::DebugSpawn {
+                pos: start + Vec2::new(0.0, 50.0),
+                unit_type: UnitTypeId::COMMANDER,
+            },
+        );
         for k in 0..ENGINEERS_PER_PLAYER {
             let unit_type = if k % 2 == 0 {
                 UnitTypeId::ENGINEER_T2

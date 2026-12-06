@@ -7,6 +7,7 @@ use rayon::prelude::*;
 
 use crate::combat::{Beam, Impact};
 use crate::commands::{Command, CommandKind, CommandLog, LateCommand};
+use crate::defeat::MatchState;
 use crate::economy::{Economy, MAX_PLAYERS, SITE_START_HEALTH};
 use crate::engineers::Job;
 use crate::events::{Event, EventKind, EventQueue};
@@ -47,9 +48,6 @@ pub const MAX_AREA_RADIUS_M: f32 = 500.0;
 
 /// The source of match-setup events, after every real entity ID.
 const SETUP_SOURCE: EntityId = EntityId(u64::MAX - 1);
-
-/// Starting engineers per player, in a row south of the start.
-pub const START_ENGINEERS: u32 = 3;
 
 /// How far a formation slot may move to find a cell its unit can stand
 /// in, in cells.
@@ -173,6 +171,8 @@ pub struct Sim {
     pub(crate) intel: Intel,
     /// Start positions and deposits: fixed for the match.
     pub(crate) map_info: Arc<MapInfo>,
+    /// Commanders, defeats and the result.
+    pub(crate) match_state: MatchState,
     log: CommandLog,
     pub(crate) events: EventQueue,
     /// Scratch space for phase 6, kept to reuse its allocation.
@@ -185,6 +185,10 @@ pub struct Sim {
     pub(crate) spatial: SpatialGrid,
     /// Targetable structures by area, rebuilt when structures change.
     pub(crate) structure_grid: StructureGrid,
+    /// Shield generators by the area of their bubbles, rebuilt with the
+    /// structure grid. Whether each bubble is up is read from the
+    /// structures at query time.
+    pub(crate) shield_grid: StructureGrid,
     pub(crate) flow_cache: FlowCache,
     pub(crate) scratch: Scratch,
     /// Rows of projectiles that finished in phase 5, sorted.
@@ -207,6 +211,7 @@ impl Sim {
         let nav = NavGrid::new(&heightmap);
         let spatial = SpatialGrid::new(heightmap.extent());
         let structure_grid = StructureGrid::new(heightmap.extent());
+        let shield_grid = StructureGrid::new(heightmap.extent());
         let intel = Intel::new(heightmap.extent());
         Self {
             seed,
@@ -221,6 +226,7 @@ impl Sim {
             factory_groups: FactoryGroups::default(),
             intel,
             map_info,
+            match_state: MatchState::default(),
             log: CommandLog::new(),
             events: EventQueue::new(),
             sorted_events: Vec::new(),
@@ -229,6 +235,7 @@ impl Sim {
             nav,
             spatial,
             structure_grid,
+            shield_grid,
             flow_cache: FlowCache::default(),
             scratch: Scratch::default(),
             finished_projectiles: Vec::new(),
@@ -238,8 +245,10 @@ impl Sim {
         }
     }
 
-    /// A skirmish match: the map's first `players` starts each get
-    /// [`START_ENGINEERS`] T1 engineers, spawned in the first tick.
+    /// A skirmish match: the map's first `players` starts each get a
+    /// commander, spawned in the first tick just south of the start. The
+    /// commander brings the base income and storage, and the stores start
+    /// full.
     pub fn new_match(
         seed: u64,
         heightmap: Arc<Heightmap>,
@@ -248,23 +257,19 @@ impl Sim {
     ) -> Self {
         let mut sim = Self::with_map(seed, heightmap, map_info);
         let starts: Vec<Vec2> = sim.map_info.starts.iter().copied().take(players).collect();
-        let mut seq = 0;
         for (p, start) in starts.into_iter().enumerate() {
-            for k in 0..START_ENGINEERS {
-                let pos = start + Vec2::new((k as f32 - 1.0) * 15.0, -40.0);
-                sim.events.push(Event {
-                    target: EntityId::NONE,
-                    source: SETUP_SOURCE,
-                    seq,
-                    kind: EventKind::Spawn {
-                        owner: p as u8,
-                        unit_type: UnitTypeId::ENGINEER_T1,
-                        pos: sim.heightmap.clamp(pos),
-                        rally: None,
-                    },
-                });
-                seq += 1;
-            }
+            let pos = start + Vec2::new(0.0, -40.0);
+            sim.events.push(Event {
+                target: EntityId::NONE,
+                source: SETUP_SOURCE,
+                seq: p as u32,
+                kind: EventKind::Spawn {
+                    owner: p as u8,
+                    unit_type: UnitTypeId::COMMANDER,
+                    pos: sim.heightmap.clamp(pos),
+                    rally: None,
+                },
+            });
         }
         sim
     }
@@ -284,6 +289,11 @@ impl Sim {
 
     pub fn factory_groups(&self) -> &FactoryGroups {
         &self.factory_groups
+    }
+
+    /// Commanders, defeats and the result of the match.
+    pub fn match_state(&self) -> &MatchState {
+        &self.match_state
     }
 
     /// The next tick to run. Equals the number of ticks run so far.
@@ -415,11 +425,15 @@ impl Sim {
 
     /// Phase 1: applies this tick's commands in log order. Orders,
     /// queues and economy changes take effect at once; spawns, deaths and
-    /// structure changes are queued for phase 6.
+    /// structure changes are queued for phase 6. Defeated players'
+    /// commands are ignored.
     fn apply_commands(&mut self) {
         let mut seq = 0u32;
         let log = std::mem::take(&mut self.log);
         for cmd in log.for_tick(self.tick) {
+            if self.match_state.is_defeated(cmd.player) {
+                continue;
+            }
             self.apply_command(cmd, &mut seq);
         }
         self.log = log;
@@ -828,7 +842,7 @@ impl Sim {
         unit_type: UnitTypeId,
         count: u32,
     ) {
-        let Some(ut) = unit_type.get() else {
+        let Some(ut) = unit_type.get().filter(|t| t.buildable) else {
             return;
         };
         // Groups of the listed factories with a member that builds the
@@ -1027,6 +1041,7 @@ impl Sim {
         self.finished_projectiles = done;
         self.finished_projectiles.clear();
 
+        self.queue_defeat_destruction();
         self.events.drain_sorted_into(&mut self.sorted_events);
         let mut touched: Vec<u32> = Vec::new();
         let events = std::mem::take(&mut self.sorted_events);
@@ -1094,6 +1109,24 @@ impl Sim {
                         }
                     }
                 }
+                EventKind::DestroyStructure { structure } => {
+                    self.destroy_structure(structure, &mut touched);
+                }
+                EventKind::DamageShield { structure, amount } => {
+                    if let Some(j) = self.structures.dense_index(structure) {
+                        let def = self.structures.stype[j].def().shield;
+                        let sh = &mut self.structures.shield[j];
+                        if let Some(def) = def
+                            && sh.is_up()
+                        {
+                            sh.hp -= amount;
+                            if sh.hp <= 0.0 {
+                                sh.hp = 0.0;
+                                sh.down = def.recharge_ticks();
+                            }
+                        }
+                    }
+                }
                 EventKind::RemoveWreck { wreck } => {
                     if self.wrecks.remove(wreck) {
                         self.stats.wrecks_removed += 1;
@@ -1103,6 +1136,7 @@ impl Sim {
         }
         self.sorted_events = events;
         self.sorted_events.clear();
+        self.match_state.settle(self.tick);
         if self.stats.died != died_before || self.stats.structures_removed != removed_before {
             self.forget_dead();
         }
@@ -1124,13 +1158,23 @@ impl Sim {
         self.drop_empty_groups();
     }
 
-    /// Lists targetable structures in the structure grid.
+    /// Lists targetable structures in the structure grid, and shield
+    /// generators by their bubbles in the shield grid.
     pub(crate) fn rebuild_structure_grid(&mut self) {
         let s = &self.structures;
         self.structure_grid.rebuild(
             s.len(),
             |j| s.footprint[j].bounds(),
             |j| s.stype[j].def().targetable(),
+        );
+        self.shield_grid.rebuild(
+            s.len(),
+            |j| {
+                let c = s.footprint[j].centre();
+                let r = s.stype[j].def().shield.map_or(0.0, |sh| sh.radius);
+                (c - Vec2::new(r, r), c + Vec2::new(r, r))
+            },
+            |j| s.stype[j].def().shield.is_some(),
         );
     }
 
@@ -1266,8 +1310,12 @@ impl Sim {
             t.def().mass * WRECK_MASS_FRACTION,
         );
         self.stats.wrecks_created += 1;
-        if let Some(pe) = self.economy.player_mut(self.units.owner[i]) {
+        let owner = self.units.owner[i];
+        if let Some(pe) = self.economy.player_mut(owner) {
             pe.units -= 1;
+        }
+        if t.is_commander() {
+            self.match_state.commander_died(owner, self.tick);
         }
         self.units.remove(unit);
         self.stats.died += 1;
@@ -1424,6 +1472,9 @@ impl Sim {
         self.stats.spawned += 1;
         if let Some(pe) = self.economy.player_mut(owner) {
             pe.units += 1;
+        }
+        if unit_type.is_commander() {
+            self.match_state.commander_spawned(owner);
         }
         if let Some(r) = rally {
             self.order_units(owner, &[h], r, Order::Move, None);
@@ -1614,6 +1665,7 @@ impl Sim {
         self.economy.hash_into(&mut h);
         self.factory_groups.hash_into(&mut h);
         self.intel.hash_into(&mut h);
+        self.match_state.hash_into(&mut h);
         h.finish()
     }
 
@@ -1634,6 +1686,7 @@ impl Sim {
         self.intel.check_invariants()?;
         self.check_combat()?;
         self.check_economy()?;
+        self.check_match()?;
         let extent = self.heightmap.extent();
         let max_z = f32::from(u16::MAX) * METRES_PER_UNIT;
         let inside = |p: Vec3| {

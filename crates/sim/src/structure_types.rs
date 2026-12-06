@@ -45,6 +45,11 @@ pub enum StructureKind {
     /// Radar: shows enemies as blips over a wide area, at an energy
     /// upkeep.
     Radar,
+    /// Projects a bubble shield that absorbs enemy shots, at an energy
+    /// upkeep.
+    Shield,
+    /// Long-range artillery: a gun that reaches across much of the map.
+    Artillery,
 }
 
 impl StructureKind {
@@ -59,6 +64,34 @@ impl StructureKind {
             Self::AirFactory => Some(Layer::Air),
             _ => None,
         }
+    }
+}
+
+/// A shield generator's bubble.
+///
+/// The bubble is a sphere round the centre of the footprint, at ground
+/// height. While up, it absorbs every enemy shot that meets its surface
+/// from outside, losing that shot's damage from its pool. At zero it
+/// drops, and comes back after `recharge_secs` with `restore` of its pool.
+/// It regenerates `regen` per second while up. It needs its owner's
+/// upkeep paid: when the owner's upkeep goes unpaid, the bubble drops, and
+/// it recharges only once the upkeep is paid again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShieldStats {
+    pub radius: f32,
+    pub health: f32,
+    /// Health regained per second while up.
+    pub regen: f32,
+    /// Seconds a dropped shield stays down.
+    pub recharge_secs: f32,
+    /// Fraction of `health` a shield comes back with.
+    pub restore: f32,
+}
+
+impl ShieldStats {
+    /// The recharge delay in whole ticks, at least one.
+    pub fn recharge_ticks(&self) -> u16 {
+        ((self.recharge_secs * crate::sim::TICK_RATE_HZ as f32 + 0.5) as u16).max(1)
     }
 }
 
@@ -101,8 +134,10 @@ pub struct StructureType {
     /// Radius of radar while complete and powered, in metres.
     pub radar: f32,
     /// Energy per second the structure draws while complete. Without it,
-    /// the owner's radar goes dark.
+    /// the owner's radar goes dark and shields drop.
     pub energy_upkeep: f32,
+    /// The bubble of a shield generator.
+    pub shield: Option<ShieldStats>,
 }
 
 impl StructureType {
@@ -150,6 +185,8 @@ impl StructureTypeId {
     pub const RADAR_T1: Self = Self(19);
     pub const RADAR_T2: Self = Self(20);
     pub const RADAR_T3: Self = Self(21);
+    pub const SHIELD_GENERATOR: Self = Self(22);
+    pub const ARTILLERY_T3: Self = Self(23);
 
     /// The type's stats, or `None` if the ID names no type.
     pub fn get(self) -> Option<&'static StructureType> {
@@ -238,6 +275,30 @@ const SAM_TURRET: Weapon = Weapon {
     )
 };
 
+/// Long-range artillery: a slow, inaccurate shell that reaches across a
+/// 20 km map from behind the lines. At 12 km the spread scatters shells
+/// over about 50 m, so it hits bases and clumps, not single units.
+const LONG_RANGE_GUN: Weapon = Weapon {
+    range: 12_000.0,
+    min_range: 800.0,
+    reload: 15.0,
+    damage: 4_000.0,
+    damage_radius: 30.0,
+    speed: 360.0,
+    spread: 0.004,
+    ..weapon("long-range gun", WeaponKind::Ballistic, Targets::LAND)
+};
+
+/// The shield generator's bubble: about two strategic-bomber bombs, or
+/// three long-range shells, take it down.
+const T3_SHIELD: ShieldStats = ShieldStats {
+    radius: 40.0,
+    health: 12_000.0,
+    regen: 60.0,
+    recharge_secs: 20.0,
+    restore: 0.5,
+};
+
 const fn structure(name: &'static str, kind: StructureKind, tier: u8) -> StructureType {
     StructureType {
         name,
@@ -260,11 +321,12 @@ const fn structure(name: &'static str, kind: StructureKind, tier: u8) -> Structu
         vision: 120.0,
         radar: 0.0,
         energy_upkeep: 0.0,
+        shield: None,
     }
 }
 
 /// The roster, indexed by [`StructureTypeId`].
-pub const STRUCTURE_TYPES: [StructureType; 22] = [
+pub const STRUCTURE_TYPES: [StructureType; 24] = [
     // Debug obstacle; any size, from debug commands only.
     StructureType {
         tier: 0,
@@ -378,7 +440,7 @@ pub const STRUCTURE_TYPES: [StructureType; 22] = [
         ..structure("energy storage", StructureKind::EnergyStorage, 1)
     },
     // ---- Land factories: T1 built, T2 and T3 by upgrade ----
-    // The first factory; three starting engineers raise it in 20 s.
+    // The first factory; the commander raises it alone in 6 s.
     StructureType {
         cells: 6,
         height: 16.0,
@@ -542,12 +604,40 @@ pub const STRUCTURE_TYPES: [StructureType; 22] = [
         energy_upkeep: 200.0,
         ..structure("T3 radar", StructureKind::Radar, 3)
     },
+    // ---- Strategic weapons ----
+    // Covers a cluster of the base, about 80 m across. Costs a T3
+    // generator's mass, and a fifth of one's output to run.
+    StructureType {
+        cells: 3,
+        health: 3_000.0,
+        height: 14.0,
+        mass: 1_800.0,
+        energy: 18_000.0,
+        work: 300.0,
+        vision: 200.0,
+        energy_upkeep: 150.0,
+        shield: Some(T3_SHIELD),
+        ..structure("shield generator", StructureKind::Shield, 3)
+    },
+    // Shells bases from 12 km. As dear as a T3 factory and two T3
+    // generators together; a T3 engineer alone needs 100 s of work.
+    StructureType {
+        cells: 6,
+        health: 8_000.0,
+        height: 24.0,
+        mass: 6_000.0,
+        energy: 60_000.0,
+        work: 600.0,
+        weapons: &[LONG_RANGE_GUN],
+        vision: 300.0,
+        ..structure("long-range artillery", StructureKind::Artillery, 3)
+    },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit_types::{MAX_RANGE, MAX_WEAPONS, UnitTypeId};
+    use crate::unit_types::{GRAVITY, MAX_RANGE, MAX_STRUCTURE_RANGE, MAX_WEAPONS, UnitTypeId};
 
     #[test]
     fn table_is_consistent() {
@@ -571,10 +661,25 @@ mod tests {
                 None => assert!(t.buildable && t.work > 0.0, "{}", t.name),
             }
             for w in t.weapons {
-                assert!(w.range <= MAX_RANGE && w.reload > 0.0 && w.damage > 0.0);
+                assert!(w.range <= MAX_STRUCTURE_RANGE && w.reload > 0.0 && w.damage > 0.0);
+                assert!(w.min_range < w.range);
                 assert!(!matches!(w.kind, WeaponKind::Bomb));
+                if w.kind == WeaponKind::Ballistic {
+                    assert!(w.speed * w.speed / GRAVITY >= w.range, "{}", w.name);
+                }
+                if t.kind == StructureKind::Turret {
+                    assert!(w.range <= MAX_RANGE);
+                }
             }
-            assert_eq!(t.kind == StructureKind::Turret, !t.weapons.is_empty());
+            assert_eq!(
+                matches!(t.kind, StructureKind::Turret | StructureKind::Artillery),
+                !t.weapons.is_empty()
+            );
+            assert_eq!(t.kind == StructureKind::Shield, t.shield.is_some());
+            if let Some(sh) = t.shield {
+                assert!(sh.radius > 0.5 * t.size_m() && sh.health > 0.0 && sh.regen > 0.0);
+                assert!((0.0..=1.0).contains(&sh.restore) && sh.recharge_ticks() > 1);
+            }
         }
         assert_eq!(StructureTypeId(200).get(), None);
         assert_eq!(
@@ -600,6 +705,14 @@ mod tests {
         assert_eq!(tiers(StructureKind::AirFactory), [1, 2, 3]);
         assert_eq!(tiers(StructureKind::Turret), [1, 1, 2, 2]);
         assert_eq!(tiers(StructureKind::Radar), [1, 2, 3]);
+        assert_eq!(tiers(StructureKind::Shield), [3]);
+        assert_eq!(tiers(StructureKind::Artillery), [3]);
+        // Long-range artillery reaches about 12 km, fires on radar, and
+        // costs more than anything else built.
+        let lra = StructureTypeId::ARTILLERY_T3.def();
+        let gun = &lra.weapons[0];
+        assert!(gun.range >= 10_000.0 && gun.fires_on_radar() && gun.damage_radius >= 20.0);
+        assert!(STRUCTURE_TYPES.iter().all(|t| t.mass <= lra.mass));
         // Radar reaches further, and costs more to run, by tier. Each tier
         // is built, not upgraded.
         let radars = [
@@ -613,7 +726,12 @@ mod tests {
         }
         for t in &STRUCTURE_TYPES {
             assert_eq!(t.kind == StructureKind::Radar, t.radar > 0.0, "{}", t.name);
-            assert_eq!(t.radar > 0.0, t.energy_upkeep > 0.0, "{}", t.name);
+            assert_eq!(
+                t.radar > 0.0 || t.shield.is_some(),
+                t.energy_upkeep > 0.0,
+                "{}",
+                t.name
+            );
             if t.kind == StructureKind::Radar {
                 assert!(t.buildable && t.upgrade_to.is_none());
                 assert!(t.radar > 4.0 * t.vision);

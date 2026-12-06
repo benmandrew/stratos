@@ -8,6 +8,7 @@
 
 pub mod combat;
 pub mod commands;
+pub mod defeat;
 pub mod economy;
 pub mod engineers;
 pub mod events;
@@ -34,6 +35,10 @@ pub mod wrecks;
 
 pub use combat::{Beam, Impact};
 pub use commands::{Command, CommandKind, CommandLog, LateCommand};
+pub use defeat::{
+    DEFEAT_DELAY_TICKS, DEFEAT_WINDOW_TICKS, MatchResult, MatchState, PlayerStatus,
+    destruction_tick,
+};
 pub use economy::{Economy, MAX_PLAYERS, PlayerEconomy, UNIT_CAP};
 pub use engineers::{Active, Job, Work};
 pub use factories::{FactoryGroup, FactoryGroups};
@@ -47,9 +52,9 @@ pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
 pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS};
 pub use structure_types::{
-    STRUCTURE_CAP, STRUCTURE_TYPES, StructureKind, StructureType, StructureTypeId,
+    STRUCTURE_CAP, STRUCTURE_TYPES, ShieldStats, StructureKind, StructureType, StructureTypeId,
 };
-pub use structures::{Factory, Footprint, StructureHandle, Structures};
+pub use structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
 pub use unit_types::{Layer, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind};
 pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
 pub use view::{Blip, IntelMap, PlayerView, StructureInfo, UnitInfo, WreckInfo};

@@ -12,12 +12,14 @@
 //!
 //! The phase runs serially, in a fixed order:
 //!
-//! 1. Income: the base income plus complete producers that are not
-//!    upgrading, and the caps from complete storage structures. Then
-//!    upkeep: complete radar draws energy before any consumer. A player
-//!    who cannot pay it all pays nothing, and their radar goes dark until
-//!    they have [`UPKEEP_RESTART_SECS`] of upkeep in store, so a stalled
-//!    radar does not flicker.
+//! 1. Income: the commander's income plus complete producers that are
+//!    not upgrading, and the caps from the commander and complete storage
+//!    structures. A player without a commander has neither base income
+//!    nor base storage. Then upkeep: complete radar and shield generators
+//!    draw energy before any consumer. A player who cannot pay it all pays
+//!    nothing, and their radar goes dark and their shields drop until they
+//!    have [`UPKEEP_RESTART_SECS`] of upkeep in store, so a stalled radar
+//!    does not flicker.
 //! 2. Reclaim: engineers take mass from wrecks, as extra income.
 //! 3. Factory work: pending upgrades start, and idle factories take items
 //!    from their groups' queues.
@@ -28,6 +30,8 @@
 //! 6. Progress at that efficiency: sites gain progress and health,
 //!    repairs restore health, factories finish units (queued as spawns for
 //!    phase 6) and upgrades finish (the structure becomes the next type).
+//! 7. Shields: bubbles regenerate, count down their recharge, or drop
+//!    for want of upkeep.
 
 use crate::engineers::Active;
 use crate::events::{Event, EventKind};
@@ -35,6 +39,7 @@ use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::structure_types::StructureTypeId;
+use crate::structures::ShieldState;
 use crate::units::{EntityId, Target};
 use crate::wrecks::WreckHandle;
 
@@ -46,12 +51,9 @@ pub const MAX_PLAYERS: usize = 16;
 /// the cap. Debug spawns ignore it.
 pub const UNIT_CAP: u32 = 2_000;
 
-/// Storage every player has without storage structures.
-pub const BASE_MASS_STORAGE: f32 = 500.0;
-pub const BASE_ENERGY_STORAGE: f32 = 5_000.0;
-/// Income every player has without producers, per second.
-pub const BASE_MASS_INCOME: f32 = 1.0;
-pub const BASE_ENERGY_INCOME: f32 = 20.0;
+/// The stores a player starts with: what the commander can hold.
+pub const START_MASS: f32 = 500.0;
+pub const START_ENERGY: f32 = 5_000.0;
 /// Once upkeep goes unpaid, it starts again only when the energy store
 /// holds this many seconds of it.
 pub const UPKEEP_RESTART_SECS: f32 = 5.0;
@@ -97,14 +99,16 @@ pub struct PlayerEconomy {
 }
 
 impl PlayerEconomy {
-    /// The economy a player starts a match with: base storage, full.
+    /// The economy a player starts a match with: the commander's storage,
+    /// full. The caps and income are worked out from the first tick on, so
+    /// a player without a commander or storage loses the stores at once.
     pub const START: Self = Self {
-        mass: BASE_MASS_STORAGE,
-        energy: BASE_ENERGY_STORAGE,
-        mass_capacity: BASE_MASS_STORAGE,
-        energy_capacity: BASE_ENERGY_STORAGE,
-        mass_income: BASE_MASS_INCOME,
-        energy_income: BASE_ENERGY_INCOME,
+        mass: START_MASS,
+        energy: START_ENERGY,
+        mass_capacity: START_MASS,
+        energy_capacity: START_ENERGY,
+        mass_income: 0.0,
+        energy_income: 0.0,
         mass_demand: 0.0,
         energy_demand: 0.0,
         mass_expense: 0.0,
@@ -230,11 +234,27 @@ impl Sim {
         let n_players = MAX_PLAYERS;
 
         // 1. Income and caps.
-        let mut mass_in = [BASE_MASS_INCOME; MAX_PLAYERS];
-        let mut energy_in = [BASE_ENERGY_INCOME; MAX_PLAYERS];
-        let mut mass_cap = [BASE_MASS_STORAGE; MAX_PLAYERS];
-        let mut energy_cap = [BASE_ENERGY_STORAGE; MAX_PLAYERS];
+        let mut mass_in = [0.0f32; MAX_PLAYERS];
+        let mut energy_in = [0.0f32; MAX_PLAYERS];
+        let mut mass_cap = [0.0f32; MAX_PLAYERS];
+        let mut energy_cap = [0.0f32; MAX_PLAYERS];
         let mut upkeep = [0.0f32; MAX_PLAYERS];
+        // Commanders, in row order.
+        let u = &self.units;
+        for i in 0..u.len() {
+            let t = u.unit_type[i].def();
+            if t.buildable {
+                continue;
+            }
+            let p = usize::from(u.owner[i]);
+            if p >= n_players {
+                continue;
+            }
+            mass_in[p] += t.mass_income;
+            energy_in[p] += t.energy_income;
+            mass_cap[p] += t.mass_storage;
+            energy_cap[p] += t.energy_storage;
+        }
         let s = &self.structures;
         for j in 0..s.len() {
             let p = usize::from(s.owner[j]);
@@ -560,6 +580,31 @@ impl Sim {
             s.upgrade[j] = None;
             let gain = next.def().health - old.def().health;
             s.health[j] = (s.health[j] + gain).min(next.def().health);
+        }
+
+        // 7. Shields.
+        let s = &mut self.structures;
+        let powered = |o: u8| self.economy.player(o).is_some_and(|pe| pe.upkeep_paid);
+        for j in 0..s.len() {
+            let Some(def) = s.stype[j].def().shield else {
+                continue;
+            };
+            let up = s.build[j] >= 1.0 && powered(s.owner[j]);
+            let sh = &mut s.shield[j];
+            if !up {
+                // Unbuilt or unpowered: down, and the recharge waits.
+                *sh = ShieldState {
+                    hp: 0.0,
+                    down: def.recharge_ticks(),
+                };
+            } else if sh.down > 0 {
+                sh.down -= 1;
+                if sh.down == 0 {
+                    sh.hp = def.restore * def.health;
+                }
+            } else {
+                sh.hp = (sh.hp + def.regen * dt).min(def.health);
+            }
         }
     }
 

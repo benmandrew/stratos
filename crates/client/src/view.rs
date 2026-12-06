@@ -2,11 +2,17 @@
 //! mesh per unit type and one material per player so Bevy batches them.
 //! Positions are interpolated between the last two ticks. Past the
 //! strategic-zoom threshold the meshes give way to flat icons of constant
-//! screen size: diamonds for land units, triangles for aircraft.
+//! screen size: diamonds for land units, triangles for aircraft, and a
+//! larger hexagon for each commander. The commander's mesh is a tall
+//! walker with a head and a gun, unlike any other unit.
 //! Structures are shapes over their footprints, one per type, tinted by
 //! kind: cylinders for extractors (green) and generators (yellow), low
-//! boxes for storage, large boxes for factories, cones for turrets and
-//! masts with a dish for radar. Unfinished sites are translucent and grow
+//! boxes for storage, large boxes for factories, cones for turrets, masts
+//! with a dish for radar, a squat drum with an emitter ball for shield
+//! generators, and a long tilted barrel for long-range artillery. A
+//! shield generator's bubble is a translucent dome, cyan at full health
+//! and fading through amber to red as it weakens; it is hidden while
+//! down. Unfinished sites are translucent and grow
 //! with their build progress. At strategic zoom structures are square
 //! icons. Wrecks are dark copies of the unit or structure meshes, left
 //! where they died; they are hidden at strategic zoom. Deposits are green
@@ -36,6 +42,9 @@ pub const ICON_PX: f32 = 7.0;
 /// Icon size for a unit type, relative to [`ICON_PX`]: larger units get
 /// larger icons.
 fn icon_scale(t: &sim::UnitType) -> f32 {
+    if !t.buildable {
+        return 2.4;
+    }
     (0.6 + t.radius / 12.0).min(1.6)
 }
 /// Height of a structure above the highest ground under it, in metres.
@@ -52,6 +61,7 @@ impl Plugin for ViewPlugin {
         app.init_resource::<UnitViews>()
             .init_resource::<StructureViews>()
             .init_resource::<WreckViews>()
+            .init_resource::<ShieldViews>()
             .add_systems(Startup, load_assets)
             .add_systems(
                 Update,
@@ -59,6 +69,7 @@ impl Plugin for ViewPlugin {
                     (sync_units, place_units).chain(),
                     (sync_structures, place_structure_icons).chain(),
                     sync_wrecks,
+                    sync_shields,
                     draw_altitude,
                     draw_deposits,
                     draw_engineer_work,
@@ -76,8 +87,8 @@ struct UnitAssets {
     /// One mesh per unit type, with its base at the origin and its nose
     /// along +x.
     meshes: [Handle<Mesh>; UNIT_TYPES.len()],
-    /// Icons for land units, aircraft and structures.
-    icons: [Handle<Mesh>; 3],
+    /// Icons for land units, aircraft, structures and commanders.
+    icons: [Handle<Mesh>; 4],
     materials: [Handle<StandardMaterial>; PLAYERS],
     icon_materials: [Handle<StandardMaterial>; PLAYERS],
     /// One mesh per structure type, of unit height with its base at the
@@ -91,10 +102,17 @@ struct UnitAssets {
     ghost_materials: [Handle<StandardMaterial>; PLAYERS],
     icon_ghost_materials: [Handle<StandardMaterial>; PLAYERS],
     wreck_material: Handle<StandardMaterial>,
+    /// A unit sphere for shield bubbles.
+    dome: Handle<Mesh>,
+    /// Bubble materials by owner and health, weakest first.
+    dome_materials: [[Handle<StandardMaterial>; DOME_SHADES]; PLAYERS],
 }
 
+/// Steps of bubble health that get their own shade.
+const DOME_SHADES: usize = 5;
+
 /// Structure kinds, for materials.
-const KINDS: usize = 9;
+const KINDS: usize = 11;
 
 fn kind_index(k: StructureKind) -> usize {
     match k {
@@ -107,6 +125,8 @@ fn kind_index(k: StructureKind) -> usize {
         StructureKind::AirFactory => 6,
         StructureKind::Turret => 7,
         StructureKind::Radar => 8,
+        StructureKind::Shield => 9,
+        StructureKind::Artillery => 10,
     }
 }
 
@@ -123,6 +143,8 @@ fn kind_accent(k: StructureKind) -> (Color, f32) {
         StructureKind::AirFactory => (Color::srgb(0.75, 0.8, 0.9), 0.5),
         StructureKind::Turret => (Color::srgb(0.15, 0.15, 0.15), 0.35),
         StructureKind::Radar => (Color::srgb(0.9, 0.92, 1.0), 0.55),
+        StructureKind::Shield => (Color::srgb(0.4, 0.9, 1.0), 0.6),
+        StructureKind::Artillery => (Color::srgb(0.18, 0.18, 0.2), 0.45),
     }
 }
 
@@ -151,19 +173,64 @@ fn structure_mesh(t: &sim::StructureType) -> Mesh {
             height: 1.0,
         }),
         StructureKind::Radar => {
-            // A mast with a tilted dish at the top.
+            // A mast with a tilted dish at the top, built in metres and
+            // squashed to unit height, so the tilt survives the scale.
+            let h = t.height;
             let mut mast = Mesh::from(Cylinder {
                 radius: 0.08 * s,
-                half_height: 0.5,
+                half_height: 0.5 * h,
             });
             let dish = Mesh::from(Cylinder {
                 radius: 0.4 * s,
-                half_height: 0.04,
+                half_height: 0.04 * s,
             })
             .rotated_by(Quat::from_rotation_x(0.6))
-            .translated_by(Vec3::Y * 0.42);
+            .translated_by(Vec3::Y * (0.5 * h - 0.25 * s));
             mast.merge(&dish).expect("same attributes");
-            mast
+            mast.scaled_by(Vec3::new(1.0, 1.0 / h, 1.0))
+        }
+        StructureKind::Shield => {
+            // A squat drum with an emitter ball on top.
+            let mut drum = Mesh::from(Cylinder {
+                radius: 0.4 * s,
+                half_height: 0.3,
+            })
+            .translated_by(Vec3::Y * -0.2);
+            let ball = Mesh::from(Sphere::new(0.22 * s))
+                .scaled_by(Vec3::new(1.0, 0.3 / (0.22 * s), 1.0))
+                .translated_by(Vec3::Y * 0.2);
+            drum.merge(&ball).expect("same attributes");
+            drum
+        }
+        StructureKind::Artillery => {
+            // A low turntable, a housing and a long barrel raised towards
+            // +x, built in metres and squashed to unit height, so the
+            // barrel keeps its angle.
+            let h = t.height;
+            let mut base = Mesh::from(Cylinder {
+                radius: 0.45 * s,
+                half_height: 0.15 * h,
+            })
+            .translated_by(Vec3::Y * (-0.35 * h));
+            let housing = Mesh::from(Cuboid::new(0.4 * s, 0.4 * h, 0.35 * s))
+                .translated_by(Vec3::Y * (-0.05 * h));
+            // The barrel is 1.1 s long and rises at 25 degrees from the
+            // top of the housing.
+            let tilt = 25f32.to_radians();
+            let length = 1.1 * s;
+            let barrel = Mesh::from(Cylinder {
+                radius: 0.04 * s,
+                half_height: 0.5 * length,
+            })
+            .rotated_by(Quat::from_rotation_z(-FRAC_PI_2 + tilt))
+            .translated_by(Vec3::new(
+                0.5 * length * tilt.cos() - 0.1 * s,
+                0.15 * h + 0.5 * length * tilt.sin(),
+                0.0,
+            ));
+            base.merge(&housing).expect("same attributes");
+            base.merge(&barrel).expect("same attributes");
+            base.scaled_by(Vec3::new(1.0, 1.0 / h, 1.0))
         }
     }
     .translated_by(up)
@@ -185,9 +252,27 @@ pub struct UnitViews {
 }
 
 /// A land unit: a box sized by its footprint radius. An aircraft: a
-/// flattened cone, a dart pointing along +x.
+/// flattened cone, a dart pointing along +x. The commander: a tall walker
+/// with a head and a gun along +x.
 fn unit_mesh(t: &sim::UnitType) -> Mesh {
     let r = t.radius;
+    if !t.buildable {
+        let mut legs =
+            Mesh::from(Cuboid::new(0.9 * r, 1.0 * r, 1.4 * r)).translated_by(Vec3::Y * (0.5 * r));
+        let body =
+            Mesh::from(Cuboid::new(1.6 * r, 0.9 * r, 1.8 * r)).translated_by(Vec3::Y * (1.45 * r));
+        let head = Mesh::from(Sphere::new(0.45 * r)).translated_by(Vec3::Y * (2.1 * r));
+        let gun = Mesh::from(Cylinder {
+            radius: 0.15 * r,
+            half_height: 0.8 * r,
+        })
+        .rotated_by(Quat::from_rotation_z(-FRAC_PI_2))
+        .translated_by(Vec3::new(1.0 * r, 1.5 * r, 0.75 * r));
+        for part in [body, head, gun] {
+            legs.merge(&part).expect("same attributes");
+        }
+        return legs;
+    }
     match t.layer {
         Layer::Land => {
             let h = 0.7 * r;
@@ -233,6 +318,8 @@ fn load_assets(
         StructureKind::AirFactory,
         StructureKind::Turret,
         StructureKind::Radar,
+        StructureKind::Shield,
+        StructureKind::Artillery,
     ];
     let faded = |c: Color| StandardMaterial {
         base_color: c.mix(&Color::srgb(0.5, 0.5, 0.5), 0.5).with_alpha(0.3),
@@ -246,6 +333,7 @@ fn load_assets(
             meshes.add(diamond),
             meshes.add(triangle),
             meshes.add(Rectangle::new(1.0, 1.0)),
+            meshes.add(RegularPolygon::new(0.75, 6)),
         ],
         materials: PLAYER_COLOURS.map(|c| materials.add(lit(c))),
         icon_materials: PLAYER_COLOURS.map(|c| materials.add(unlit(c))),
@@ -278,6 +366,21 @@ fn load_assets(
             perceptual_roughness: 0.95,
             ..default()
         }),
+        dome: meshes.add(Sphere::new(1.0).mesh().uv(48, 24)),
+        dome_materials: PLAYER_COLOURS.map(|c| {
+            std::array::from_fn(|k| {
+                let health = (k as f32 + 0.5) / DOME_SHADES as f32;
+                let shade = dome_colour(health).mix(&c, 0.2);
+                materials.add(StandardMaterial {
+                    base_color: shade.with_alpha(0.16 + 0.16 * health),
+                    emissive: LinearRgba::from(shade) * (0.3 + 0.5 * health),
+                    alpha_mode: AlphaMode::Blend,
+                    cull_mode: None,
+                    unlit: true,
+                    ..default()
+                })
+            })
+        }),
     });
 }
 
@@ -289,7 +392,11 @@ fn looks(
     t: UnitTypeId,
 ) -> (Mesh3d, MeshMaterial3d<StandardMaterial>) {
     if strategic {
-        let icon = usize::from(t.def().layer == Layer::Air);
+        let icon = if t.is_commander() {
+            3
+        } else {
+            usize::from(t.def().layer == Layer::Air)
+        };
         (
             Mesh3d(assets.icons[icon].clone()),
             MeshMaterial3d(assets.icon_materials[owner].clone()),
@@ -816,6 +923,87 @@ fn sync_wrecks(
         if entry.2 != shown {
             entry.2 = shown;
             commands.entity(entry.0).insert(visibility(shown));
+        }
+    }
+    views.by_id.retain(|_, &mut (e, seen, _)| {
+        if seen != tick {
+            commands.entity(e).despawn();
+        }
+        seen == tick
+    });
+}
+
+/// A bubble's colour at a fraction of its health: cyan when full, amber
+/// at half, red when nearly gone.
+fn dome_colour(health: f32) -> Color {
+    let cyan = Color::srgb(0.35, 0.85, 1.0);
+    let amber = Color::srgb(1.0, 0.7, 0.2);
+    let red = Color::srgb(1.0, 0.2, 0.15);
+    if health >= 0.5 {
+        amber.mix(&cyan, (health - 0.5) * 2.0)
+    } else {
+        red.mix(&amber, health * 2.0)
+    }
+}
+
+/// The mapping from shield generators to their bubbles' entities.
+#[derive(Resource, Default)]
+struct ShieldViews {
+    /// Entity, the tick it was last seen, and its shade.
+    by_id: HashMap<u64, (Entity, u32, usize)>,
+    synced_tick: Option<u32>,
+}
+
+/// After each tick, draws a dome over every shield generator the
+/// viewpoint sees whose bubble is up, shaded by the bubble's health, and
+/// removes the others. Domes stay at strategic zoom, where bases are
+/// still large enough to show them.
+fn sync_shields(
+    mut commands: Commands,
+    game: Res<Game>,
+    mut views: ResMut<ShieldViews>,
+    assets: Res<UnitAssets>,
+    viewpoint: Res<Viewpoint>,
+) {
+    let tick = game.sim.current_tick();
+    if views.synced_tick == Some(tick) && !viewpoint.is_changed() {
+        return;
+    }
+    views.synced_tick = Some(tick);
+    let s = game.sim.structures();
+    for j in 0..s.len() {
+        let Some(stats) = s.types()[j].def().shield else {
+            continue;
+        };
+        let state = s.shields()[j];
+        if !state.is_up() || !viewpoint.shows_structure(&game.sim, j) {
+            continue;
+        }
+        let owner = usize::from(s.owners()[j]).min(PLAYERS - 1);
+        let health = (state.hp / stats.health).clamp(0.0, 1.0);
+        let shade = ((health * DOME_SHADES as f32) as usize).min(DOME_SHADES - 1);
+        let material = || MeshMaterial3d(assets.dome_materials[owner][shade].clone());
+        let id = s.ids()[j].0;
+        match views.by_id.get_mut(&id) {
+            Some(v) => {
+                v.1 = tick;
+                if v.2 != shade {
+                    v.2 = shade;
+                    commands.entity(v.0).insert(material());
+                }
+            }
+            None => {
+                let at = to_world(s.shield_centre(j));
+                let e = commands
+                    .spawn((
+                        Mesh3d(assets.dome.clone()),
+                        material(),
+                        Transform::from_translation(at).with_scale(Vec3::splat(stats.radius)),
+                        bevy::light::NotShadowCaster,
+                    ))
+                    .id();
+                views.by_id.insert(id, (e, tick, shade));
+            }
         }
     }
     views.by_id.retain(|_, &mut (e, seen, _)| {

@@ -10,7 +10,7 @@ use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
 use crate::nav::CELL_M;
 use crate::slots::SlotTable;
-use crate::structure_types::{StructureKind, StructureTypeId};
+use crate::structure_types::StructureTypeId;
 use crate::unit_types::UnitTypeId;
 use crate::units::{Combat, EntityId, NO_GROUP, write_combat};
 
@@ -92,6 +92,24 @@ impl Factory {
     };
 }
 
+/// A shield generator's bubble, per structure. Every other structure keeps
+/// the default, a shield that is down with no delay.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShieldState {
+    /// Health left in the bubble; zero while it is down.
+    pub hp: f32,
+    /// Ticks until a dropped bubble comes back; zero while it is up or
+    /// for structures without one.
+    pub down: u16,
+}
+
+impl ShieldState {
+    /// Whether the bubble absorbs shots.
+    pub fn is_up(&self) -> bool {
+        self.hp > 0.0
+    }
+}
+
 /// Initial values for a new structure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NewStructure {
@@ -125,6 +143,8 @@ pub struct Structures {
     pub(crate) upgrade: Vec<Option<f32>>,
     pub(crate) factory: Vec<Factory>,
     pub(crate) combat: Vec<Combat>,
+    /// Shield generators' bubbles.
+    pub(crate) shield: Vec<ShieldState>,
     pub(crate) slots: SlotTable,
 }
 
@@ -200,6 +220,18 @@ impl Structures {
         &self.combat
     }
 
+    /// Each structure's shield bubble; the default for structures without
+    /// one.
+    pub fn shields(&self) -> &[ShieldState] {
+        &self.shield
+    }
+
+    /// The centre of a shield generator's bubble: the footprint centre, at
+    /// ground height.
+    pub fn shield_centre(&self, i: usize) -> Vec3 {
+        self.footprint[i].centre().extend(self.z[i])
+    }
+
     /// Whether the structure in row `i` is built.
     pub fn is_complete(&self, i: usize) -> bool {
         self.build[i] >= 1.0
@@ -233,6 +265,15 @@ impl Structures {
         f.group = s.group;
         self.factory.push(f);
         self.combat.push(Combat::default());
+        // A new shield charges for its full delay before it comes up.
+        let shield = match s.stype.def().shield {
+            Some(sh) => ShieldState {
+                hp: 0.0,
+                down: sh.recharge_ticks(),
+            },
+            None => ShieldState::default(),
+        };
+        self.shield.push(shield);
         StructureHandle { index, generation }
     }
 
@@ -252,6 +293,7 @@ impl Structures {
         self.upgrade.swap_remove(i);
         self.factory.swap_remove(i);
         self.combat.swap_remove(i);
+        self.shield.swap_remove(i);
         if i < self.len() {
             self.slots.repoint(self.slot[i], i);
         }
@@ -283,6 +325,9 @@ impl Structures {
             }
         });
         h.write_column(&self.combat, write_combat);
+        h.write_column(&self.shield, |h, s| {
+            h.write_u32x2(s.hp.to_bits(), u32::from(s.down));
+        });
         self.slots.hash_into(h);
     }
 
@@ -299,6 +344,7 @@ impl Structures {
             self.upgrade.len(),
             self.factory.len(),
             self.combat.len(),
+            self.shield.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(format!("structure column lengths {lens:?} differ from {n}"));
@@ -339,8 +385,25 @@ impl Structures {
                     return Err(format!("factory {i} ({}) builds {}", t.name, ut.name));
                 }
             }
-            if t.kind != StructureKind::Turret && self.combat[i] != Combat::default() {
+            if t.weapons.is_empty() && self.combat[i] != Combat::default() {
                 return Err(format!("structure {i} ({}) has weapon state", t.name));
+            }
+            let sh = self.shield[i];
+            match t.shield {
+                None if sh != ShieldState::default() => {
+                    return Err(format!("structure {i} ({}) has a shield", t.name));
+                }
+                Some(def) => {
+                    let ok = sh.hp.is_finite()
+                        && (0.0..=def.health).contains(&sh.hp)
+                        && sh.down <= def.recharge_ticks()
+                        && (sh.down == 0 || sh.hp == 0.0)
+                        && (b >= 1.0 || sh.hp == 0.0);
+                    if !ok {
+                        return Err(format!("structure {i} ({}) has shield {sh:?}", t.name));
+                    }
+                }
+                None => {}
             }
             if !self.z[i].is_finite() {
                 return Err(format!("structure {i} at height {}", self.z[i]));

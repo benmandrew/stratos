@@ -9,8 +9,11 @@ use sim::{
     StructureTypeId as S, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId as U, Vec2,
 };
 
-/// 1 km square, 10 m between samples.
+/// 1 km north to south and 2 km east to west, 10 m between samples. The
+/// scenes use the western kilometre; the commanders, which bring the base
+/// income and storage, wait in the east, out of range of it.
 const SAMPLES: u32 = 101;
+const SAMPLES_X: u32 = 201;
 
 struct Scene {
     sim: Sim,
@@ -19,15 +22,29 @@ struct Scene {
 
 impl Scene {
     fn new(deposits: &[Vec2]) -> Self {
-        let map = Arc::new(Heightmap::flat(SAMPLES, SAMPLES));
+        let map = Arc::new(Heightmap::flat(SAMPLES_X, SAMPLES));
         let info = MapInfo {
             starts: vec![Vec2::new(200.0, 200.0), Vec2::new(800.0, 800.0)],
             deposits: deposits.to_vec(),
         };
-        Self {
+        let mut s = Self {
             sim: Sim::with_map(5, map, Arc::new(info)),
             seq: 0,
+        };
+        for (p, at) in [
+            (0, Vec2::new(1_900.0, 100.0)),
+            (1, Vec2::new(1_900.0, 900.0)),
+        ] {
+            s.command(
+                p,
+                CommandKind::DebugSpawn {
+                    pos: at,
+                    unit_type: U::COMMANDER,
+                },
+            );
         }
+        s.tick();
+        s
     }
 
     fn command(&mut self, player: u8, kind: CommandKind) {

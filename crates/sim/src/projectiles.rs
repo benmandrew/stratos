@@ -316,7 +316,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
-            st: StructView::of(&self.structures, &self.structure_grid),
+            st: StructView::of(&self.structures, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
         let extent = self.heightmap.extent();
@@ -357,7 +357,8 @@ impl Sim {
                 let mine = powner[k];
                 let source = pid[k];
                 // Shells with a blast have proximity fuses against aircraft.
-                if let Some(hit) = world.cast(*prev, *pos, w.targets, mine, w.damage_radius) {
+                if let Some(hit) = world.cast(*prev, *pos, w.targets, mine, w.damage_radius, origin)
+                {
                     *pos = hit.point;
                     let mut seq = 0;
                     let mut damage = |out: &mut Out, r| {
@@ -370,7 +371,22 @@ impl Sim {
                         });
                         seq += 1;
                     };
-                    if w.damage_radius > 0.0 {
+                    if let Some(j) = hit.shield {
+                        // The bubble takes the whole shot, blast and all.
+                        let (target, kind) = world.shield_damage(j, w.damage);
+                        out.events.push(Event {
+                            target,
+                            source,
+                            seq: 0,
+                            kind,
+                        });
+                        out.impacts.push(Impact {
+                            pos: hit.point,
+                            radius: w.damage_radius,
+                            source,
+                            seq: 0,
+                        });
+                    } else if w.damage_radius > 0.0 {
                         world.for_each_in_blast(hit.point, w.damage_radius, w.targets, mine, |j| {
                             damage(&mut out, j);
                         });

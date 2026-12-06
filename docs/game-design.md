@@ -53,7 +53,11 @@ Design calls Claude made while the user was away, for review.
 - **Target choice.** A unit keeps its current target while it stays valid and in range; otherwise it picks the nearest enemy its weapons can hit.
 - **Stall rule.** Each tick, for each resource, efficiency is the lesser of 1 and (stored + income) / demand. Every consumer progresses at the lower of the two efficiencies.
 - **Build times.** A unit's build time is measured at a factory of its own tier; each tier above that builds it 1.5× faster. Engineers add build rates when co-building: T1 1×, T2 2.5×, T3 6× the T1 rate.
-- **Match start.** Until the commander arrives in M7, each player starts with 3 T1 engineers, 500 mass and 5,000 energy of storage (full), and a base income of 1 mass/s and 20 energy/s.
+- **Match start.** Each player starts with its commander alone. The commander gives 500 mass and 5,000 energy of storage (full) and a base income of 1 mass/s and 20 energy/s, which stop when it dies.
+- **Commander.** 12,000 health, speed 8 m/s (a little slower than an engineer), vision 400 m, a cannon (200 m, 150 damage, 1.2 s). It builds T1 structures at 10× a T1 engineer's rate.
+- **Draws.** Players whose commanders die in the same tick fall together; if they are the last, the match is a draw. The result is final, even if the winner's commander dies afterwards.
+- **Shields.** Radius 40 m, pool 12,000, regeneration 60/s, upkeep 150 energy/s. A dropped shield returns at half its pool after 20 s. A shield hit absorbs the whole shot with no blast, so units inside take no splash. Without energy the shield stays down.
+- **Long-range artillery.** Range 12 km, minimum 800 m, 4,000 damage with a 30 m blast, one shot per 15 s. It costs 6,000 mass and 60,000 energy.
 - **Extractors upgrade.** Mass extractors upgrade in place from T1 to T3, and stop producing while upgrading.
 - **Repair.** Engineers repair units and structures, at a resource cost proportional to the health restored.
 - **Structures.** Mass extractor, energy generator (T1, T2, T3), mass storage, energy storage, land factory, air factory, point defence (T1, T2) and anti-air turret (T1, T2). Engineers build structures up to their own tier.

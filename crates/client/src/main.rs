@@ -419,8 +419,15 @@ fn run_headless(game: &mut Game, end: u32) {
         let tick = game.sim.current_tick();
         if tick.is_multiple_of(300) || tick == end {
             let s = &game.demo.stats;
+            let p = game.sim.projectiles();
+            let long = p
+                .weapons()
+                .iter()
+                .filter(|w| w.def().range > sim::unit_types::LONG_RANGE_M)
+                .count();
             println!(
-                "tick {tick:5}: in contact {}, lost {:?}, waves {:?}, wrecks {}, mean tick {:.2?}",
+                "tick {tick:5}: in contact {}, lost {:?}, waves {:?}, wrecks {}, \
+                 {long} long shells, mean tick {:.2?}",
                 s.in_contact,
                 s.losses,
                 s.waves,
@@ -451,9 +458,10 @@ fn run_headless(game: &mut Game, end: u32) {
         }
     }
     println!(
-        "{end} ticks in {:.2?}, state hash {:016x}",
+        "{end} ticks in {:.2?}, state hash {:016x}, result {:?}",
         t.elapsed(),
-        game.sim.state_hash()
+        game.sim.state_hash(),
+        game.sim.match_state().result()
     );
 }
 

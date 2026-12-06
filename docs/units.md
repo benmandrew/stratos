@@ -29,6 +29,8 @@ Provisional values, chosen to fit the design decisions in [game-design.md](game-
 
 A bomb's range is the distance at which the bomber picks a target; it releases when the predicted landing point is on the target.
 
+The commander is unique per player and cannot be built: health 12,000, speed 8, mass 2,000, energy 20,000 (for wreck value), build rate 10, vision 400 m, cannon: direct, 200 m, 150, 1.2 s. It supplies +1 mass/s, +20 energy/s, and 500 mass and 5,000 energy of storage.
+
 ## Structures
 
 Work is in seconds at build rate 1. For upgrades it is the time to upgrade from the tier below. The source of truth is `crates/sim/src/structure_types.rs`.
@@ -43,6 +45,8 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 | Air factory T1 / T2 / T3 | 260 / 1,000 / 2,800 | 2,400 / 9,000 / 26,000 | 60 / upgrade 90 / upgrade 180 | 3,500 / 8,000 / 18,000 | |
 | Point defence T1 / T2 | 160 / 600 | 900 / 4,000 | 25 / 80 | 2,500 / 7,000 | |
 | Anti-air turret T1 / T2 | 120 / 450 | 700 / 3,000 | 20 / 60 | 1,500 / 4,500 | |
+| Shield generator (T3) | 1,800 | 18,000 | 300 | 3,000 | 40 m bubble, pool 12,000, regen 60/s, 20 s recharge at 50%, 150 energy/s upkeep |
+| Long-range artillery (T3) | 6,000 | 60,000 | 600 | 8,000 | ballistic, 800–12,000 m, 4,000 damage (blast radius 30), 15 s, shell 360 m/s |
 
 ## Economy
 

@@ -17,7 +17,10 @@
 //!   radar. Scouts and air scouts see furthest, and the land scout
 //!   carries a small radar.
 //!
-//! The commander comes in M7, outside the roster.
+//! The commander is outside the roster: one per player, placed at the
+//! match start and never built. It builds T1 structures fast, fights well
+//! and gives its owner the base income and storage, so losing it loses
+//! the match and the income with it.
 
 use crate::sim::TICK_RATE_HZ;
 
@@ -104,6 +107,18 @@ impl Weapon {
         matches!(self.kind, WeaponKind::Ballistic | WeaponKind::Homing { .. })
     }
 
+    /// Ticks between searches for a new target. A search costs about the
+    /// square of the range, so weapons past [`LONG_RANGE_M`] search once a
+    /// second instead of twice: the long-range artillery's search covers a
+    /// 12 km circle, 36,000 grid cells, and it reloads in 15 s anyway.
+    pub fn scan_period(&self) -> u64 {
+        if self.range > LONG_RANGE_M {
+            crate::combat::LONG_SCAN_PERIOD
+        } else {
+            crate::combat::SCAN_PERIOD
+        }
+    }
+
     /// The reload time in whole ticks, at least one.
     pub fn reload_ticks(&self) -> u16 {
         ((self.reload * TICK_RATE_HZ as f32 + 0.5) as u16).max(1)
@@ -153,6 +168,14 @@ pub struct UnitType {
     /// Radius in which the unit gives its owner radar, in metres; zero for
     /// most types.
     pub radar: f32,
+    /// Whether factories can build it: every type but the commander.
+    pub buildable: bool,
+    /// Income the unit gives its owner while alive, per second.
+    pub mass_income: f32,
+    pub energy_income: f32,
+    /// Storage the unit adds to its owner's caps while alive.
+    pub mass_storage: f32,
+    pub energy_storage: f32,
 }
 
 impl UnitType {
@@ -209,6 +232,8 @@ impl UnitTypeId {
     pub const AIR_SUPERIORITY: Self = Self(19);
     pub const STRATEGIC_BOMBER: Self = Self(20);
     pub const HEAVY_GUNSHIP: Self = Self(21);
+    /// One per player, outside the roster.
+    pub const COMMANDER: Self = Self(22);
 
     /// The type's stats, or `None` if the ID names no type.
     pub fn get(self) -> Option<&'static UnitType> {
@@ -223,6 +248,17 @@ impl UnitTypeId {
     pub fn def(self) -> &'static UnitType {
         &UNIT_TYPES[usize::from(self.0)]
     }
+
+    pub fn is_commander(self) -> bool {
+        self == Self::COMMANDER
+    }
+
+    /// The types factories can build, in table order.
+    pub fn roster() -> impl Iterator<Item = Self> {
+        (0..UNIT_TYPES.len() as u8)
+            .map(Self)
+            .filter(|t| t.def().buildable)
+    }
 }
 
 /// The most weapons any type carries.
@@ -231,8 +267,15 @@ pub const MAX_WEAPONS: usize = 2;
 /// The largest footprint radius of any type, for spatial queries.
 pub const MAX_RADIUS: f32 = 12.0;
 
-/// The longest weapon range of any type, in metres.
+/// The longest weapon range of any unit type, in metres.
 pub const MAX_RANGE: f32 = 1_000.0;
+
+/// Weapons that reach further than this, in metres, look for new targets
+/// less often: see [`Weapon::scan_period`].
+pub const LONG_RANGE_M: f32 = 2_000.0;
+
+/// The longest weapon range of anything, structures included, in metres.
+pub const MAX_STRUCTURE_RANGE: f32 = 12_000.0;
 
 /// Gravity for shells and bombs, in metres per second squared.
 pub const GRAVITY: f32 = 9.81;
@@ -442,11 +485,28 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         build_rate: 0.0,
         vision: 150.0,
         radar: 0.0,
+        buildable: true,
+        mass_income: 0.0,
+        energy_income: 0.0,
+        mass_storage: 0.0,
+        energy_storage: 0.0,
     }
 }
 
-/// The roster, indexed by [`UnitTypeId`].
-pub const UNIT_TYPES: [UnitType; 22] = [
+/// The commander's gun: outranges the main battle tank, and hits like
+/// one and a half.
+const COMMANDER_CANNON: Weapon = Weapon {
+    range: 200.0,
+    reload: 1.2,
+    damage: 150.0,
+    damage_radius: 2.0,
+    speed: 160.0,
+    spread: 0.01,
+    ..weapon("commander cannon", WeaponKind::Direct, Targets::LAND)
+};
+
+/// The table, indexed by [`UnitTypeId`]: the roster, then the commander.
+pub const UNIT_TYPES: [UnitType; 23] = [
     // ---- T1 land ----
     // Builds and reclaims; unarmed.
     UnitType {
@@ -738,6 +798,33 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         vision: 280.0,
         ..unit("heavy gunship", 3, Layer::Air)
     },
+    // ---- Outside the roster ----
+    // The commander: builds T1 structures ten times as fast as a T1
+    // engineer, so it raises the first factory alone in 6 s and the
+    // opening extractors in a second each, which keeps an opening of one
+    // unit as quick as the old three engineers; later it is a T1 builder
+    // worth almost two T3 engineers. Eight times a walker's health per
+    // mass, but slow: a little slower than an engineer, as in Supreme
+    // Commander, so it can hold its base, not raid. It carries the base
+    // income and storage.
+    UnitType {
+        radius: 10.0,
+        max_speed: 8.0,
+        clearance: 3,
+        health: 12_000.0,
+        mass: 2_000.0,
+        energy: 20_000.0,
+        build_time: 300.0,
+        weapons: &[COMMANDER_CANNON],
+        build_rate: 10.0,
+        vision: 400.0,
+        buildable: false,
+        mass_income: 1.0,
+        energy_income: 20.0,
+        mass_storage: 500.0,
+        energy_storage: 5_000.0,
+        ..unit("commander", 1, Layer::Land)
+    },
 ];
 
 #[cfg(test)]
@@ -784,9 +871,22 @@ mod tests {
         let count = |tier, layer| {
             UNIT_TYPES
                 .iter()
-                .filter(|t| t.tier == tier && t.layer == layer)
+                .filter(|t| t.buildable && t.tier == tier && t.layer == layer)
                 .count()
         };
+        // The commander is the only type outside the roster, and the only
+        // one with income or storage.
+        let outside: Vec<_> = UNIT_TYPES.iter().filter(|t| !t.buildable).collect();
+        assert_eq!(outside, [UnitTypeId::COMMANDER.def()]);
+        for t in &UNIT_TYPES {
+            let gives = t.mass_income + t.energy_income + t.mass_storage + t.energy_storage;
+            assert_eq!(gives > 0.0, !t.buildable, "{}", t.name);
+        }
+        assert_eq!(UnitTypeId::roster().count(), 22);
+        let c = UnitTypeId::COMMANDER.def();
+        assert_eq!(c.clearance, crate::nav::MAX_CLEARANCE);
+        assert!(c.build_rate >= 10.0 * UnitTypeId::ENGINEER_T1.def().build_rate);
+        assert!(c.health >= 2.0 * UnitTypeId::ASSAULT_WALKER.def().health);
         assert_eq!(
             [1, 2, 3].map(|t| (count(t, Layer::Land), count(t, Layer::Air))),
             [(5, 3), (4, 2), (5, 3)]
@@ -804,7 +904,7 @@ mod tests {
         // sniper's.
         let direct = UNIT_TYPES
             .iter()
-            .filter(|t| t.name != "sniper")
+            .filter(|t| t.buildable && t.name != "sniper")
             .flat_map(|t| t.weapons)
             .filter(|w| w.kind == WeaponKind::Direct && w.targets.hits(Layer::Land))
             .map(|w| w.range)

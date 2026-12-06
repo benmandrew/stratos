@@ -12,6 +12,9 @@ pub mod stream {
     pub const TERRAIN_RIDGE: u64 = 0x1800;
     /// Weapon spread. One stream per weapon slot, from this base.
     pub const WEAPON_SPREAD: u64 = 0x2000;
+    /// When each of a defeated player's units and structures is
+    /// destroyed, keyed by the defeat tick.
+    pub const DEFEAT: u64 = 0x3000;
 }
 
 /// The splitmix64 finaliser: a bijective 64-bit mixing function.

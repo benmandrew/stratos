@@ -64,9 +64,9 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M7: Commanders and strategic weapons
 
-- [ ] Commander unit, defeat and staggered destruction.
-- [ ] Shield generators.
-- [ ] Long-range artillery.
+- [x] Commander unit, defeat and staggered destruction.
+- [x] Shield generators.
+- [x] Long-range artillery.
 
 ## M8: AI
 
@@ -88,3 +88,4 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - **M4.** Units overlap heavily in dense groups, because separation steering is too weak in crowds. Interceptor cannons use linear lead only and miss turning aircraft. Effects are gizmo lines. All three are left for a polish pass after M9.
 - **M5.** Provisional balance gives far more energy than mass: in the demo, energy sits full at 21,000 while mass stalls. The scripted demo grows armies of only 100 to 175 units by 20 minutes, so the 18-minute default start shows little fighting. Idle engineers are sometimes left idle, idle units can block moving units, and wreck searches are linear scans. These go to the polish pass after M9.
 - **M6.** Players cannot order an attack on a blip, because a blip has no key that hides the enemy's identity. When a Direct weapon's target leaves vision, the shot it fires then gets the radar spread. The fog has blocky 40 m edges. In the demo, blue's mass stalls, so by 18 minutes it has only T1 radar coverage. The HUD's player counts include hidden enemies, but `--play` hides that part of the HUD. Selection rings stay drawn on selected units that go out of view. These go to the polish pass after M9.
+- **M7.** At the default demo start (18 minutes) there are no shields or long-range guns yet; shields appear at about 23 minutes and guns at 27 to 28. The commander's build rate can outrun its own energy, so the demo holds it back, and the demo's tuning is sensitive. Red stalls on energy late in the demo, so its shields go down. The HUD economy text wraps once income reaches three digits. These go to the polish pass after M9.

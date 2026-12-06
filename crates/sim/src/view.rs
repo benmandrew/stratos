@@ -8,6 +8,7 @@
 //! and remembered enemy structures as [`Ghost`]s. Enemies the player
 //! has no intel on do not appear at all.
 
+use crate::defeat::MatchState;
 use crate::economy::PlayerEconomy;
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, INTEL_CELL_M, flags};
@@ -15,7 +16,7 @@ use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
 use crate::sim::Sim;
 use crate::structure_types::{StructureKind, StructureTypeId};
-use crate::structures::{Footprint, StructureHandle};
+use crate::structures::{Footprint, ShieldState, StructureHandle};
 use crate::unit_types::UnitTypeId;
 use crate::units::{EntityId, UnitHandle};
 use crate::wrecks::{WreckHandle, WreckSource};
@@ -47,6 +48,8 @@ pub struct StructureInfo {
     pub health: f32,
     /// Build progress, 0 to 1.
     pub build: f32,
+    /// A shield generator's bubble; the default for other structures.
+    pub shield: ShieldState,
 }
 
 /// An enemy on radar but out of vision: where it is, nothing more.
@@ -133,6 +136,11 @@ impl<'a> PlayerView<'a> {
         self.sim.map_info()
     }
 
+    /// Every player's standing and the result, which all players know.
+    pub fn match_state(&self) -> &'a MatchState {
+        self.sim.match_state()
+    }
+
     /// The player's own economy.
     pub fn economy(&self) -> Option<&'a PlayerEconomy> {
         self.sim.economy().player(self.player)
@@ -182,6 +190,7 @@ impl<'a> PlayerView<'a> {
             z: s.z[j],
             health: s.health[j],
             build: s.build[j],
+            shield: s.shield[j],
         }
     }
 

@@ -73,6 +73,15 @@ pub enum EventKind {
         structure: StructureHandle,
         amount: f32,
     },
+    /// Destroy a structure, leaving a wreck, whatever its health: a
+    /// defeated player's base going down. Ignored if it is already gone.
+    DestroyStructure { structure: StructureHandle },
+    /// Take health from a shield generator's bubble; at zero the bubble
+    /// drops. Ignored if the structure is gone or its bubble is down.
+    DamageShield {
+        structure: StructureHandle,
+        amount: f32,
+    },
     /// Remove a wreck whose mass has all been reclaimed.
     RemoveWreck { wreck: WreckHandle },
 }

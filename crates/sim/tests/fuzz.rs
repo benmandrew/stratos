@@ -10,7 +10,10 @@
 //! their caps, progress in range, counts within the caps) are checked
 //! with the rest, as are intel's (grids unchanged since their rebuild,
 //! ghosts only of enemy structures) and the views' (only enemies in
-//! vision, blips only on radar).
+//! vision, blips only on radar). Each player starts with a commander that
+//! random kills often name, so players fall, their bases go down and
+//! matches end; the match state (commander counts, defeats, the window,
+//! the result) and every shield's state are checked too.
 
 use std::sync::Arc;
 
@@ -20,7 +23,7 @@ use sim::{
     UnitHandle, UnitTypeId, Vec2, WreckHandle,
 };
 
-const TICKS: u32 = 80;
+const TICKS: u32 = 160;
 const MAP_SAMPLES: u32 = 33;
 
 fn coord() -> impl Strategy<Value = f32> {
@@ -74,7 +77,7 @@ fn wreck() -> impl Strategy<Value = WreckHandle> {
 
 /// Mostly real structure types, some unknown.
 fn structure_type() -> impl Strategy<Value = StructureTypeId> {
-    prop_oneof![8 => 0u8..22, 1 => any::<u8>()].prop_map(StructureTypeId)
+    prop_oneof![8 => 0u8..24, 1 => any::<u8>()].prop_map(StructureTypeId)
 }
 
 /// Economy and building commands.
@@ -103,14 +106,14 @@ fn economy_kind() -> impl Strategy<Value = CommandKind> {
         1 => (units(), point(), any::<bool>())
             .prop_map(|(units, to, queue)| CommandKind::PatrolReclaim { units, to, queue }),
         1 => units().prop_map(|units| CommandKind::Stop { units }),
-        3 => (structures(), 0u8..24, 0u32..30).prop_map(|(factories, t, count)| {
+        3 => (structures(), 0u8..25, 0u32..30).prop_map(|(factories, t, count)| {
             CommandKind::QueueUnits {
                 factories,
                 unit_type: UnitTypeId(t),
                 count,
             }
         }),
-        1 => (structures(), 0u8..24, 0u32..30).prop_map(|(factories, t, count)| {
+        1 => (structures(), 0u8..25, 0u32..30).prop_map(|(factories, t, count)| {
             CommandKind::DequeueUnits {
                 factories,
                 unit_type: UnitTypeId(t),
@@ -142,7 +145,7 @@ fn economy_kind() -> impl Strategy<Value = CommandKind> {
 
 fn kind() -> impl Strategy<Value = CommandKind> {
     prop_oneof![
-        3 => (point(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+        3 => (point(), 0u8..25).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
             unit_type: UnitTypeId(t),
         }),
@@ -200,9 +203,9 @@ fn walls() -> Vec<Command> {
     .collect()
 }
 
-/// Each of players 0 to 3 starts with two engineers (unit slots 0 to 7)
-/// and a land factory (structure slots 0 to 3), so random handles often
-/// name them.
+/// Each of players 0 to 3 starts with two engineers and a commander (unit
+/// slots 0 to 11) and a land factory (structure slots 0 to 3), so random
+/// handles often name them.
 fn opening() -> Vec<Command> {
     let mut out = Vec::new();
     for p in 0..4u8 {
@@ -218,6 +221,10 @@ fn opening() -> Vec<Command> {
             CommandKind::DebugSpawn {
                 pos: base + Vec2::new(10.0, 0.0),
                 unit_type: UnitTypeId::ENGINEER_T3,
+            },
+            CommandKind::DebugSpawn {
+                pos: base + Vec2::new(0.0, -20.0),
+                unit_type: UnitTypeId::COMMANDER,
             },
             CommandKind::DebugStructure {
                 structure_type: StructureTypeId::LAND_FACTORY_T1,
@@ -287,8 +294,10 @@ proptest! {
             }
         }
 
-        // Every finite spawn of a known type applies, and every death
-        // leaves a wreck. Factories add units of their own.
+        // Every finite spawn of a known type applies, unless its player
+        // was defeated in an earlier tick, and every death leaves a wreck.
+        // Factories add units of their own.
+        let m = a.match_state();
         let spawns = cmds
             .iter()
             .filter(|c| matches!(
@@ -296,6 +305,7 @@ proptest! {
                 CommandKind::DebugSpawn { pos, unit_type }
                     if pos.is_finite() && unit_type.get().is_some()
             ))
+            .filter(|c| m.defeated_at(c.player).is_none_or(|d| d >= c.tick))
             .count() as u64;
         let stats = a.stats();
         prop_assert_eq!(stats.spawned, spawns + stats.produced);
