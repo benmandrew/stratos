@@ -1,0 +1,88 @@
+# Architecture
+
+Claude makes the technical decisions recorded here. Items marked *pending* wait on a game-design decision in [game-design.md](game-design.md).
+
+## Crates
+
+The simulation is a headless Rust crate with no rendering dependencies. The client depends on the simulation; the simulation depends on nothing in the client.
+
+The client is a Bevy application. It owns the window, input, UI, audio, assets and terrain rendering. Units, projectiles and strategic icons start as one Bevy entity each, and move to a custom instanced render path if profiling shows the sync cost. On that path the simulation uploads the previous and current snapshot (position and heading per unit) once per tick, and the vertex shader interpolates between them.
+
+## Determinism
+
+The same seed and command log give the same state on every platform.
+
+- **Floats.** `f32`, using only operations that IEEE 754 defines exactly (add, subtract, multiply, divide, `sqrt`). Transcendental functions come from the `libm` crate, never from `std`. No fast-math flags.
+- **Randomness.** A counter-based generator: each random value is a hash of match seed, tick, entity ID and stream number. No shared generator state exists, so parallel phases stay deterministic.
+- **Iteration.** No iteration over `HashMap` or `HashSet`. Dense array order is deterministic because every insertion and removal happens in phase 6, in sorted order.
+- **Command log.** It records every player's commands, the AI's included. The AI therefore runs on its own threads with flexible time budgets, and replays still reproduce exactly.
+- **Checking.** The simulation hashes its state every tick. CI replays the same logs on x86 and ARM and compares the hashes. Fuzz tests generate random command streams and check invariants every tick.
+
+## Tick
+
+The simulation runs at a fixed 10 Hz, so each tick has a budget of 100 ms. The client interpolates between the last two states at its own frame rate. Each tick runs these phases in order:
+
+1. Apply this tick's commands from the log.
+2. Unit logic: order handling, target acquisition and path requests.
+3. Movement.
+4. Weapons fire, which queues projectile spawns.
+5. Projectile flight and hit tests, which queue damage events.
+6. Resolve queued events (damage, deaths, spawns) in sorted order.
+7. Economy: income, then drain from each builder at its build rate.
+8. Hash the state.
+
+## Entity storage
+
+Each entity kind (unit, structure, projectile) has its own dense *structure-of-arrays* storage, addressed by *generational handles*. Removal is swap-remove. A general entity component system (ECS) crate is not used, because the kinds are few and their components are known at compile time.
+
+## Parallelism
+
+Each phase runs as a `rayon` parallel iteration over the dense arrays, and each item writes only to its own row. Effects on other entities go into per-thread event buffers. Phase 6 sorts the merged buffers by target ID, source ID and sequence number before applying them, so the result does not depend on how `rayon` split the work.
+
+## Spatial grid
+
+A uniform grid, rebuilt every tick with a counting sort over cell index, with separate layers for land and air. Target acquisition, local avoidance and projectile hit tests all query it. Cell size is tuned by profiling.
+
+## Movement
+
+- **Navigation grid.** One per movement layer and *clearance class* (footprint size). Structures write into it when placed or destroyed. The only layer is land; aircraft need none. The layer set stays generic so naval, hover and amphibious layers can be added later.
+- **Pathfinding.** Hierarchical. The grid splits into sectors of 32 × 32 cells joined by *portals*. A* runs over the portal graph, then *flow fields* cover the sectors along the route. Flow fields are cached per destination and sector, and every unit in one move order shares them. A change to the navigation grid invalidates the cached fields in the affected sectors.
+- **Local avoidance.** Separation steering from neighbours found through the spatial grid.
+- **Group moves.** Each unit gets a formation slot relative to the group's centre and heading. The group moves at the speed of its slowest member.
+- **Air.** No grid pathfinding. Aircraft steer directly, within turn-rate limits.
+
+## Combat
+
+- **Target acquisition.** Each unit rescans every 5 ticks, offset by its ID modulo 5, through the spatial grid.
+- **Projectiles.** Their own dense storage. Flight paths are analytic per projectile type. Hit tests sweep a segment against unit bounding spheres, and sample the heightmap for terrain hits.
+- **Instant-hit weapons.** Resolved in phase 4 when they fire. A ray is cast through the spatial grid and the heightmap, and the first unit or terrain cell it meets takes the hit. A weapon definition can repeat the ray every tick for a sustained beam.
+- **Shields.** Each shield generator carries a shield with a radius and a hit-point pool, registered in a shield layer of the spatial grid. Projectile hit tests and instant-hit rays test shield spheres before units, and a projectile fired from inside a shield passes out through it. A shield whose pool reaches zero drops, and recharges after a delay.
+- **Damage.** Queued as events and resolved in phase 6.
+
+## Wrecks
+
+Wrecks have their own dense storage and need no per-tick update. Each wreck holds a mass value that drains as engineers reclaim it. Wrecks do not block movement or fire, so a death never changes the navigation grid.
+
+## Intel
+
+Each player has its own visibility grid with 40 m cells. A 40 km map gives 1,000 × 1,000 cells, 1 MB per player at one byte per cell, and 8 MB for 8 players. Each cell holds two flags: vision and radar. Every 5 ticks each grid is cleared, and every unit stamps its vision and radar circles into its owner's grid. The grids update in parallel, one player per task, so no two tasks write to the same grid. Target acquisition reads the attacker's owner's grid. Direct-fire weapons need the vision flag; artillery and missile weapons accept the radar flag, and aim with extra spread when the target lacks vision.
+
+## Defeat
+
+When a commander dies, phase 6 marks its owner defeated and gives each of that player's units and structures a destruction tick: the defeat tick plus a fixed delay plus a random offset within the window. The offset comes from the counter-based generator, so the order of destruction is deterministic. Phase 6 destroys each entity when its tick arrives, which leaves a wreck as for any other death.
+
+## AI
+
+Each AI player runs on worker threads outside the simulation. Every 5 ticks it receives an immutable snapshot filtered through its own visibility grid, so it never sees through fog. It returns commands stamped for a future tick, and those commands enter the command log like the player's. Reaction delay is the gap between the snapshot tick and the command tick, set by difficulty. Resource multipliers apply to the AI player's income inside the simulation.
+
+The AI has two layers. The strategic layer plans the economy, factory groups and tech upgrades. The operational layer forms armies, picks objectives and issues move and attack orders. Fighting within an engagement is left to the units' own behaviour, as for the player.
+
+## Save and load
+
+A save is the full simulation state serialised to a binary file, with its state hash. Loading checks the hash. The command log continues from the saved tick, so a replay can also start from a save.
+
+## Terrain and camera
+
+- **Heightmap.** `u16` heights at 10 m spacing. A 40 km map is 4,001 × 4,001 samples, 32 MB.
+- **Terrain rendering.** Chunked quadtree level of detail (LOD), so the full map fits on screen at maximum zoom-out.
+- **Strategic zoom.** The camera zooms continuously. Past a set distance, unit meshes crossfade to screen-space icons: instanced quads with a shape per unit class and a colour per player.

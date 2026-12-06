@@ -1,0 +1,16 @@
+# Strategos
+
+Single-player real-time strategy game against AI opponents, in the style of Supreme Commander: Forged Alliance. The design is under discussion.
+
+## Working agreement
+
+Claude makes technical decisions on its own recommendations and records them in `docs/architecture.md`. Game-design decisions go to the user first, and are recorded in `docs/game-design.md` once agreed.
+
+## Constraints
+
+- The simulation is a headless, deterministic Rust crate with no dependency on the client.
+- The simulation ticks at a fixed 10 Hz. The Bevy client interpolates between states.
+- Target scale is 8 players × 2,000 units.
+
+@docs/architecture.md
+@docs/game-design.md
