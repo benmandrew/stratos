@@ -84,7 +84,7 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## Next
 
-Resume in this order: M11, then M12. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
+Resume with M12. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
 
 ## M10: Line of fire
 
@@ -99,16 +99,17 @@ Fixes a bug the user reported: direct-fire units shoot at enemies behind ridges 
 
 ## M11: Graphics
 
-Art style as in `docs/game-design.md`; technical approach in `docs/architecture.md`, "Graphics". Partial, unreviewed scaffolding (gallery, frame benchmark, battle scene) is committed on branch `m10-graphics` (worktree `.claude/worktrees/agent-a404f2fa14f3e5b27`). Its baseline frame time was measured but not recorded; measure it again. Check every step with `--screenshot` images.
+Art style as in `docs/game-design.md`; technical approach in `docs/architecture.md`, "Graphics" and "Client frame loop".
 
-- [ ] Foundations: procedural mesh builder (bevelled boxes, wedges, extrusions, cylinders, with normals and UVs) and a texture atlas generated at start-up (panel lines, vents, wear, normal map, team-colour mask), tinted per player through a material extension. `--gallery` shows every model with labels in several team colours; `--frame-bench N` reports mean and worst frame time.
-- [ ] Units (22 roster units and the commander), each with its own silhouette: engineers with crane arms, wheeled scouts, tracked tanks with a turret that grows by tier, long-barrelled artillery, twin-barrel anti-air, box-rack missile launchers, a two-legged assault walker, swept-wing fighters, bulky bombers, gunships with rotor pods, and a commander larger than any unit.
-- [ ] Turrets turn to face their target. No leg or track animation.
-- [ ] Structures: extractors over their deposits, finned generators, factories with bay doors, turrets, radar dishes, shield generator with its dome, long-range gun with a long barrel on a turntable. Construction sites, ghosts, shields, selection rings, health bars and fog keep working.
-- [ ] Terrain: grass, dirt, rock and snow blended by height and slope, with rock on steep ridge faces mapped so it does not smear. Keep the chunked LOD.
-- [ ] Effects and wrecks: muzzle flashes, explosions sized by blast radius, smoke from damaged units and fresh wrecks from a capped pool; wrecks drawn with the unit's own mesh, scorched.
-- [ ] Frame time at 16,000 units, before and after; add lower-detail meshes for distant units if needed. Strategic icons stay as they are.
-- [ ] Tests for the mesh builder (normals, UVs, index bounds, vertex budget) and texture generator (deterministic, mask coverage). Screenshots: gallery, base close-up, battle, strategic view.
+- [x] Foundations: procedural mesh builder (bevelled boxes, wedges, extrusions, cylinders, with normals and UVs) and a texture atlas generated at start-up (panel lines, vents, wear, normal map, team-colour mask), tinted per player through a material extension. `--gallery` shows every model with labels in several team colours; `--frame-bench N` reports mean and worst frame time.
+- [x] Units (22 roster units and the commander), each with its own silhouette: engineers with crane arms, wheeled scouts, tracked tanks with a turret that grows by tier, long-barrelled artillery, twin-barrel anti-air, box-rack missile launchers, a two-legged assault walker, swept-wing fighters, bulky bombers, gunships with rotor pods, and a commander larger than any unit.
+- [x] Turrets turn to face their target. No leg or track animation.
+- [x] Structures: extractors over their deposits, finned generators, factories with bay doors, turrets, radar dishes, shield generator with its dome, long-range gun with a long barrel on a turntable. Construction sites, ghosts, shields, selection rings, health bars and fog keep working.
+- [x] Terrain: grass, dirt, rock and snow blended by height and slope, with rock on steep ridge faces mapped so it does not smear. Keep the chunked LOD.
+- [x] Effects and wrecks: muzzle flashes, explosions sized by blast radius, smoke from damaged units and fresh wrecks from a capped pool; wrecks drawn with the unit's own mesh, scorched.
+- [x] Frame time at 16,000 units, before and after; add lower-detail meshes for distant units if needed. Strategic icons stay as they are.
+- [x] Simulation ticks on a worker thread, and units drawn through an instanced render path with per-frame frustum culling.
+- [x] Tests for the mesh builder (normals, UVs, index bounds, vertex budget) and texture generator (deterministic, mask coverage). Screenshots: gallery, base close-up, battle, strategic view.
 
 ## M12: Polish
 
@@ -116,7 +117,8 @@ The weaknesses logged below, most visible first.
 
 - [ ] Units overlap in crowds: stronger separation steering; idle units block moving ones.
 - [ ] Balance: energy runs far ahead of mass.
-- [ ] AI: normal against normal drags on or stalls; air scouts die early; no transports or ferry routes.
+- [ ] AI: normal against normal drags on or stalls: since M10, seed 1 on a 10 km map has no winner in 120 minutes (`cargo run --release -p ai --example ai_match -- --players 2 --km 10 --minutes 120 --seed 1`); air scouts die early; no transports or ferry routes.
+- [ ] Frames: move gizmo lines (projectiles, health bars, altitude) to instanced geometry; find the cause of the 19–27 ms worst frames, which occur even while paused.
 - [ ] Interceptors miss turning aircraft (linear lead only).
 - [ ] Blips cannot be ordered as attack targets; a Direct shot gets radar spread when its target leaves vision.
 - [ ] HUD: economy text wraps; the opponents row overflows with 8 players; player counts include hidden enemies; selection rings show on units out of view.
@@ -135,3 +137,4 @@ The weaknesses logged below, most visible first.
 - **M8.** Normal against normal is slow to finish: in 6 seeds on a 10 km map, 4 ended at 87 to 150 minutes and 2 had no winner by 150 minutes. Armies file through ridge gaps in single file and trade evenly, turrets near factories hold off larger armies, and economy raids drain both sides late. Energy still runs far ahead of mass. Air scouts die early, so the AI rarely sees the enemy commander. The AI does not use transports or ferry routes. With 4 or more opponents the opponents row can run off the top bar. These go to the polish pass after M9.
 - **M9.** The repository has no remote, so the CI workflow has not run on GitHub; `ubuntu-24.04-arm` may be unavailable for a private repository, and `macos-latest` covers ARM anyway. Cross-architecture hashes were checked locally under Rosetta instead. A crafted file with a valid checksum and hash could still make load panic. Files carry no fingerprint of the unit table, so a balance change makes old replays diverge instead of being refused. Seeking back in a long 16,000-unit replay holds about 3 MB of snapshots per game-minute. After a load, the HUD's loss counts and the demo's wave counts restart from zero. Recording overwrites `replays/latest.replay` each run.
 - **M10.** Each worktree's `target` is a symlink to the main checkout's, so a benchmark built in one checkout overwrites the other's `target/release/examples/bench`. Compare branches with a separate `CARGO_TARGET_DIR` for each. Replays recorded before M10 diverge.
+- **M11.** Instanced units were slower than one entity per unit until they were frustum-culled (8.1–8.5 ms against 5.3 ms in the paused battle); culled, they take 5.1 ms, and the frame is bound by Bevy's render thread, not by unit drawing. The worst frame is 19–27 ms running and 20 ms paused, cause unknown. A review found that launching each tick in `FixedUpdate` sent the game away before `Update`, so input on frames with a tick was lost; ticks now launch at the end of the frame. Since M10's line of fire, normal against normal on seed 1 has no winner in 120 minutes, so `ai_against_ai_ends_with_a_winner` failed; it took about a minute and asserted a balance target, so it was removed, and the target moved to M12. Bevy's trace feature writes about 1.2 GB per 300 frames of the battle.

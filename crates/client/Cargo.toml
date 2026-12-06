@@ -8,6 +8,13 @@ publish = false
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "keyboard", "mouse"] }
+bytemuck = { version = "1.25", features = ["derive"] }
 libm.workspace = true
+rayon.workspace = true
 ai = { path = "../ai" }
 sim = { path = "../sim" }
+
+[features]
+# Writes a Chrome trace of every system and render phase to
+# `trace-<timestamp>.json`, for profiling.
+trace = ["bevy/trace_chrome"]

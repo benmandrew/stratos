@@ -10,3 +10,9 @@ rust-version = "1.100"
 libm = "0.2"
 proptest = "1"
 rayon = "1"
+
+# Release code with line tables, for samplers such as `samply`:
+# `cargo build --profile profiling -p client`.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

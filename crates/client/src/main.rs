@@ -7,11 +7,18 @@
 
 #![forbid(unsafe_code)]
 
+mod battle;
 mod camera;
 mod demo;
+mod frame;
+mod frame_bench;
 mod fx;
+mod gallery;
 mod hud;
+mod instancing;
 mod intel;
+mod link;
+mod models;
 mod overlay;
 mod select;
 mod survey;
@@ -41,12 +48,14 @@ use crate::overlay::Overlays;
 use crate::survey::Survey;
 
 /// Match seed for the terrain, the simulation and the demo driver.
-const SEED: u64 = 0x5EED_0002;
+pub const SEED: u64 = 0x5EED_0002;
 /// A 10 km test map at 10 m spacing.
-const MAP_SAMPLES: u32 = 1_001;
+pub const MAP_SAMPLES: u32 = 1_001;
 /// Default fast-forward for the spectator demo: 18 minutes of game time,
 /// when both sides have T3 factories and their waves are fighting.
 const DEFAULT_START_TICK: u32 = 10_800;
+/// Where `--battle` starts: 15 seconds in, with the forces engaged.
+const BATTLE_START_TICK: u32 = 150;
 /// Ticks kept for the mean tick time in the HUD.
 const TICK_TIME_WINDOW: usize = 100;
 /// Frames to wait before taking a `--screenshot`.
@@ -113,6 +122,14 @@ pub struct Options {
     pub load: Option<PathBuf>,
     /// With `--headless`, save the game here at the end.
     pub save: Option<PathBuf>,
+    /// Show the `--battle` scene: 16,000 units fighting.
+    pub battle: bool,
+    /// Show a model gallery instead of a match.
+    pub gallery: Option<gallery::GallerySet>,
+    /// Render this many frames offscreen and report frame times.
+    pub frame_bench: Option<u32>,
+    /// Keep the simulation running while the frame bench measures.
+    pub frame_bench_live: bool,
 }
 
 /// A skirmish's setup.
@@ -164,6 +181,8 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
               [--record PATH | --no-record] [--load PATH]
        client --replay PATH [--start-tick N] [view options]
        client --headless N [--record PATH] [--save PATH]
+       client --battle | --gallery units|structures|instanced [view options]
+              [--frame-bench N | --frame-bench-live N]
 
   --skirmish         Play blue (player 1) against AI players on a generated
                      map, from the start of the match. Without it the
@@ -228,7 +247,19 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      it starts at tick N.
   --load PATH        Continue the game in a save. F6 saves to
                      saves/quick.save while running, and F9 loads it.
-  --save PATH        With --headless, save the game to PATH at the end.";
+  --save PATH        With --headless, save the game to PATH at the end.
+  --battle           Two forces of 8,000 units fighting on the demo map,
+                     from 15 s in, seen close up over the fighting.
+  --gallery SET      Every unit model, or every structure model, in a
+                     labelled grid in rotating team colours. SET is units
+                     or structures. SET instanced draws 16,000 moving
+                     units through the instanced render path instead, as
+                     icons past the strategic zoom distance.
+  --frame-bench N    Render N frames offscreen as fast as possible after a
+                     warm-up, then print the mean and worst frame times.
+                     The simulation is paused while frames are timed.
+  --frame-bench-live N
+                     As --frame-bench, with the simulation running.";
 
 /// A structure type by its name in lower case with dashes, such as
 /// `t1-land-factory`.
@@ -238,6 +269,11 @@ fn structure_by_slug(slug: &str) -> Option<sim::StructureTypeId> {
 }
 
 impl Options {
+    /// Whether the view renders into an image instead of a window.
+    pub fn offscreen(&self) -> bool {
+        self.screenshot.is_some() || self.frame_bench.is_some()
+    }
+
     fn from_args() -> Result<Self, String> {
         let mut o = Self {
             start_tick: DEFAULT_START_TICK,
@@ -261,6 +297,10 @@ impl Options {
             replay: None,
             load: None,
             save: None,
+            battle: false,
+            gallery: None,
+            frame_bench: None,
+            frame_bench_live: false,
         };
         let mut no_record = false;
         let mut skirmish = false;
@@ -270,6 +310,7 @@ impl Options {
         let mut spectate = false;
         let mut seed = SEED;
         let mut explicit_start = false;
+        let mut explicit_distance = false;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{a} needs a value"));
@@ -306,6 +347,7 @@ impl Options {
                     }
                 }
                 "--distance" => {
+                    explicit_distance = true;
                     let v = value()?;
                     o.distance = v.parse().map_err(|_| format!("bad distance: {v}"))?;
                 }
@@ -362,6 +404,24 @@ impl Options {
                 "--replay" => o.replay = Some(value()?.into()),
                 "--load" => o.load = Some(value()?.into()),
                 "--save" => o.save = Some(value()?.into()),
+                "--battle" => o.battle = true,
+                "--gallery" => {
+                    o.gallery = Some(match value()?.as_str() {
+                        "units" => gallery::GallerySet::Units,
+                        "structures" => gallery::GallerySet::Structures,
+                        "instanced" => gallery::GallerySet::Instanced,
+                        v => {
+                            return Err(format!(
+                                "bad gallery: {v}; use units, structures or instanced"
+                            ));
+                        }
+                    });
+                }
+                "--frame-bench" | "--frame-bench-live" => {
+                    o.frame_bench_live = a == "--frame-bench-live";
+                    let v = value()?;
+                    o.frame_bench = Some(v.parse().map_err(|_| format!("bad frame count: {v}"))?);
+                }
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
@@ -372,9 +432,26 @@ impl Options {
         if o.save.is_some() && o.headless.is_none() {
             return Err("--save needs --headless; F6 saves while running".into());
         }
+        if o.battle || o.gallery.is_some() {
+            if skirmish || o.play || o.replay.is_some() || o.load.is_some() {
+                return Err("--battle and --gallery set up their own scene".into());
+            }
+            if !explicit_start {
+                o.start_tick = if o.battle { BATTLE_START_TICK } else { 0 };
+            }
+            if o.zoom == StartZoom::Strategic {
+                o.zoom = StartZoom::Close;
+            }
+            if let Some(set) = o.gallery
+                && !explicit_distance
+            {
+                o.distance = gallery::camera_distance(set);
+            }
+            no_record = true;
+        }
         if no_record {
             o.record = None;
-        } else if o.record.is_none() && o.screenshot.is_none() && o.headless.is_none() {
+        } else if o.record.is_none() && !o.offscreen() && o.headless.is_none() {
             o.record = Some(DEFAULT_RECORD.into());
         }
         if spectate || ai.is_some() || map_km.is_some() {
@@ -864,6 +941,30 @@ pub fn to_ground(p: Vec3) -> sim::Vec2 {
     sim::Vec2::new(p.x, -p.z)
 }
 
+/// Where the state of a fast-forwarded scene is cached: the battle, or
+/// the spectated demo, past its first tick. The name carries a hash of
+/// the sources that decide the state, so a change to them starts afresh.
+/// The cache lives beside the executable, so `cargo clean` clears it.
+fn scene_cache(options: &Options) -> Option<std::path::PathBuf> {
+    let fresh = options.replay.is_none() && options.load.is_none() && options.headless.is_none();
+    let scene = if options.battle {
+        "battle"
+    } else if options.gallery.is_none() && options.skirmish.is_none() && !options.play {
+        "demo"
+    } else {
+        return None;
+    };
+    if !fresh || options.start_tick == 0 || options.record.is_some() {
+        return None;
+    }
+    let dir = std::env::current_exe().ok()?.parent()?.join("scene-cache");
+    Some(dir.join(format!(
+        "{scene}-{}-{}.strgsave",
+        options.start_tick,
+        env!("SCENE_SOURCE_HASH")
+    )))
+}
+
 fn main() -> AppExit {
     let options = match Options::from_args() {
         Ok(o) => o,
@@ -874,9 +975,17 @@ fn main() -> AppExit {
     };
 
     let t = Instant::now();
+    let cache = scene_cache(&options);
+    let cached = cache
+        .as_ref()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| Game::from_save(&b, None).ok());
+    let from_cache = cached.is_some();
     // The script plays both sides through any fast-forward; with `--play`
     // the viewer then takes blue over.
-    let loaded = if let Some(path) = &options.replay {
+    let loaded = if let Some(game) = cached {
+        Ok(game)
+    } else if let Some(path) = &options.replay {
         Replay::read(path)
             .map_err(|e| e.to_string())
             .and_then(Game::from_replay)
@@ -885,9 +994,15 @@ fn main() -> AppExit {
             .map_err(|e| e.to_string())
             .and_then(|b| Game::from_save(&b, None))
     } else {
-        Ok(match &options.skirmish {
-            Some(setup) => Game::skirmish(setup),
-            None => Game::demo(),
+        Ok(if options.battle {
+            battle::game()
+        } else if options.gallery.is_some() {
+            gallery::game()
+        } else {
+            match &options.skirmish {
+                Some(setup) => Game::skirmish(setup),
+                None => Game::demo(),
+            }
         })
     };
     let mut game = loaded.unwrap_or_else(|e| {
@@ -936,10 +1051,21 @@ fn main() -> AppExit {
     }
     let units = game.sim.units().len();
     println!(
-        "fast-forward: {} ticks in {:.2?}, {units} units",
+        "fast-forward: {} ticks in {:.2?}, {units} units{}",
         options.start_tick,
-        t.elapsed()
+        t.elapsed(),
+        if from_cache {
+            ", from the scene cache"
+        } else {
+            ""
+        }
     );
+    if let Some(path) = cache.filter(|_| !from_cache) {
+        // A failed write only costs the next run its fast-forward.
+        if let Err(e) = game.save_to(&path) {
+            eprintln!("{}: {e}", path.display());
+        }
+    }
     game.recent_ticks.clear();
     game.recent_phases.clear();
     if let Driver::Demo(d) = &mut game.driver
@@ -961,7 +1087,7 @@ fn main() -> AppExit {
     // `--screenshot` renders the camera into an image instead of a window,
     // so it works without a display. Winit is left out, and a plain loop
     // runs the schedule at 60 Hz.
-    let plugins = if options.screenshot.is_some() {
+    let plugins = if options.offscreen() {
         DefaultPlugins
             .set(WindowPlugin {
                 primary_window: None,
@@ -984,7 +1110,10 @@ fn main() -> AppExit {
         })
     };
     app.add_plugins((plugins, FrameTimeDiagnosticsPlugin::default()));
-    if options.screenshot.is_some() {
+    if options.frame_bench.is_some() {
+        // As fast as the renderer allows.
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
+    } else if options.screenshot.is_some() {
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
             1.0 / 60.0,
         )));
@@ -997,9 +1126,15 @@ fn main() -> AppExit {
         .insert_resource(control)
         .insert_resource(intel::Viewpoint(viewpoint))
         .insert_resource(intel::Coverage(options.coverage))
-        .add_systems(FixedUpdate, run_tick)
-        .add_systems(Update, save_keys)
-        .add_systems(Last, (exit_on_close, write_replay_on_exit).chain())
+        .add_plugins((link::LinkPlugin, link::HeldGizmosPlugin, frame::FramePlugin))
+        .add_systems(Update, save_keys.in_set(link::UsesGame))
+        .add_systems(
+            Last,
+            (exit_on_close, write_replay_on_exit)
+                .chain()
+                .after(link::Launch),
+        )
+        .add_plugins((models::ModelsPlugin, instancing::InstancingPlugin))
         .add_plugins((
             terrain::TerrainPlugin,
             camera::CameraPlugin,
@@ -1013,6 +1148,15 @@ fn main() -> AppExit {
         ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);
+    }
+    if let Some(set) = options.gallery {
+        app.add_plugins(gallery::GalleryPlugin(set));
+    }
+    if let Some(frames) = options.frame_bench {
+        app.add_plugins(frame_bench::FrameBenchPlugin {
+            frames,
+            live: options.frame_bench_live,
+        });
     }
     app.run()
 }
@@ -1080,12 +1224,12 @@ fn run_headless(game: &mut Game, end: u32) {
     }
 }
 
-fn run_tick(mut game: ResMut<Game>) {
-    game.step();
-}
-
 /// F6 saves the game to [`QUICKSAVE`], F9 loads it.
-fn save_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) {
+fn save_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut game: ResMut<Game>,
+    mut stale: ResMut<frame::FrameStale>,
+) {
     let path = std::path::Path::new(QUICKSAVE);
     let notice = if keys.just_pressed(KeyCode::F6) {
         let t = Instant::now();
@@ -1100,7 +1244,10 @@ fn save_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) {
         }
     } else if keys.just_pressed(KeyCode::F9) {
         match game.load_from(path) {
-            Ok(()) => format!("Loaded tick {} from {QUICKSAVE}", game.sim.current_tick()),
+            Ok(()) => {
+                *stale = frame::FrameStale::Reset;
+                format!("Loaded tick {} from {QUICKSAVE}", game.sim.current_tick())
+            }
             Err(e) => format!("Load failed: {e}"),
         }
     } else {
@@ -1121,17 +1268,21 @@ fn exit_on_close(
 }
 
 /// Writes the replay being recorded when the app exits.
-fn write_replay_on_exit(mut exits: MessageReader<AppExit>, mut game: ResMut<Game>) {
-    if exits.read().next().is_some() {
-        game.write_replay();
-        if let Some((r, path)) = &game.recorder {
-            println!(
-                "replay: ticks {}..{} written to {}",
-                r.start_tick(),
-                game.sim.current_tick(),
-                path.display()
-            );
-        }
+fn write_replay_on_exit(world: &mut World, mut done: Local<bool>) {
+    if *done || world.resource::<Messages<AppExit>>().is_empty() {
+        return;
+    }
+    *done = true;
+    link::bring_home(world);
+    let mut game = world.resource_mut::<Game>();
+    game.write_replay();
+    if let Some((r, path)) = &game.recorder {
+        println!(
+            "replay: ticks {}..{} written to {}",
+            r.start_tick(),
+            game.sim.current_tick(),
+            path.display()
+        );
     }
 }
 

@@ -1,28 +1,51 @@
-//! Combat effects, drawn with gizmos: projectiles as short tracers, beams,
-//! a flash where each blast or instant hit lands, and health bars over
-//! damaged and selected units. All of them are close-view only: at
-//! strategic zoom they would be smaller than a pixel. The exception is
-//! the long-range artillery's shells, whose arcs climb kilometres: they
-//! show at every zoom as a glowing head with a long fading trail, scaled
-//! with the camera's distance. Through a player's eyes, only effects in
-//! that player's vision show, and the player's own shots.
+//! Combat effects. Gizmos draw projectiles as short tracers, beams, and
+//! health bars over damaged and selected units. Particles from capped
+//! pools (see [`particles`]) draw muzzle flashes where shots leave, an
+//! explosion sized by the blast radius where each blast lands and where
+//! each unit or structure dies, a small puff where a shot without blast
+//! hits, and smoke rising from badly damaged units and fresh wrecks. All
+//! of them are close-view only: at strategic zoom they would be smaller
+//! than a pixel. The exception is the long-range artillery's shells,
+//! whose arcs climb kilometres: they show at every zoom as a glowing head
+//! with a long fading trail, scaled with the camera's distance. Through a
+//! player's eyes, only effects in that player's vision show, and the
+//! player's own shots.
+
+mod particles;
 
 use bevy::gizmos::config::{GizmoConfig, GizmoLineConfig};
 use bevy::prelude::*;
 use sim::WeaponKind;
+use sim::projectiles::{WeaponRef, lifetime_ticks};
 
 use crate::camera::RtsCamera;
+use crate::frame::Frame;
 use crate::intel::Viewpoint;
 use crate::select::Selection;
-use crate::view::{PLAYER_COLOURS, drawn_position};
-use crate::{Game, to_world};
+use crate::view::PLAYER_COLOURS;
+use crate::{Game, to_ground, to_world};
 
-/// How long an impact flash lasts, in seconds.
-const FLASH_SECS: f32 = 0.45;
-/// Flashes kept at most; the oldest go first.
-const MAX_FLASHES: usize = 4_000;
+use particles::{Particle, Particles, ParticlesPlugin, Pool};
+
 /// Health bars show when the camera is closer than this, in metres.
 const HEALTH_BAR_DIST: f32 = 1_500.0;
+/// Particle effects start only within this multiple of the camera's
+/// distance from the eye.
+const FX_REACH: f32 = 2.5;
+/// Cosine of the angle from the view's centre within which particle
+/// effects start: a little over half the view's diagonal.
+const VIEW_CONE_COS: f32 = 0.72;
+/// Units below this fraction of their health smoke.
+const SMOKE_HEALTH: f32 = 0.5;
+/// Units below this fraction also flicker with fire.
+const FIRE_HEALTH: f32 = 0.25;
+/// Seconds a fresh wreck smokes.
+const WRECK_SMOKE_SECS: f32 = 10.0;
+/// Wrecks smoking at once at most; the oldest stop first.
+const MAX_SMOKING_WRECKS: usize = 512;
+/// Smoke puffs from damaged units and wrecks per tick at most, so the
+/// smoke pool keeps room for explosions.
+const SMOKE_PUFFS_PER_TICK: usize = 100;
 
 pub struct FxPlugin;
 
@@ -49,20 +72,22 @@ impl Plugin for FxPlugin {
                 ..default()
             },
         )
-        .init_resource::<Flashes>()
+        .add_plugins(ParticlesPlugin)
+        .init_resource::<FxState>()
+        .add_systems(
+            FixedUpdate,
+            emit_effects
+                .in_set(crate::link::TickWindow::Read)
+                .after(crate::frame::Snapshot),
+        )
         .add_systems(
             Update,
             (
-                collect_flashes,
-                (
-                    draw_projectiles,
-                    draw_long_shells,
-                    draw_beams,
-                    draw_flashes,
-                    draw_health_bars,
-                ),
-            )
-                .chain(),
+                draw_projectiles,
+                draw_long_shells,
+                draw_beams,
+                draw_health_bars,
+            ),
         );
     }
 }
@@ -71,39 +96,468 @@ impl Plugin for FxPlugin {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct BarGizmos;
 
-/// Tracers, beams and flashes.
+/// Tracers and beams.
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct FxGizmos;
 
-/// Recent impacts: where, the blast radius (0 for an instant hit), and
-/// when, in seconds of real time.
-#[derive(Resource, Default)]
-struct Flashes {
-    list: Vec<(Vec3, f32, f32)>,
-    synced_tick: Option<u32>,
+/// A projectile as it was after the last tick seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shot {
+    id: u64,
+    pos: sim::Vec3,
+    vel: sim::Vec3,
+    weapon: WeaponRef,
+    age: u16,
 }
 
-/// After each tick, records its impacts.
-fn collect_flashes(
-    game: Res<Game>,
-    time: Res<Time<Real>>,
-    viewpoint: Res<Viewpoint>,
-    mut flashes: ResMut<Flashes>,
-) {
-    let tick = game.sim.current_tick();
-    if flashes.synced_tick == Some(tick) {
-        return;
-    }
-    flashes.synced_tick = Some(tick);
-    let now = time.elapsed_secs();
-    flashes.list.retain(|f| now - f.2 < FLASH_SECS);
-    for i in game.sim.impacts() {
-        if viewpoint.sees(&game.sim, i.pos.xy()) {
-            flashes.list.push((to_world(i.pos), i.radius, now));
+/// A wreck still smoking: where, how large, and since when.
+#[derive(Clone, Copy, Debug)]
+struct SmokingWreck {
+    pos: Vec3,
+    radius: f32,
+    born: f32,
+}
+
+/// What effect emission remembers between ticks.
+#[derive(Resource)]
+struct FxState {
+    synced_tick: Option<u32>,
+    /// The frame's reset count when last synced.
+    resets: u32,
+    /// The projectiles after the last tick seen, by ID.
+    shots: Vec<Shot>,
+    /// The highest wreck ID seen; wreck IDs only grow.
+    last_wreck: Option<u64>,
+    smoking: Pool<SmokingWreck>,
+    rng: Rng,
+}
+
+impl Default for FxState {
+    fn default() -> Self {
+        Self {
+            synced_tick: None,
+            resets: 0,
+            shots: Vec::new(),
+            last_wreck: None,
+            smoking: Pool::new(MAX_SMOKING_WRECKS),
+            rng: Rng(0x9e37_79b9),
         }
     }
-    let excess = flashes.list.len().saturating_sub(MAX_FLASHES);
-    flashes.list.drain(..excess);
+}
+
+/// A small generator for the look of effects, which are client-only.
+#[derive(Clone, Copy, Debug)]
+struct Rng(u32);
+
+impl Rng {
+    /// In [0, 1).
+    fn f(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// In [-1, 1).
+    fn signed(&mut self) -> f32 {
+        2.0 * self.f() - 1.0
+    }
+
+    fn angle(&mut self) -> f32 {
+        self.f() * std::f32::consts::TAU
+    }
+}
+
+/// The shots of `prev` that are not in `cur`. Both are sorted by ID.
+fn vanished<'a>(prev: &'a [Shot], cur: &'a [Shot]) -> impl Iterator<Item = &'a Shot> {
+    let mut j = 0;
+    prev.iter().filter(move |s| {
+        while j < cur.len() && cur[j].id < s.id {
+            j += 1;
+        }
+        !(j < cur.len() && cur[j].id == s.id)
+    })
+}
+
+/// After each tick, starts its effects: muzzle flashes for new shots and
+/// beams, explosions for blasts and deaths, puffs for other hits, and
+/// smoke from damaged units and fresh wrecks.
+#[allow(clippy::too_many_arguments)]
+fn emit_effects(
+    game: Res<Game>,
+    time: Res<Time<Real>>,
+    rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
+    camera: Single<&Transform, With<Camera>>,
+    frame: Res<crate::frame::Frame>,
+    mut state: ResMut<FxState>,
+    mut particles: ResMut<Particles>,
+) {
+    if state.resets != frame.resets {
+        // A load or seek: shots and wreck IDs from before mean nothing now.
+        state.resets = frame.resets;
+        state.synced_tick = None;
+        state.last_wreck = None;
+        state.shots.clear();
+        state.smoking.retain(|_| false);
+    }
+    let tick = game.sim.current_tick();
+    if state.synced_tick == Some(tick) {
+        return;
+    }
+    let first = state.synced_tick.is_none();
+    state.synced_tick = Some(tick);
+    let sim = &game.sim;
+    let state = &mut *state;
+    let fx = &mut *particles;
+    let rng = &mut state.rng;
+    let now = time.elapsed_secs();
+    let eye = camera.translation;
+    let reach2 = (rts.dist * FX_REACH).powi(2);
+    let show = !first && !rts.is_strategic();
+    let forward = camera.rotation * Vec3::NEG_Z;
+    // Near enough, and within a cone a little wider than the view.
+    let near = |p: Vec3| {
+        let d = p - eye;
+        let d2 = d.length_squared();
+        show && d2 < reach2 && d.dot(forward) > VIEW_CONE_COS * d2.sqrt()
+    };
+    let sees = |p: sim::Vec3| viewpoint.sees(sim, p.xy());
+
+    // Shots: muzzle flashes for new ones, puffs where those without a
+    // blast hit. Blasts come with the impacts below.
+    let p = sim.projectiles();
+    let mut shots: Vec<Shot> = (0..p.len())
+        .map(|k| Shot {
+            id: p.ids()[k].0,
+            pos: p.positions()[k],
+            vel: p.velocities()[k],
+            weapon: p.weapons()[k],
+            age: p.ages()[k],
+        })
+        .collect();
+    if !shots.is_sorted_by_key(|s| s.id) {
+        shots.sort_unstable_by_key(|s| s.id);
+    }
+    for k in 0..p.len() {
+        let at = to_world(p.positions()[k]);
+        if p.ages()[k] != 0 || !near(at) {
+            continue;
+        }
+        let owner = p.owners()[k];
+        if viewpoint.0 != Some(owner) && !sees(p.positions()[k]) {
+            continue;
+        }
+        let vel = to_world(p.velocities()[k]);
+        muzzle_flash(fx, rng, now, at, vel, p.weapons()[k].def(), owner);
+    }
+    for s in vanished(&state.shots, &shots) {
+        let w = s.weapon.def();
+        if w.damage_radius > 0.0 || s.age + 1 > lifetime_ticks(w) {
+            continue;
+        }
+        // It hit somewhere along its last step; take the middle.
+        let hit = s.pos + s.vel * (0.5 * sim::TICK_SECONDS);
+        let at = to_world(hit);
+        if near(at) && sees(hit) {
+            hit_puff(fx, rng, now, at, 1.0);
+        }
+    }
+    state.shots = shots;
+
+    // Beams: a glow at the muzzle every tick they fire.
+    for b in sim.beams() {
+        let at = to_world(b.from);
+        if near(at) && (viewpoint.0 == Some(b.owner) || sees(b.from)) {
+            let colour = fx_colour(b.owner)
+                .mix(&Color::srgb(0.6, 1.0, 1.0), 0.5)
+                .to_linear();
+            fx.glow.push(Particle {
+                pos: at,
+                born: now,
+                life: 0.12,
+                size: [1.6, 2.2],
+                colour: [colour, colour.with_alpha(0.0)],
+                spin: rng.angle(),
+                ..default()
+            });
+        }
+    }
+
+    // Impacts: an explosion for a blast, a spark for an instant hit.
+    for i in sim.impacts() {
+        let at = to_world(i.pos);
+        if !near(at) || !sees(i.pos) {
+            continue;
+        }
+        if i.radius > 0.0 {
+            explosion(fx, rng, now, at, i.radius);
+        } else {
+            hit_puff(fx, rng, now, at, 0.6);
+        }
+    }
+
+    // Deaths: each new wreck explodes and smokes for a while.
+    let w = sim.wrecks();
+    let last = state.last_wreck;
+    for k in 0..w.len() {
+        let id = w.ids()[k].0;
+        if last.is_some_and(|l| id <= l) {
+            continue;
+        }
+        state.last_wreck = Some(state.last_wreck.map_or(id, |l| l.max(id)));
+        if first {
+            continue;
+        }
+        let pos = to_world(w.positions()[k]);
+        let radius = w.sources()[k].radius();
+        state.smoking.push(SmokingWreck {
+            pos,
+            radius,
+            born: now,
+        });
+        if near(pos) && sees(w.positions()[k]) {
+            let r = (radius * 1.4).clamp(3.0, 30.0);
+            explosion(fx, rng, now, pos + Vec3::Y * radius * 0.5, r);
+        }
+    }
+    state.smoking.retain(|s| now - s.born < WRECK_SMOKE_SECS);
+    if !show {
+        return;
+    }
+
+    // Smoke: from damaged units and fresh wrecks, within a budget per
+    // tick.
+    let mut puffs: Vec<(Vec3, f32, f32)> = Vec::new();
+    let u = sim.units();
+    for i in 0..u.len() {
+        let t = u.types()[i].def();
+        let frac = u.health()[i] / t.health;
+        if frac >= SMOKE_HEALTH {
+            continue;
+        }
+        let at = to_world(sim::combat::centre(u.positions()[i], t));
+        if !near(at) || !viewpoint.shows_unit(sim, i) {
+            continue;
+        }
+        let severity = 1.0 - (frac / SMOKE_HEALTH).max(0.0);
+        if rng.f() < 0.3 + 0.6 * severity {
+            puffs.push((at + Vec3::Y * t.radius * 0.6, t.radius, severity));
+        }
+        if frac < FIRE_HEALTH && rng.f() < 0.5 {
+            fx.glow.push(Particle {
+                pos: at + Vec3::new(rng.signed(), 0.5, rng.signed()) * t.radius * 0.4,
+                vel: Vec3::Y * 3.0,
+                born: now,
+                life: 0.35,
+                size: [t.radius * 0.25, t.radius * 0.45],
+                colour: [
+                    LinearRgba::new(1.0, 0.45, 0.08, 0.9),
+                    LinearRgba::new(0.6, 0.1, 0.0, 0.0),
+                ],
+                spin: rng.angle(),
+                ..default()
+            });
+        }
+    }
+    for s in state.smoking.iter() {
+        let age = (now - s.born) / WRECK_SMOKE_SECS;
+        if !near(s.pos) || !viewpoint.sees(sim, to_ground(s.pos)) {
+            continue;
+        }
+        if rng.f() < 0.9 * (1.0 - age) + 0.1 {
+            puffs.push((s.pos + Vec3::Y * s.radius * 0.3, s.radius, 1.0 - age));
+        }
+    }
+    let step = puffs.len().div_ceil(SMOKE_PUFFS_PER_TICK).max(1);
+    let offset = (rng.f() * step as f32) as usize;
+    for &(at, radius, heat) in puffs.iter().skip(offset).step_by(step) {
+        smoke_puff(fx, rng, now, at, radius, heat);
+    }
+}
+
+/// A flash at the muzzle, stretched along the shot and sized by the
+/// weapon; artillery and missiles add a puff of smoke.
+fn muzzle_flash(
+    fx: &mut Particles,
+    rng: &mut Rng,
+    now: f32,
+    at: Vec3,
+    vel: Vec3,
+    w: &sim::Weapon,
+    owner: u8,
+) {
+    let dir = vel.normalize_or_zero();
+    let (size, stretch, smoke) = match w.kind {
+        WeaponKind::Direct => (1.8 + 0.1 * w.damage_radius, 2.2, false),
+        WeaponKind::Ballistic => ((1.8 + 0.3 * w.damage_radius).min(10.0), 1.8, true),
+        WeaponKind::Homing { .. } => (1.4, 1.0, true),
+        WeaponKind::Bomb | WeaponKind::Instant { .. } => return,
+    };
+    let hot = fx_colour(owner)
+        .mix(&Color::srgb(1.0, 0.9, 0.55), 0.6)
+        .to_linear();
+    fx.glow.push(Particle {
+        pos: at + dir * size,
+        born: now,
+        life: 0.1,
+        size: [size, size * 1.3],
+        colour: [hot, hot.with_alpha(0.0)],
+        spin: rng.angle(),
+        stretch: dir * stretch,
+        ..default()
+    });
+    fx.glow.push(Particle {
+        pos: at,
+        born: now,
+        life: 0.08,
+        size: [size * 0.8, size],
+        colour: [LinearRgba::new(1.0, 0.95, 0.8, 1.0), LinearRgba::NONE],
+        spin: rng.angle(),
+        ..default()
+    });
+    if smoke {
+        fx.smoke.push(Particle {
+            pos: at + dir * size,
+            vel: dir * 6.0 + Vec3::Y * 1.5,
+            drag: 1.5,
+            born: now,
+            life: 1.2 + 0.4 * rng.f(),
+            size: [size * 0.6, size * 1.8],
+            colour: [
+                LinearRgba::new(0.55, 0.53, 0.5, 0.45),
+                LinearRgba::new(0.6, 0.6, 0.6, 0.0),
+            ],
+            fade_in: 0.1,
+            spin: rng.angle(),
+            ..default()
+        });
+    }
+}
+
+/// An explosion of blast radius `r`: a white flash, a fireball, sparks
+/// thrown outwards, and smoke that rises and spreads.
+fn explosion(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, r: f32) {
+    fx.glow.push(Particle {
+        pos: at,
+        born: now,
+        life: 0.18,
+        size: [r * 0.7, r * 1.2],
+        colour: [
+            LinearRgba::new(1.0, 0.95, 0.75, 1.0),
+            LinearRgba::new(1.0, 0.6, 0.2, 0.0),
+        ],
+        spin: rng.angle(),
+        ..default()
+    });
+    for _ in 0..2 {
+        fx.glow.push(Particle {
+            pos: at + Vec3::new(rng.signed(), 0.2, rng.signed()) * r * 0.3,
+            vel: Vec3::new(rng.signed(), 1.0, rng.signed()) * r * 0.6,
+            drag: 2.0,
+            born: now,
+            life: 0.45 + 0.2 * rng.f(),
+            size: [r * 0.45, r * 0.85],
+            colour: [
+                LinearRgba::new(1.0, 0.38, 0.06, 1.0),
+                LinearRgba::new(0.5, 0.08, 0.0, 0.0),
+            ],
+            spin: rng.angle(),
+            ..default()
+        });
+    }
+    let sparks = 3 + (r / 6.0).min(5.0) as usize;
+    let speed = 14.0 * r.sqrt();
+    for _ in 0..sparks {
+        let dir = Vec3::new(rng.signed(), 0.4 + 0.6 * rng.f(), rng.signed()).normalize();
+        fx.glow.push(Particle {
+            pos: at,
+            vel: dir * speed * (0.6 + 0.4 * rng.f()),
+            drag: 3.0,
+            born: now,
+            life: 0.35 + 0.2 * rng.f(),
+            size: [0.25 + 0.04 * r, 0.15],
+            colour: [
+                LinearRgba::new(1.0, 0.8, 0.4, 1.0),
+                LinearRgba::new(1.0, 0.3, 0.0, 0.0),
+            ],
+            stretch: dir * 4.0,
+            ..default()
+        });
+    }
+    let puffs = 1 + (r / 8.0).min(3.0) as usize;
+    for _ in 0..puffs {
+        fx.smoke.push(Particle {
+            pos: at + Vec3::new(rng.signed(), 0.3, rng.signed()) * r * 0.4,
+            vel: Vec3::new(rng.signed() * 0.3, 1.0, rng.signed() * 0.3) * (2.0 + r * 0.4),
+            drag: 0.5,
+            born: now,
+            life: 2.5 + 1.5 * rng.f(),
+            size: [r * 0.5, r * 1.6],
+            colour: [
+                LinearRgba::new(0.14, 0.12, 0.1, 0.85),
+                LinearRgba::new(0.32, 0.32, 0.32, 0.0),
+            ],
+            fade_in: 0.06,
+            spin: rng.angle(),
+            ..default()
+        });
+    }
+}
+
+/// A small flash and a puff of dust where a shot without a blast hit;
+/// `scale` is 1 for a shell, less for an instant hit.
+fn hit_puff(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, scale: f32) {
+    fx.glow.push(Particle {
+        pos: at,
+        born: now,
+        life: 0.14,
+        size: [1.4 * scale, 2.2 * scale],
+        colour: [
+            LinearRgba::new(1.0, 0.9, 0.6, 1.0),
+            LinearRgba::new(1.0, 0.5, 0.1, 0.0),
+        ],
+        spin: rng.angle(),
+        ..default()
+    });
+    fx.smoke.push(Particle {
+        pos: at,
+        vel: Vec3::new(rng.signed(), 1.5, rng.signed()) * 1.5,
+        drag: 1.0,
+        born: now,
+        life: 0.9 + 0.4 * rng.f(),
+        size: [scale, 3.0 * scale],
+        colour: [
+            LinearRgba::new(0.4, 0.36, 0.3, 0.5),
+            LinearRgba::new(0.45, 0.42, 0.38, 0.0),
+        ],
+        fade_in: 0.1,
+        spin: rng.angle(),
+        ..default()
+    });
+}
+
+/// A puff of smoke from a damaged unit or a wreck of radius `radius`;
+/// `heat` from 0 to 1 makes it darker and denser.
+fn smoke_puff(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, radius: f32, heat: f32) {
+    let dark = 0.28 - 0.18 * heat;
+    fx.smoke.push(Particle {
+        pos: at + Vec3::new(rng.signed(), 0.0, rng.signed()) * radius * 0.2,
+        vel: Vec3::new(rng.signed() * 0.8, 4.0 + 2.0 * rng.f(), rng.signed() * 0.8),
+        drag: 0.25,
+        born: now,
+        life: 2.2 + 0.8 * rng.f(),
+        size: [radius * 0.35, radius * (1.0 + 0.6 * heat)],
+        colour: [
+            LinearRgba::new(dark, dark, dark, 0.45 + 0.3 * heat),
+            LinearRgba::new(0.35, 0.35, 0.35, 0.0),
+        ],
+        fade_in: 0.1,
+        spin: rng.angle(),
+        ..default()
+    });
 }
 
 /// A colour for effects from `owner`'s weapons: its colour, much lighter.
@@ -115,43 +569,27 @@ fn fx_colour(owner: u8) -> Color {
 /// Each projectile as a short line behind its interpolated position:
 /// long and thin for fast shots, short for shells and bombs.
 fn draw_projectiles(
-    game: Res<Game>,
+    frame: Res<Frame>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
-    viewpoint: Res<Viewpoint>,
     mut gizmos: Gizmos<FxGizmos>,
 ) {
     if rts.is_strategic() {
         return;
     }
     let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let p = game.sim.projectiles();
-    for k in 0..p.len() {
-        let own = viewpoint.0 == Some(p.owners()[k]);
-        if !own && !viewpoint.sees(&game.sim, p.positions()[k].xy()) {
-            continue;
-        }
-        let a = to_world(p.prev_positions()[k]);
-        let b = to_world(p.positions()[k]);
-        let at = a.lerp(b, f);
-        let step = b - a;
-        let dir = if step.length_squared() > 1e-6 {
-            step.normalize()
-        } else {
-            to_world(p.velocities()[k]).normalize_or_zero()
-        };
-        if is_long(p.weapons()[k].def()) {
-            continue;
-        }
-        let (len, colour) = match p.weapons()[k].def().kind {
-            WeaponKind::Direct => (12.0, fx_colour(p.owners()[k])),
+    for shot in frame.shots.iter().filter(|s| !s.long) {
+        let at = shot.prev.lerp(shot.cur, f);
+        let dir = shot.dir;
+        let (len, colour) = match shot.kind {
+            WeaponKind::Direct => (12.0, fx_colour(shot.owner)),
             WeaponKind::Ballistic => (6.0, Color::srgb(1.0, 0.7, 0.3)),
             WeaponKind::Homing { .. } => (5.0, Color::WHITE),
             WeaponKind::Bomb => (3.0, Color::srgb(0.2, 0.2, 0.2)),
             WeaponKind::Instant { .. } => continue,
         };
         gizmos.line(at - dir * len, at, colour);
-        if let WeaponKind::Homing { .. } = p.weapons()[k].def().kind {
+        if let WeaponKind::Homing { .. } = shot.kind {
             // A fading smoke trail.
             gizmos.line_gradient(
                 at - dir * 30.0,
@@ -163,38 +601,23 @@ fn draw_projectiles(
     }
 }
 
-/// Whether a weapon's shells are drawn as long-range ones.
-fn is_long(w: &sim::Weapon) -> bool {
-    w.range > sim::unit_types::LONG_RANGE_M
-}
-
 /// Long-range shells at every zoom: a bright head and a trail behind it
 /// along the arc, both sized with the camera's distance so they stay
 /// visible from the strategic view.
 fn draw_long_shells(
-    game: Res<Game>,
+    frame: Res<Frame>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
-    viewpoint: Res<Viewpoint>,
     mut gizmos: Gizmos<FxGizmos>,
 ) {
     let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let p = game.sim.projectiles();
     let trail = (0.06 * rts.dist).max(120.0);
     let head = (0.004 * rts.dist).max(3.0);
-    for k in 0..p.len() {
-        if !is_long(p.weapons()[k].def()) {
-            continue;
-        }
-        let own = viewpoint.0 == Some(p.owners()[k]);
-        if !own && !viewpoint.sees(&game.sim, p.positions()[k].xy()) {
-            continue;
-        }
-        let at = to_world(p.prev_positions()[k]).lerp(to_world(p.positions()[k]), f);
-        let dir = to_world(p.velocities()[k]).normalize_or_zero();
+    for shot in frame.shots.iter().filter(|s| s.long) {
+        let at = shot.prev.lerp(shot.cur, f);
         let glow = Color::srgb(1.0, 0.55, 0.15);
         gizmos.line_gradient(
-            at - dir * trail,
+            at - shot.dir * trail,
             at,
             glow.with_alpha(0.0),
             glow.with_alpha(0.9),
@@ -208,92 +631,45 @@ fn draw_long_shells(
 }
 
 /// Beams fired this tick, from the muzzle to what they hit.
-fn draw_beams(
-    game: Res<Game>,
-    rts: Res<RtsCamera>,
-    viewpoint: Res<Viewpoint>,
-    mut gizmos: Gizmos<FxGizmos>,
-) {
+fn draw_beams(frame: Res<Frame>, rts: Res<RtsCamera>, mut gizmos: Gizmos<FxGizmos>) {
     if rts.is_strategic() {
         return;
     }
-    for b in game.sim.beams() {
-        let seen = viewpoint.0 == Some(b.owner)
-            || viewpoint.sees(&game.sim, b.from.xy())
-            || viewpoint.sees(&game.sim, b.to.xy());
-        if !seen {
-            continue;
-        }
+    for b in &frame.beams {
         let colour = PLAYER_COLOURS[usize::from(b.owner).min(PLAYER_COLOURS.len() - 1)]
             .mix(&Color::srgb(0.6, 1.0, 1.0), 0.7);
-        gizmos.line(to_world(b.from), to_world(b.to), colour);
-    }
-}
-
-/// An expanding, fading sphere for each blast, and a small spark for each
-/// instant hit.
-fn draw_flashes(
-    flashes: Res<Flashes>,
-    time: Res<Time<Real>>,
-    rts: Res<RtsCamera>,
-    mut gizmos: Gizmos<FxGizmos>,
-) {
-    if rts.is_strategic() {
-        return;
-    }
-    let now = time.elapsed_secs();
-    for &(p, radius, born) in &flashes.list {
-        let age = ((now - born) / FLASH_SECS).clamp(0.0, 1.0);
-        if age >= 1.0 {
-            continue;
-        }
-        let fade = 1.0 - age;
-        if radius > 0.0 {
-            let r = radius * (0.4 + 0.6 * age);
-            let colour = Color::srgba(1.0, 0.55 + 0.4 * fade, 0.15, fade);
-            gizmos
-                .sphere(Isometry3d::from_translation(p), r, colour)
-                .resolution(12);
-        } else {
-            gizmos
-                .sphere(
-                    Isometry3d::from_translation(p),
-                    1.5,
-                    Color::srgba(1.0, 1.0, 0.8, fade),
-                )
-                .resolution(6);
-        }
+        gizmos.line(b.from, b.to, colour);
     }
 }
 
 /// In close view, a bar over each damaged or selected unit: its health,
 /// green when whole, through yellow to red.
 fn draw_health_bars(
-    game: Res<Game>,
+    frame: Res<Frame>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
     selection: Res<Selection>,
-    viewpoint: Res<Viewpoint>,
     camera: Single<&Transform, With<Camera>>,
     mut gizmos: Gizmos<BarGizmos>,
 ) {
     if rts.dist > HEALTH_BAR_DIST {
         return;
     }
-    let units = game.sim.units();
+    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
+    let units = &frame.units;
     let right = camera.rotation * Vec3::X;
     let eye = camera.translation;
     let reach2 = (rts.dist * 2.5).powi(2);
     for i in 0..units.len() {
-        let t = units.types()[i].def();
-        let health = units.health()[i];
-        if health >= t.health && !selection.ids.contains(&units.ids()[i].0) {
+        let t = units.types[i].def();
+        let health = units.health[i];
+        if health >= t.health && !selection.ids.contains(&units.ids[i]) {
             continue;
         }
-        if !viewpoint.shows_unit(&game.sim, i) {
+        if !units.shown[i] {
             continue;
         }
-        let p = drawn_position(&game, &fixed, i);
+        let p = units.drawn(i, f);
         if p.distance_squared(eye) > reach2 {
             continue;
         }
@@ -313,5 +689,69 @@ fn draw_health_bars(
             left + right * width,
             Color::srgba(0.0, 0.0, 0.0, 0.7),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::UnitTypeId;
+    use sim::projectiles::WeaponSource;
+
+    fn shot(id: u64) -> Shot {
+        Shot {
+            id,
+            pos: sim::Vec3::ZERO,
+            vel: sim::Vec3::ZERO,
+            weapon: WeaponRef {
+                source: WeaponSource::Unit(UnitTypeId::LIGHT_TANK),
+                slot: 0,
+            },
+            age: 0,
+        }
+    }
+
+    #[test]
+    fn vanished_finds_shots_gone_since_the_last_tick() {
+        let prev: Vec<Shot> = [1, 3, 4, 7, 9].map(shot).to_vec();
+        let cur: Vec<Shot> = [3, 7, 10, 11].map(shot).to_vec();
+        let gone: Vec<u64> = vanished(&prev, &cur).map(|s| s.id).collect();
+        assert_eq!(gone, [1, 4, 9]);
+        assert_eq!(vanished(&prev, &[]).count(), prev.len());
+        assert_eq!(vanished(&[], &cur).count(), 0);
+    }
+
+    #[test]
+    fn effects_stay_within_their_pools() {
+        let mut fx = Particles::default();
+        let mut rng = Rng(1);
+        for k in 0..10_000 {
+            explosion(&mut fx, &mut rng, k as f32 * 0.001, Vec3::ZERO, 30.0);
+            smoke_puff(&mut fx, &mut rng, 0.0, Vec3::ZERO, 5.0, 1.0);
+        }
+        assert_eq!(fx.glow.len(), particles::MAX_GLOW);
+        assert_eq!(fx.smoke.len(), particles::MAX_SMOKE);
+        // The oldest went first: the earliest left is recent.
+        let oldest = fx.glow.iter().next().expect("full").born;
+        assert!(oldest > 9.0, "oldest kept was born at {oldest}");
+    }
+
+    #[test]
+    fn explosions_grow_with_blast_radius() {
+        let size = |r: f32| {
+            let mut fx = Particles::default();
+            explosion(&mut fx, &mut Rng(7), 0.0, Vec3::ZERO, r);
+            fx.glow.iter().map(|p| p.size[1]).fold(0.0, f32::max)
+        };
+        assert!(size(30.0) > 5.0 * size(4.0));
+    }
+
+    #[test]
+    fn rng_stays_in_range() {
+        let mut rng = Rng(42);
+        for _ in 0..10_000 {
+            let f = rng.f();
+            assert!((0.0..1.0).contains(&f));
+        }
     }
 }

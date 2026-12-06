@@ -49,7 +49,8 @@ impl Plugin for OverlayPlugin {
                     draw_sectors,
                     draw_flow,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(crate::link::UsesGame),
             );
     }
 }
@@ -252,7 +253,7 @@ fn draw_sectors(
     game: Res<Game>,
     overlays: Res<Overlays>,
     cache: Res<NavCache>,
-    mut gizmos: Gizmos,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
 ) {
     if !overlays.sectors {
         return;
@@ -294,7 +295,7 @@ fn draw_flow(
     selection: Res<Selection>,
     rts: Res<RtsCamera>,
     mut cache: ResMut<NavCache>,
-    mut gizmos: Gizmos,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
 ) {
     if !overlays.flow || selection.ids.is_empty() {
         return;

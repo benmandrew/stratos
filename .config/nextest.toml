@@ -1,0 +1,11 @@
+# `cargo nextest run` is the quick loop: it leaves out the match-length
+# tests, which take 10 s or more each. `cargo nextest run --profile full`
+# and CI's `cargo test --workspace --release` run everything.
+
+[profile.default]
+default-filter = """
+not test(/(^|::)(hard_beats_easy|matches_are_deterministic|normal_ai_beats_a_passive_player|ai_reaches_t3_and_builds_strategic_weapons|both_sides_reach_t3_then_build_strategic_weapons|repeated_runs_match|saves_continue_like_the_original|replays_reproduce_the_hash_trail_and_seek|tampering_is_caught_at_the_first_divergent_tick)$/)
+"""
+
+[profile.full]
+default-filter = "all()"

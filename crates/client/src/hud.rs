@@ -39,7 +39,8 @@ impl Plugin for HudPlugin {
                     update_banner,
                     update_status,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(crate::link::UsesGame),
             );
     }
 }
@@ -142,6 +143,7 @@ fn time_controls(
     mut virt: ResMut<Time<Virtual>>,
     mut speed: ResMut<Speed>,
     mut game: ResMut<Game>,
+    mut stale: ResMut<crate::frame::FrameStale>,
 ) {
     if keys.just_pressed(KeyCode::Space) {
         virt.toggle();
@@ -157,6 +159,7 @@ fn time_controls(
     }
     if keys.just_pressed(KeyCode::Period) && virt.is_paused() {
         game.step();
+        *stale = crate::frame::FrameStale::Stepped;
     }
     if game.is_replay() {
         let tick = game.sim.current_tick();
@@ -173,6 +176,7 @@ fn time_controls(
         };
         if let Some(to) = to {
             game.seek(to);
+            *stale = crate::frame::FrameStale::Reset;
         }
     }
 }

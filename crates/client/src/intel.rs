@@ -43,7 +43,8 @@ impl Plugin for IntelPlugin {
                 (cycle_viewpoint, toggle_coverage, update_fog_layer).chain(),
                 draw_blips,
                 draw_radar_rings,
-            ),
+            )
+                .in_set(crate::link::UsesGame),
         );
     }
 }
@@ -224,7 +225,7 @@ fn draw_blips(
     viewpoint: Res<Viewpoint>,
     fixed: Res<Time<Fixed>>,
     camera: Single<(&Camera, &Transform)>,
-    mut gizmos: Gizmos,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
 ) {
     let Some(me) = viewpoint.0 else {
         return;
@@ -248,7 +249,7 @@ fn draw_radar_rings(
     game: Res<Game>,
     selection: Res<Selection>,
     rts: Res<RtsCamera>,
-    mut gizmos: Gizmos,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
 ) {
     if selection.structures.is_empty() {
         return;

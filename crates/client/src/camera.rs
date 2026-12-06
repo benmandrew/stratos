@@ -110,8 +110,11 @@ fn spawn_camera(
             ..default()
         }),
         rts.transform(map),
+        // The scene has no point or spot lights, so light clustering
+        // would only cost time; one cluster is the least it allows.
+        bevy::light::cluster::ClusterConfig::Single,
     ));
-    if options.screenshot.is_some() {
+    if options.offscreen() {
         let mut image = Image::new_target_texture(
             VIEW_SIZE.x,
             VIEW_SIZE.y,
@@ -136,9 +139,11 @@ fn control_camera(
     keys: Res<ButtonInput<KeyCode>>,
     scroll: Res<AccumulatedMouseScroll>,
     time: Res<Time<Real>>,
-    game: Res<Game>,
+    frame: Res<crate::frame::Frame>,
 ) {
-    let map = game.sim.heightmap();
+    let Some(map) = frame.heightmap.as_deref() else {
+        return;
+    };
     let dt = time.delta_secs();
     let cursor = window.cursor_position();
 

@@ -1,0 +1,197 @@
+//! Unit and structure models, built in code from parametric parts and
+//! textured from a generated atlas. See `docs/architecture.md`,
+//! "Graphics".
+//!
+//! Models are in metres, in Bevy's frame: +Y up, the nose along +X. Land
+//! units and structures stand on the origin; aircraft are centred on it.
+
+pub mod material;
+pub mod mesh;
+pub mod structures;
+pub mod texture;
+pub mod units;
+
+use bevy::prelude::*;
+
+use mesh::{MeshBuilder, Paint, z_to_y};
+
+/// A model: a body, and optionally a turret that turns about its pivot.
+pub struct Model {
+    pub body: MeshBuilder,
+    pub turret: Option<Turret>,
+}
+
+/// A turret, built round its pivot with its guns along +X.
+pub struct Turret {
+    pub mesh: MeshBuilder,
+    /// Where the pivot sits on the body.
+    pub pivot: Vec3,
+}
+
+impl Model {
+    pub fn body(body: MeshBuilder) -> Self {
+        Self { body, turret: None }
+    }
+
+    pub fn with_turret(body: MeshBuilder, mesh: MeshBuilder, pivot: Vec3) -> Self {
+        Self {
+            body,
+            turret: Some(Turret { mesh, pivot }),
+        }
+    }
+
+    /// Vertices in the body and turret.
+    #[cfg(test)]
+    pub fn vertex_count(&self) -> usize {
+        self.body.vertex_count() + self.turret.as_ref().map_or(0, |t| t.mesh.vertex_count())
+    }
+
+    /// Bounds of the whole model, turret at rest.
+    #[cfg(test)]
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let (mut lo, mut hi) = self.body.bounds();
+        if let Some(t) = &self.turret {
+            let (tl, th) = t.mesh.bounds();
+            lo = lo.min(tl + t.pivot);
+            hi = hi.max(th + t.pivot);
+        }
+        (lo, hi)
+    }
+
+    /// The model as one mesh, turret at rest, for wrecks and ghosts.
+    pub fn merged(&self) -> MeshBuilder {
+        let mut b = MeshBuilder::new();
+        b.merge(&self.body, Transform::default());
+        if let Some(t) = &self.turret {
+            b.merge(&t.mesh, Transform::from_translation(t.pivot));
+        }
+        b
+    }
+}
+
+/// Shorthand for a point.
+pub fn v3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+/// Shorthand for a profile point.
+pub fn v2(x: f32, y: f32) -> Vec2 {
+    Vec2::new(x, y)
+}
+
+/// A flat plate whose outline `xz` (convex, in X and Z) lies at height
+/// `y`, `thick` thick: wings, fins seen from above, decks.
+pub fn plate(b: &mut MeshBuilder, xz: &[Vec2], y: f32, thick: f32, paint: Paint) {
+    // `z_to_y` takes local Y to -Z.
+    let profile: Vec<Vec2> = xz.iter().map(|p| v2(p.x, -p.y)).collect();
+    b.prism(
+        Transform::from_xyz(0.0, y, 0.0).with_rotation(z_to_y()),
+        &mesh::Prism {
+            profile: &profile,
+            z0: -thick * 0.5,
+            z1: thick * 0.5,
+            taper: 1.0,
+        },
+        paint,
+    );
+}
+
+/// A vertical plate whose outline `xy` (convex, in X and Y) is centred on
+/// `z`, `thick` thick: fins, side armour, legs seen side-on.
+pub fn fin(b: &mut MeshBuilder, xy: &[Vec2], z: f32, thick: f32, paint: Paint) {
+    b.wedge(Transform::from_xyz(0.0, 0.0, z), xy, thick, paint);
+}
+
+/// A vertical cylinder of `radius` from `y0` to `y1` at (x, z).
+#[allow(clippy::too_many_arguments)]
+pub fn post(
+    b: &mut MeshBuilder,
+    x: f32,
+    z: f32,
+    y0: f32,
+    y1: f32,
+    radius: f32,
+    taper: f32,
+    sides: u32,
+    paint: Paint,
+) {
+    b.cylinder(
+        Transform::from_xyz(x, 0.0, z).with_rotation(z_to_y()),
+        radius,
+        y0,
+        y1,
+        taper,
+        sides,
+        paint,
+    );
+}
+
+/// One model's meshes.
+pub struct ModelMeshes {
+    pub body: Handle<Mesh>,
+    /// The turret mesh and its pivot on the body.
+    pub turret: Option<(Handle<Mesh>, Vec3)>,
+    /// Body and turret at rest, as one mesh, for wrecks and ghosts.
+    pub whole: Handle<Mesh>,
+    /// A low-detail `whole`, for distant units.
+    pub far: Handle<Mesh>,
+}
+
+/// Meshes for every unit and structure type, by type ID.
+#[derive(Resource)]
+pub struct ModelAssets {
+    pub units: Vec<ModelMeshes>,
+    pub structures: Vec<ModelMeshes>,
+    /// A unit block hanging below the origin, from y = -1 to 0, for
+    /// foundations under structures on slopes.
+    pub foundation: Handle<Mesh>,
+}
+
+/// Parts kept in a low-detail mesh.
+pub const FAR_PARTS: usize = 12;
+
+fn add_model(meshes: &mut Assets<Mesh>, m: Model) -> ModelMeshes {
+    let merged = m.merged();
+    let far = meshes.add(merged.low_detail(FAR_PARTS).build());
+    let whole = meshes.add(merged.build());
+    let turret = m.turret.map(|t| (meshes.add(t.mesh.build()), t.pivot));
+    ModelMeshes {
+        body: meshes.add(m.body.build()),
+        turret,
+        whole,
+        far,
+    }
+}
+
+/// Builds every model and the team materials at start-up.
+pub struct ModelsPlugin;
+
+impl Plugin for ModelsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(material::TeamMaterialPlugin);
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        let units = (0..sim::UNIT_TYPES.len())
+            .map(|k| add_model(&mut meshes, units::unit_model(sim::UnitTypeId(k as u8))))
+            .collect();
+        let structures = (0..sim::STRUCTURE_TYPES.len())
+            .map(|k| {
+                add_model(
+                    &mut meshes,
+                    structures::structure_model(sim::StructureTypeId(k as u8)),
+                )
+            })
+            .collect();
+        let mut foundation = MeshBuilder::new();
+        foundation.block(
+            v3(-0.5, -1.0, -0.5),
+            v3(0.5, 0.0, 0.5),
+            Paint::DARK.scaled(0.1),
+        );
+        let foundation = meshes.add(foundation.build());
+        app.insert_resource(ModelAssets {
+            units,
+            structures,
+            foundation,
+        });
+    }
+}

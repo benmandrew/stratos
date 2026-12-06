@@ -1,0 +1,378 @@
+//! The `--gallery SET` scene: every unit model, or every structure model,
+//! laid out in a grid on flat ground with labels, in rotating team
+//! colours. The simulation holds nothing; the models are spawned straight
+//! from [`ModelAssets`].
+//!
+//! `--gallery instanced` instead fills [`InstanceBatches`] with 16,000
+//! units of every type, in all eight colours, driving in circles with
+//! their turrets turning, and some wrecks: a test and benchmark of the
+//! instanced render path. Past the strategic zoom distance they are
+//! icons.
+
+use std::sync::Arc;
+
+use ai::{AiDriver, Threads};
+use bevy::prelude::*;
+use sim::{
+    Heightmap, Layer, MapInfo, STRUCTURE_TYPES, Sim, StructureKind, UNIT_TYPES, UnitTypeId, Vec2,
+};
+
+use crate::camera::{RtsCamera, STRATEGIC_DIST};
+use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches};
+use crate::models::ModelAssets;
+use crate::models::material::{TeamMaterial, TeamMaterials};
+use crate::view::FAR_M;
+use crate::{Driver, Game, PlayerKind, SEED};
+
+/// What the gallery shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GallerySet {
+    Units,
+    Structures,
+    /// Many units through the instanced render path.
+    Instanced,
+}
+
+/// A 2 km flat map.
+const SAMPLES: u32 = 201;
+/// Players whose colours the gallery uses.
+const COLOURS: [usize; 3] = [1, 0, 2];
+/// Height of aircraft above the ground.
+const AIR_M: f32 = 12.0;
+
+/// An empty match on flat ground, for the camera and HUD to stand on.
+pub fn game() -> Game {
+    let map = Arc::new(Heightmap::flat(SAMPLES, SAMPLES));
+    let extent = map.extent();
+    let info = MapInfo {
+        // Start positions, and so the commanders, out of the camera's view.
+        starts: vec![
+            extent * 0.05,
+            extent * 0.95,
+            Vec2::new(extent.x * 0.05, extent.y * 0.95),
+        ],
+        deposits: Vec::new(),
+    };
+    let mut sim = Sim::new_match(SEED, map, Arc::new(info), 3);
+    let driver = Driver::Ai(AiDriver::new(&mut sim, &[], Threads::Inline));
+    Game::with_driver(sim, 3, driver, vec![PlayerKind::Idle; 3])
+}
+
+/// The distance the camera starts from, to frame the set.
+pub fn camera_distance(set: GallerySet) -> f32 {
+    match set {
+        GallerySet::Units => 230.0,
+        GallerySet::Structures => 330.0,
+        GallerySet::Instanced => 300.0,
+    }
+}
+
+pub struct GalleryPlugin(pub GallerySet);
+
+impl Plugin for GalleryPlugin {
+    fn build(&self, app: &mut App) {
+        if self.0 == GallerySet::Instanced {
+            app.add_systems(Startup, instanced::spawn)
+                .add_systems(FixedUpdate, instanced::step);
+            return;
+        }
+        app.insert_resource(Set(self.0))
+            .add_systems(Startup, spawn)
+            .add_systems(Update, place_labels);
+    }
+}
+
+#[derive(Resource)]
+struct Set(GallerySet);
+
+/// A label, and the point above its model it hangs from.
+#[derive(Component)]
+struct Label(Vec3);
+
+/// Grid positions for `n` models in rows of `cols`, `dx` by `dz` apart,
+/// centred on `centre`, first row furthest from the camera.
+fn grid(n: usize, cols: usize, dx: f32, dz: f32, centre: Vec3) -> Vec<Vec3> {
+    let rows = n.div_ceil(cols);
+    (0..n)
+        .map(|k| {
+            let (c, r) = ((k % cols) as f32, (k / cols) as f32);
+            let x = (c - (cols as f32 - 1.0) * 0.5) * dx;
+            let z = (r - (rows as f32 - 1.0) * 0.5) * dz;
+            centre + Vec3::new(x, 0.0, z)
+        })
+        .collect()
+}
+
+fn spawn(
+    mut commands: Commands,
+    set: Res<Set>,
+    game: Res<Game>,
+    models: Res<ModelAssets>,
+    materials: Res<TeamMaterials>,
+) {
+    let extent = game.sim.heightmap().extent();
+    let centre = Vec3::new(extent.x * 0.5, 0.0, -extent.y * 0.5);
+    let mut spawn_one = |at: Vec3,
+                         mesh: &crate::models::ModelMeshes,
+                         material: Handle<TeamMaterial>,
+                         label: String,
+                         top: f32| {
+        let mut e = commands.spawn((
+            Mesh3d(mesh.body.clone()),
+            MeshMaterial3d(material.clone()),
+            // Turned a little towards the camera, to show a side.
+            Transform::from_translation(at).with_rotation(Quat::from_rotation_y(-0.5)),
+        ));
+        if let Some((turret, pivot)) = &mesh.turret {
+            e.with_child((
+                Mesh3d(turret.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(*pivot).with_rotation(Quat::from_rotation_y(0.35)),
+            ));
+        }
+        commands.spawn((
+            Label(at + Vec3::Y * top),
+            Text::new(label),
+            TextFont {
+                font_size: bevy::text::FontSize::Px(12.0),
+                ..default()
+            },
+            TextColor(Color::WHITE),
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+        ));
+    };
+    match set.0 {
+        GallerySet::Units => {
+            let types: Vec<UnitTypeId> =
+                (0..UNIT_TYPES.len()).map(|k| UnitTypeId(k as u8)).collect();
+            let at = grid(types.len(), 6, 44.0, 42.0, centre);
+            for (k, (&t, &p)) in types.iter().zip(&at).enumerate() {
+                let def = t.def();
+                let lift = if def.layer == Layer::Air { AIR_M } else { 0.0 };
+                let colour = COLOURS[k % COLOURS.len()];
+                spawn_one(
+                    p + Vec3::Y * lift,
+                    &models.units[k],
+                    materials.player(colour),
+                    if def.name.starts_with('T')
+                        && def.name.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                    {
+                        def.name.to_string()
+                    } else {
+                        format!("T{} {}", def.tier, def.name)
+                    },
+                    -4.0 - lift,
+                );
+            }
+        }
+        GallerySet::Structures => {
+            let types: Vec<usize> = (1..STRUCTURE_TYPES.len())
+                .filter(|&k| sim::StructureTypeId(k as u8).def().kind != StructureKind::Block)
+                .collect();
+            let at = grid(types.len(), 6, 60.0, 64.0, centre);
+            for (n, (&k, &p)) in types.iter().zip(&at).enumerate() {
+                let def = sim::StructureTypeId(k as u8).def();
+                let colour = COLOURS[n % COLOURS.len()];
+                spawn_one(
+                    p,
+                    &models.structures[k],
+                    materials.player(colour),
+                    def.name.to_string(),
+                    -4.0,
+                );
+            }
+        }
+        GallerySet::Instanced => {}
+    }
+}
+
+/// Hangs each label under its model, where the camera sees it.
+fn place_labels(
+    camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+    mut labels: Query<(&Label, &mut Node, &ComputedNode)>,
+) {
+    let (camera, eye) = *camera;
+    for (label, mut node, computed) in &mut labels {
+        let Ok(p) = camera.world_to_viewport(eye, label.0) else {
+            continue;
+        };
+        let size = computed.size() * computed.inverse_scale_factor();
+        node.left = Val::Px(p.x - size.x * 0.5);
+        node.top = Val::Px(p.y);
+    }
+}
+
+/// The `--gallery instanced` scene.
+mod instanced {
+    use super::*;
+
+    /// Units in the scene.
+    const UNITS: usize = 16_000;
+    /// Units per row, and their spacing in metres.
+    const COLS: usize = 128;
+    const SPACING: f32 = 15.0;
+    /// One unit in this many is a wreck.
+    const WRECK_EVERY: usize = 13;
+    /// Radius of each unit's circle, in metres, and its angular speed in
+    /// radians per tick.
+    const CIRCLE_M: f32 = 4.0;
+    const TURN_PER_TICK: f32 = 0.12;
+    /// Icon height in logical pixels.
+    const ICON_PX: f32 = 7.0;
+
+    /// One unit of the scene.
+    struct Unit {
+        centre: Vec3,
+        phase: f32,
+        team: u32,
+        wreck: bool,
+        /// Its batches: body, turret, low-detail mesh and icon.
+        body: usize,
+        turret: Option<(usize, Vec3)>,
+        far: usize,
+        icon: usize,
+    }
+
+    #[derive(Resource)]
+    pub struct Scene {
+        units: Vec<Unit>,
+        tick: u32,
+        /// The scene's batches, the first in the list; the view adds its
+        /// own after them.
+        batches: usize,
+    }
+
+    pub fn spawn(
+        mut commands: Commands,
+        game: Res<Game>,
+        models: Res<ModelAssets>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut batches: ResMut<InstanceBatches>,
+    ) {
+        let extent = game.sim.heightmap().extent();
+        let centre = Vec3::new(extent.x * 0.5, 0.0, -extent.y * 0.5);
+        let mut list = Vec::new();
+        let mut add = |mesh: &Handle<Mesh>, kind| {
+            list.push(Batch::new(mesh.clone(), kind));
+            list.len() - 1
+        };
+        let land_icon = meshes.add(
+            Mesh::from(Rectangle::new(1.0, 1.0))
+                .rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
+        );
+        let air_icon = meshes.add(Triangle2d::new(
+            bevy::math::Vec2::new(0.0, 0.7),
+            bevy::math::Vec2::new(-0.6, -0.5),
+            bevy::math::Vec2::new(0.6, -0.5),
+        ));
+        let icons = [
+            add(&land_icon, BatchKind::Icon { px: ICON_PX }),
+            add(&air_icon, BatchKind::Icon { px: ICON_PX }),
+        ];
+        // Per type: body, turret and wreck batches.
+        let per_type: Vec<_> = models
+            .units
+            .iter()
+            .map(|m| {
+                let body = add(&m.body, BatchKind::Model { scorch: 0.0 });
+                let turret = m
+                    .turret
+                    .as_ref()
+                    .map(|(mesh, pivot)| (add(mesh, BatchKind::Model { scorch: 0.0 }), *pivot));
+                let wreck = add(&m.whole, BatchKind::Model { scorch: 1.0 });
+                let far = add(&m.far, BatchKind::Model { scorch: 0.0 });
+                (body, turret, wreck, far)
+            })
+            .collect();
+        let types = per_type.len();
+        let rows = UNITS.div_ceil(COLS);
+        let units = (0..UNITS)
+            .map(|k| {
+                let (c, r) = (k % COLS, k / COLS);
+                let t = (c + r * 3) % types;
+                let def = UnitTypeId(t as u8).def();
+                let air = def.layer == Layer::Air;
+                let lift = if air { AIR_M } else { 0.0 };
+                let x = (c as f32 - (COLS as f32 - 1.0) * 0.5) * SPACING;
+                let z = (r as f32 - (rows as f32 - 1.0) * 0.5) * SPACING;
+                let wreck = k % WRECK_EVERY == 5 && !air;
+                let (body, turret, whole, far) = per_type[t];
+                Unit {
+                    centre: centre + Vec3::new(x, lift, z),
+                    phase: k as f32 * 0.37,
+                    team: ((c / 8 + r / 4) % 8) as u32,
+                    wreck,
+                    body: if wreck { whole } else { body },
+                    turret: if wreck { None } else { turret },
+                    far: if wreck { whole } else { far },
+                    icon: icons[usize::from(air)],
+                }
+            })
+            .collect();
+        let own = list.len();
+        batches.batches = list;
+        commands.insert_resource(Scene {
+            units,
+            tick: 0,
+            batches: own,
+        });
+    }
+
+    /// Position, heading and turret yaw of a unit at a tick.
+    fn state(u: &Unit, tick: u32) -> (Vec3, f32, f32) {
+        if u.wreck {
+            return (u.centre, u.phase, 0.0);
+        }
+        let a = u.phase + tick as f32 * TURN_PER_TICK;
+        let p = u.centre + Vec3::new(a.cos(), 0.0, -a.sin()) * CIRCLE_M;
+        // Heading along the circle, counter-clockwise seen from above.
+        let heading = a + std::f32::consts::FRAC_PI_2;
+        let turret = (u.phase + tick as f32 * 0.05).sin() * 2.0;
+        (p, heading, turret)
+    }
+
+    /// Each tick, moves every unit along its circle and rewrites the
+    /// batches. Units beyond [`FAR_M`] draw their low-detail mesh, as in
+    /// the game.
+    pub fn step(
+        mut scene: ResMut<Scene>,
+        mut batches: ResMut<InstanceBatches>,
+        rts: Res<RtsCamera>,
+        camera: Single<&Transform, With<Camera3d>>,
+    ) {
+        let eye = camera.translation;
+        let tick = scene.tick;
+        scene.tick += 1;
+        let strategic = rts.dist > STRATEGIC_DIST;
+        for b in &mut batches.batches[..scene.batches] {
+            b.instances.clear();
+            b.version += 1;
+        }
+        for u in &scene.units {
+            let (p0, h0, t0) = state(u, tick);
+            let (p1, h1, t1) = state(u, tick + 1);
+            if strategic {
+                if !u.wreck {
+                    batches.batches[u.icon]
+                        .instances
+                        .push(Instance::icon(p0, p1, u.team, 1.0));
+                }
+                continue;
+            }
+            let body = Instance::body(p0, h0, p1, h1, u.team);
+            if eye.distance(p1) > FAR_M {
+                batches.batches[u.far].instances.push(body);
+                continue;
+            }
+            batches.batches[u.body].instances.push(body);
+            if let Some((k, pivot)) = u.turret {
+                batches.batches[k]
+                    .instances
+                    .push(Instance::turret(body, pivot, t0, t1));
+            }
+        }
+    }
+}

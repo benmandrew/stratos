@@ -323,6 +323,11 @@ impl Sim {
         &self.heightmap
     }
 
+    /// The heightmap, shared, for a consumer that outlives this borrow.
+    pub fn shared_heightmap(&self) -> Arc<Heightmap> {
+        Arc::clone(&self.heightmap)
+    }
+
     pub fn nav(&self) -> &NavGrid {
         &self.nav
     }

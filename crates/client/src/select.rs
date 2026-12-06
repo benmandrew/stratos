@@ -24,9 +24,10 @@ use bevy::window::PrimaryWindow;
 use sim::{Command, CommandKind, Target};
 
 use crate::camera::{RtsCamera, ground_at};
+use crate::frame::Frame;
 use crate::intel::Viewpoint;
 use crate::ui::{Control, Placing, UiInput, UiPointer};
-use crate::view::{ICON_PX, drawn_position, player_colour};
+use crate::view::{ICON_PX, player_colour};
 use crate::{Game, Options, to_world};
 
 /// A press that moves less than this is a click, not a box, in pixels.
@@ -49,8 +50,15 @@ impl Plugin for SelectPlugin {
             .add_systems(
                 Update,
                 (
-                    (select_units, arm_modes, order_units).after(UiInput),
-                    draw_selection,
+                    (
+                        select_units,
+                        arm_modes,
+                        order_units,
+                        draw_selected_structures,
+                    )
+                        .after(UiInput)
+                        .in_set(crate::link::UsesGame),
+                    draw_selected_units,
                 ),
             );
     }
@@ -143,6 +151,9 @@ fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     // Draw selection rings over the terrain and units.
     config.depth_bias = -1.0;
     config.line.width = 1.5;
+    let (config, _) = store.config_mut::<crate::link::HeldGizmos>();
+    config.depth_bias = -1.0;
+    config.line.width = 1.5;
 }
 
 /// `--select`, `--select-engineers`, `--select-factories` and
@@ -226,6 +237,7 @@ fn select_units(
     camera: Single<(&Camera, &Transform)>,
     global: Single<&GlobalTransform, With<Camera>>,
     game: Res<Game>,
+    frame: Res<Frame>,
     fixed: Res<Time<Fixed>>,
     control: Res<Control>,
     viewpoint: Res<Viewpoint>,
@@ -274,17 +286,18 @@ fn select_units(
     let units = game.sim.units();
     let s = game.sim.structures();
     let mine = |owner: u8| control.player.is_none_or(|p| p == owner);
-    let unit_ok = |i: usize| mine(units.owners()[i]) && viewpoint.shows_unit(&game.sim, i);
+    // Units are picked where they are drawn, from the frame: between ticks
+    // the game may already hold the next tick.
+    let fu = &frame.units;
+    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
+    let unit_ok = |i: usize| mine(fu.owners[i]) && fu.shown[i];
     let structure_ok = |j: usize| mine(s.owners()[j]) && viewpoint.shows_structure(&game.sim, j);
-    let screen = |i: usize| {
-        cam.world_to_viewport(*global, drawn_position(&game, &fixed, i))
-            .ok()
-    };
+    let screen = |i: usize| cam.world_to_viewport(*global, fu.drawn(i, f)).ok();
     if dragging {
         let before = selection.ids.len();
-        for i in 0..units.len() {
+        for (i, &id) in fu.ids.iter().enumerate() {
             if unit_ok(i) && screen(i).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all()) {
-                selection.ids.insert(units.ids()[i].0);
+                selection.ids.insert(id);
             }
         }
         if selection.ids.len() == before {
@@ -352,6 +365,7 @@ fn order_units(
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &Transform)>,
     global: Single<&GlobalTransform, With<Camera>>,
+    frame: Res<Frame>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
     pointer: Res<UiPointer>,
@@ -404,17 +418,19 @@ fn order_units(
             .map(|s| s.distance(cursor))
             .filter(|&d| d <= CLICK_PX)
     };
-    let nearest_unit = (0..units.len())
-        .filter(|&i| viewpoint.shows_unit(&game.sim, i))
+    // Picked where it is drawn, from the frame, then found in the game,
+    // which may hold the next tick.
+    let fu = &frame.units;
+    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
+    let nearest_unit = (0..fu.len())
+        .filter(|&i| fu.shown[i])
         .filter_map(|i| {
-            let s = cam
-                .world_to_viewport(*global, drawn_position(&game, &fixed, i))
-                .ok()?;
-            Some((i, s.distance(cursor)))
+            let s = cam.world_to_viewport(*global, fu.drawn(i, f)).ok()?;
+            Some((fu.ids[i], s.distance(cursor)))
         })
         .filter(|&(_, d)| d <= CLICK_PX)
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i);
+        .and_then(|(id, _)| units.ids().iter().position(|e| e.0 == id));
     let w = game.sim.wrecks();
     let nearest_wreck = if rts.is_strategic() {
         None
@@ -554,32 +570,30 @@ fn order_units(
     }
 }
 
-/// A ring round each selected unit: on the ground when close, facing the
-/// camera around the icon when zoomed out. A rectangle round each selected
-/// structure, with a line to its rally point.
-fn draw_selection(
+/// Rings round the selected units, and lines to where they are going.
+fn draw_selected_units(
     selection: Res<Selection>,
-    game: Res<Game>,
+    frame: Res<Frame>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
     camera: Single<(&Camera, &Transform)>,
     mut gizmos: Gizmos,
 ) {
-    if selection.is_empty() {
+    if selection.ids.is_empty() {
         return;
     }
-    let units = game.sim.units();
+    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
+    let units = &frame.units;
     let strategic = rts.is_strategic();
     let (cam, camera) = *camera;
     let px_per_m = crate::camera::metres_per_px(cam);
     let ground = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    let map = game.sim.heightmap();
     for i in 0..units.len() {
-        if !selection.ids.contains(&units.ids()[i].0) {
+        if !selection.ids.contains(&units.ids[i]) {
             continue;
         }
-        let p = drawn_position(&game, &fixed, i);
-        let colour = player_colour(units.owners()[i]).mix(&Color::WHITE, 0.6);
+        let p = units.drawn(i, f);
+        let colour = player_colour(units.owners[i]).mix(&Color::WHITE, 0.6);
         if strategic {
             let r = ICON_PX * 1.1 * px_per_m * camera.translation.distance(p);
             gizmos
@@ -589,12 +603,21 @@ fn draw_selection(
             gizmos
                 .circle(Isometry3d::new(p + Vec3::Y, ground), 11.0, colour)
                 .resolution(16);
-            if let Some(t) = units.targets()[i] {
-                let goal = to_world(t.extend(map.sample(t)));
+            if let Some(goal) = units.goals[i] {
                 gizmos.line(p + Vec3::Y, goal + Vec3::Y, colour.with_alpha(0.3));
             }
         }
     }
+}
+
+/// Outlines round the selected structures, and their rally points.
+fn draw_selected_structures(
+    selection: Res<Selection>,
+    game: Res<Game>,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
+) {
+    let ground = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let map = game.sim.heightmap();
     let s = game.sim.structures();
     for j in selection.structure_rows(&game) {
         let colour = player_colour(s.owners()[j]).mix(&Color::WHITE, 0.6);

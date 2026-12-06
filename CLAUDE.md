@@ -8,6 +8,11 @@ Claude makes technical decisions on its own recommendations and records them in 
 
 Each milestone in `PLAN.md` ends with comprehensive tests, a review, signed commits, and a fast-forward merge into `main`.
 
+## Checks
+
+- `cargo nextest run --workspace --release` is the quick loop; it leaves out the match-length tests listed in `.config/nextest.toml`. `--profile full`, and CI, run everything.
+- The client's offscreen runs (`--screenshot`, `--frame-bench`) cache the fast-forwarded battle or demo in `target/release/scene-cache/`, keyed by a hash of the sources that decide it, so repeat runs skip the fast-forward.
+
 ## Constraints
 
 - The simulation is a headless, deterministic Rust crate with no dependency on the client.

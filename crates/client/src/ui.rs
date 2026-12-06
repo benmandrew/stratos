@@ -58,7 +58,8 @@ impl Plugin for UiPlugin {
                 Update,
                 (track_pointer, click_buttons, place_structure)
                     .chain()
-                    .in_set(UiInput),
+                    .in_set(UiInput)
+                    .in_set(crate::link::UsesGame),
             )
             .add_systems(
                 Update,
@@ -68,7 +69,8 @@ impl Plugin for UiPlugin {
                     update_selection_panel,
                     (rebuild_command_panel, update_command_panel).chain(),
                     draw_ghost,
-                ),
+                )
+                    .in_set(crate::link::UsesGame),
             );
     }
 }
@@ -641,7 +643,7 @@ fn draw_ghost(
         ),
         With<Ghost>,
     >,
-    mut gizmos: Gizmos,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
 ) {
     let (mut transform, mut visibility, mut material) = ghost.into_inner();
     let (Some(stype), Some(pos)) = (placing.stype, placing.pos) else {
