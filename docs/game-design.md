@@ -47,6 +47,15 @@ The user makes the game-design decisions recorded here.
 - **Animation.** Turrets turn to face their target. Walker legs and tank tracks do not animate.
 - **Strategic icons.** As in Supreme Commander: the outer shape gives the general type, black markings inside give the exact type, and every icon has a black outline.
 - **Line of fire.** Direct-fire and instant-hit weapons need a clear line through the terrain to pick, keep or fire at a target. Artillery, missiles and bombs fire over terrain.
+- **Falling aircraft.** An aircraft that dies falls in an arc and leaves its wreck where it lands.
+- **Return fire.** An idle unit that is hit moves to its attacker and fights it.
+- **Queued orders.** Combat units take Shift-queued move and attack-move waypoints, as engineers take queued jobs.
+- **Patrol and guard.** Combat units can patrol between points and fight what they meet, or guard a unit or structure and follow it.
+- **Stop.** H drops a selection's orders; WASD keeps panning the camera.
+- **Formation facing.** Right-dragging sets the direction a group faces at its goal.
+- **Alerts.** A notice when the commander, the base or an extractor is under attack, with a key that moves the camera there.
+- **Sound.** Procedurally generated sounds for shots, explosions, alerts and order acknowledgements.
+- **Not adopted.** Fire states and a minimap.
 - **Artillery blasts.** An artillery shell's blast is wider than the spacing of a formation, so one shell hurts several massed units. Every enemy in the blast takes full damage, so shells hit less hard than a narrow blast would need to. Each blast shows a flash over the ground it covers, a ring of dust and a scorch that fades.
 
 ## Provisional

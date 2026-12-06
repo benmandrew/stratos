@@ -84,7 +84,7 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## Next
 
-Resume with M12. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
+M12 is in progress; see its wave plan. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
 
 ## M10: Line of fire
 
@@ -126,6 +126,13 @@ The weaknesses logged below, most visible first.
 - [ ] Fog has blocky 40 m edges.
 - [ ] Demo: the default start shows little fighting and no strategic weapons; demo tuning is sensitive.
 - [ ] Saves and replays: a unit-table fingerprint so old replays are refused, not diverged; a crafted file can still make load panic; replay seek memory; HUD counts reset after load; recording overwrites one file.
+- [ ] Aircraft that die fall in an arc and leave their wreck where they land.
+- [ ] Orders: Stop on H and Cancel; Shift-queued move and attack-move for combat units; patrol and guard; return fire when hit; formation facing by right-drag.
+- [ ] Controls: clock, speed and pause shown in play; control groups; select all of a type on screen; select idle engineers, with a count; camera keys (commander, selection, bookmarks); order markers; queued engineer jobs drawn; unit stats in tooltips and range rings.
+- [ ] Feedback: notices for a finished structure, a ready unit and a done upgrade; under-attack alerts with a jump key; shield-hit ripples; an engineer build stream in place of the line.
+- [ ] Sound: procedural sounds for shots, explosions, alerts and order acknowledgements.
+
+The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; demo tuning.
 
 ## Log
 
