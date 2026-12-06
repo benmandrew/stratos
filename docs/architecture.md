@@ -31,9 +31,17 @@ The simulation runs at a fixed 10 Hz, so each tick has a budget of 100 ms. The c
 7. Economy: income, then drain from each builder at its build rate.
 8. Hash the state.
 
+## Commands
+
+The log orders commands by tick, player and sequence. A command for a tick that has already run is refused. A command naming a dead, stale or foreign unit, or a non-finite point, is ignored; points outside the map are clamped. `DebugSpawn` and `DebugKill` exist for tests and the demo, and queue events for phase 6 like any other spawn or death. Spawns sort after every event on an existing entity, so a tick's deaths apply before its spawns.
+
 ## Entity storage
 
 Each entity kind (unit, structure, projectile) has its own dense *structure-of-arrays* storage, addressed by *generational handles*. Removal is swap-remove. A general entity component system (ECS) crate is not used, because the kinds are few and their components are known at compile time.
+
+## Hash
+
+FNV-1a 64 over a little-endian byte stream: seed, tick, heightmap digest, next entity ID, spawn and death counts, every dense row, the slot generations and the free list. The command log is input, so it is not hashed. At 16,000 units (`cargo run --release -p sim --example bench`) the tick mean is 1.47 ms on 8 threads and 1.67 ms on 1, so most of it is serial; the byte-by-byte hash is the likely cause, not yet profiled.
 
 ## Parallelism
 
@@ -83,6 +91,7 @@ A save is the full simulation state serialised to a binary file, with its state 
 
 ## Terrain and camera
 
-- **Heightmap.** `u16` heights at 10 m spacing. A 40 km map is 4,001 × 4,001 samples, 32 MB.
+- **Heightmap.** `u16` heights at 10 m spacing, in steps of 1/64 m, so 0 to about 1,024 m. A power-of-two step makes the conversion to metres exact. A 40 km map is 4,001 × 4,001 samples, 32 MB. Generating one takes 149 ms.
+- **Coordinates.** z is up. Headings are radians, counter-clockwise from +x.
 - **Terrain rendering.** Chunked quadtree level of detail (LOD), so the full map fits on screen at maximum zoom-out.
 - **Strategic zoom.** The camera zooms continuously. Past a set distance, unit meshes crossfade to screen-space icons: instanced quads with a shape per unit class and a colour per player.

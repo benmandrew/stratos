@@ -6,18 +6,18 @@ Each milestone ends with passing tests and a commit. Performance is measured fro
 
 A headless simulation crate with placeholder units that move on a heightmap, deterministically.
 
-- [ ] Cargo workspace with a `sim` library crate, pinned to the stable toolchain.
-- [ ] Minimal `f32` vector types; transcendental functions from `libm`.
-- [ ] Counter-based random generator keyed by seed, tick, entity ID and stream.
-- [ ] Dense unit storage with generational handles and swap-remove.
-- [ ] Command log, and a tick loop that runs the phases from `docs/architecture.md`.
-- [ ] Sorted event buffers resolved in phase 6 (spawns and deaths for now).
-- [ ] Heightmap with `u16` heights, and a seeded test-map generator.
-- [ ] Placeholder movement: each unit moves straight to its move target at its speed, following terrain height.
-- [ ] State hash every tick.
-- [ ] Tests: the same log gives the same hashes on repeated runs and with 1 and N `rayon` threads.
-- [ ] Fuzz test: random command streams, with invariants checked every tick.
-- [ ] Benchmark binary: mean and worst tick time at 16,000 units.
+- [x] Cargo workspace with a `sim` library crate, pinned to the stable toolchain.
+- [x] Minimal `f32` vector types; transcendental functions from `libm`.
+- [x] Counter-based random generator keyed by seed, tick, entity ID and stream.
+- [x] Dense unit storage with generational handles and swap-remove.
+- [x] Command log, and a tick loop that runs the phases from `docs/architecture.md`.
+- [x] Sorted event buffers resolved in phase 6 (spawns and deaths for now).
+- [x] Heightmap with `u16` heights, and a seeded test-map generator.
+- [x] Placeholder movement: each unit moves straight to its move target at its speed, following terrain height.
+- [x] State hash every tick.
+- [x] Tests: the same log gives the same hashes on repeated runs and with 1 and N `rayon` threads.
+- [x] Fuzz test: random command streams, with invariants checked every tick.
+- [x] Benchmark binary: mean and worst tick time at 16,000 units.
 
 ## M2: Minimal Bevy viewer
 

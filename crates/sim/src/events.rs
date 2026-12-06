@@ -1,0 +1,143 @@
+//! Events: effects of one entity, or of a command, on the world.
+//!
+//! Parallel phases may not touch other entities' rows or change the set of
+//! entities. They queue events instead, in per-thread buffers. Phase 6
+//! merges the buffers, sorts them by (target ID, source ID, sequence) and
+//! applies them in that order, so the result does not depend on how the
+//! work was split across threads.
+//!
+//! Each source numbers its own events from zero every tick, which makes the
+//! sort key unique. Commands use [`EntityId::NONE`] as their source and
+//! share one sequence, counted in log order.
+
+use crate::math::Vec2;
+use crate::units::{EntityId, UnitHandle};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventKind {
+    /// Create a unit. The target is [`EntityId::NONE`], so spawns apply
+    /// after every event on an existing entity.
+    Spawn { owner: u8, pos: Vec2 },
+    /// Remove a unit. Ignored if the unit is already gone.
+    Death { unit: UnitHandle },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub target: EntityId,
+    pub source: EntityId,
+    pub seq: u32,
+    pub kind: EventKind,
+}
+
+impl Event {
+    pub fn sort_key(&self) -> (EntityId, EntityId, u32) {
+        (self.target, self.source, self.seq)
+    }
+}
+
+/// Events queued during a tick, waiting for phase 6.
+#[derive(Clone, Debug, Default)]
+pub struct EventQueue {
+    events: Vec<Event>,
+}
+
+impl EventQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// Queues one event, from a serial phase.
+    pub fn push(&mut self, e: Event) {
+        self.events.push(e);
+    }
+
+    /// Merges the per-thread buffers a parallel phase produced, in any
+    /// order.
+    pub fn merge<I: IntoIterator<Item = Vec<Event>>>(&mut self, buffers: I) {
+        for mut b in buffers {
+            self.events.append(&mut b);
+        }
+    }
+
+    /// Sorts the queued events by (target, source, sequence) and moves them
+    /// into `out`, which is cleared first. The queue keeps its capacity.
+    pub fn drain_sorted_into(&mut self, out: &mut Vec<Event>) {
+        out.clear();
+        out.append(&mut self.events);
+        // Keys are unique, so an unstable sort gives one order.
+        out.sort_unstable_by_key(Event::sort_key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn death(target: u64, source: u64, seq: u32) -> Event {
+        Event {
+            target: EntityId(target),
+            source: EntityId(source),
+            seq,
+            kind: EventKind::Death {
+                unit: UnitHandle {
+                    index: target as u32,
+                    generation: 0,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn merge_order_does_not_matter() {
+        let all = [
+            death(3, 1, 0),
+            death(1, 2, 1),
+            death(1, 2, 0),
+            death(1, 0, 5),
+            death(2, 9, 0),
+            death(3, 0, 0),
+        ];
+        let mut expected = None;
+        // Split the events into buffers at every point, in both orders.
+        for split in 0..=all.len() {
+            for flip in [false, true] {
+                let (a, b) = all.split_at(split);
+                let (a, b) = if flip { (b, a) } else { (a, b) };
+                let mut q = EventQueue::new();
+                q.merge([a.to_vec(), b.to_vec()]);
+                let mut out = Vec::new();
+                q.drain_sorted_into(&mut out);
+                assert!(q.is_empty());
+                match &expected {
+                    None => expected = Some(out),
+                    Some(e) => assert_eq!(&out, e),
+                }
+            }
+        }
+        let keys: Vec<_> = expected
+            .unwrap()
+            .iter()
+            .map(|e| (e.target.0, e.source.0, e.seq))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (1, 0, 5),
+                (1, 2, 0),
+                (1, 2, 1),
+                (2, 9, 0),
+                (3, 0, 0),
+                (3, 1, 0)
+            ]
+        );
+    }
+}
