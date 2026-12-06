@@ -68,7 +68,7 @@ A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell 
 
 - **Unit table.** Each type has tier, layer, footprint, health, speed, turn rate, mass, energy, build time and weapons. Tests enforce the design rules on it: combat value per mass (√(health × DPS) / mass) rises about 1.3× at T2 and 1.7× at T3, anti-air cannot hit ground, and artillery and missiles outrange direct fire. [units.md](units.md) lists the values.
 - **Target acquisition.** Each armed unit rescans every 5 ticks, offset by its ID modulo 5, with a nearest-first ring search through the spatial grid. It keeps a target while it stays valid and in range, and breaks ties by entity ID.
-- **Weapon kinds.** Direct fire (straight, with linear lead), ballistic (analytic gravity arc, area damage), homing (turn-rate limited), bomb (released when the predicted landing point is on the target) and instant hit (optionally a sustained beam). Shells with a blast radius have a proximity fuse against aircraft, without which linear lead misses circling aircraft. Units do not check line of sight: terrain between shooter and target absorbs the shot.
+- **Weapon kinds.** Direct fire (straight, with linear lead), ballistic (analytic gravity arc, area damage), homing (turn-rate limited), bomb (released when the predicted landing point is on the target) and instant hit (optionally a sustained beam). Shells with a blast radius have a proximity fuse against aircraft, without which linear lead misses circling aircraft. Direct-fire and instant-hit weapons check a line of fire over the heightmap when acquiring, keeping and firing at a target (*pending*: see M10 in PLAN.md). Shots that miss can still hit terrain.
 - **Projectiles.** Their own dense storage without handles. Fired in phase 4, created in phase 6, so they first fly on the next tick. Phase 5 moves them and sweeps each step against unit bounding spheres through the spatial grid and against the heightmap, in parallel. Finished rows are removed by an order-keeping compaction.
 - **Instant-hit weapons.** Resolved in phase 4 when they fire. A ray is cast through the spatial grid and the heightmap, and the first enemy unit or terrain cell it meets takes the hit.
 - **Orders.** An attack group re-aims every 10 ticks when its target has moved more than 40 m. Aircraft chase their targets unless on a plain move order.
@@ -127,6 +127,12 @@ A save is the full simulation state serialised to a binary file, with its state 
 - **Replays.** A replay (`STRGRPLY`) holds a starting save, the start and end ticks, the low 32 bits of every tick's hash, the full 64-bit final hash, and the full command log, AI commands included. Playback runs no AI and no demo script, reports the first divergent tick, and keeps a snapshot every 600 ticks for seeking backwards.
 - **Sizes.** A save at 16,000 units on a 40 km map is 2.7 to 3.0 MB, written in 5 to 8 ms and loaded in about 340 ms, mostly rebuilding the navigation grid. Replays take 6 to 8 KB per game-minute.
 - **Cross-architecture check.** `replay-check` replays files headlessly and exits non-zero on divergence. CI records AI-only matches on x86-64 Linux, checks them on x86-64 Linux, ARM Linux and ARM macOS, and compares the final hashes. Locally, 9 replays (about 108,000 ticks) recorded on arm64 gave identical hashes under Rosetta on x86-64.
+
+## Graphics
+
+- **Models.** Built in Rust code from parametric parts (bevelled boxes, wedges, extrusions, cylinders), with UVs, so the repository holds no binary model files. Each unit and structure type has one mesh, shared by every player.
+- **Textures.** Generated procedurally at start-up into a shared atlas: base colour with panel lines, vents and wear, a normal map from the same height pattern, and a mask for the team colour. A material extension tints the masked texels with a per-player colour, so there is one material per player and no per-player mesh.
+- **Wrecks.** The unit's own mesh with a scorched material.
 
 ## Terrain and camera
 

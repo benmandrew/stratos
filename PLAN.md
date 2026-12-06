@@ -82,6 +82,49 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - [x] Replay playback in the client.
 - [x] CI job comparing replay hashes on x86 and ARM.
 
+## Next
+
+Work is paused. Resume in this order: M10, then M11, then M12. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
+
+## M10: Line of fire
+
+Fixes a bug the user reported: direct-fire units shoot at enemies behind ridges and hit the terrain. Partial, unreviewed work is committed on branch `line-of-fire` (worktree `.claude/worktrees/agent-ad4027a098f181302`): combat changes written, tests unfinished. Review it before building on it.
+
+- [ ] Direct-fire and instant-hit weapons (beams included) acquire or keep a target only with a clear line from muzzle to target over the heightmap, and check again before each shot. Ballistic, homing and bomb weapons are unaffected.
+- [ ] Bound the cost: a cheap ray-march at the heightmap's 10 m spacing with early exit, at most 8 candidates per weapon per rescan. Mean tick may rise by at most about 10% (`cargo run --release -p sim --example bench`).
+- [ ] Orders: an attack order on a blocked target moves until it has a clear line; attack-move stops only for clear targets; turrets wait.
+- [ ] Tests: target behind a ridge ignored until in the open; open target preferred to a nearer blocked one; attack order moves then fires; artillery still fires over; beams obey the rule; a held target that moves behind a ridge is dropped.
+- [ ] Docs: drop *pending* from the line-of-fire sentence in `docs/architecture.md`. Replays recorded before this change diverge, as expected.
+- [ ] Commit, fast-forward `main`, then rebase `m10-graphics` onto it.
+
+## M11: Graphics
+
+Art style as in `docs/game-design.md`; technical approach in `docs/architecture.md`, "Graphics". Partial, unreviewed scaffolding (gallery, frame benchmark, battle scene) is committed on branch `m10-graphics` (worktree `.claude/worktrees/agent-a404f2fa14f3e5b27`). Its baseline frame time was measured but not recorded; measure it again. Check every step with `--screenshot` images.
+
+- [ ] Foundations: procedural mesh builder (bevelled boxes, wedges, extrusions, cylinders, with normals and UVs) and a texture atlas generated at start-up (panel lines, vents, wear, normal map, team-colour mask), tinted per player through a material extension. `--gallery` shows every model with labels in several team colours; `--frame-bench N` reports mean and worst frame time.
+- [ ] Units (22 roster units and the commander), each with its own silhouette: engineers with crane arms, wheeled scouts, tracked tanks with a turret that grows by tier, long-barrelled artillery, twin-barrel anti-air, box-rack missile launchers, a two-legged assault walker, swept-wing fighters, bulky bombers, gunships with rotor pods, and a commander larger than any unit.
+- [ ] Turrets turn to face their target. No leg or track animation.
+- [ ] Structures: extractors over their deposits, finned generators, factories with bay doors, turrets, radar dishes, shield generator with its dome, long-range gun with a long barrel on a turntable. Construction sites, ghosts, shields, selection rings, health bars and fog keep working.
+- [ ] Terrain: grass, dirt, rock and snow blended by height and slope, with rock on steep ridge faces mapped so it does not smear. Keep the chunked LOD.
+- [ ] Effects and wrecks: muzzle flashes, explosions sized by blast radius, smoke from damaged units and fresh wrecks from a capped pool; wrecks drawn with the unit's own mesh, scorched.
+- [ ] Frame time at 16,000 units, before and after; add lower-detail meshes for distant units if needed. Strategic icons stay as they are.
+- [ ] Tests for the mesh builder (normals, UVs, index bounds, vertex budget) and texture generator (deterministic, mask coverage). Screenshots: gallery, base close-up, battle, strategic view.
+
+## M12: Polish
+
+The weaknesses logged below, most visible first.
+
+- [ ] Units overlap in crowds: stronger separation steering; idle units block moving ones.
+- [ ] Balance: energy runs far ahead of mass.
+- [ ] AI: normal against normal drags on or stalls; air scouts die early; no transports or ferry routes.
+- [ ] Interceptors miss turning aircraft (linear lead only).
+- [ ] Blips cannot be ordered as attack targets; a Direct shot gets radar spread when its target leaves vision.
+- [ ] HUD: economy text wraps; the opponents row overflows with 8 players; player counts include hidden enemies; selection rings show on units out of view.
+- [ ] Idle engineers left idle; wreck searches and idle long-range gun searches are linear scans.
+- [ ] Fog has blocky 40 m edges.
+- [ ] Demo: the default start shows little fighting and no strategic weapons; demo tuning is sensitive.
+- [ ] Saves and replays: a unit-table fingerprint so old replays are refused, not diverged; a crafted file can still make load panic; replay seek memory; HUD counts reset after load; recording overwrites one file.
+
 ## Log
 
 - **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.

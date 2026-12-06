@@ -43,6 +43,10 @@ The user makes the game-design decisions recorded here.
 - **AI opponents.** One AI personality first. It sees only what its own intel shows. Difficulty comes from resource multipliers and reaction delays. Distinct personalities (rusher, turtle, air-heavy) come later.
 - **Defeat.** When a commander dies, all of that player's units and structures are destroyed, leaving wrecks. Destruction starts after a short delay and is spread randomly over a window, so the base does not vanish in one tick. Defaults: a 3 s delay, then a 10 s window.
 
+- **Art style.** Clean sci-fi: simple low-poly models with hard edges, textured with panel lines, vents and light wear. Hulls are muted metal greys; the team colour is on trim, stripes and lights. Every unit and structure type has a distinct silhouette. Terrain blends grass, rock, dirt and snow by slope and height.
+- **Animation.** Turrets turn to face their target. Walker legs and tank tracks do not animate.
+- **Line of fire.** Direct-fire and instant-hit weapons need a clear line through the terrain to pick, keep or fire at a target. Artillery, missiles and bombs fire over terrain.
+
 ## Provisional
 
 Design calls Claude made while the user was away, for review.
@@ -65,7 +69,7 @@ Design calls Claude made while the user was away, for review.
 - **Vision and radar.** Every unit and structure has a vision radius, most a little beyond their direct-fire range. Scouts and air scouts see far, and the land scout carries a small radar. T1, T2 and T3 radar structures give increasing radar range at an energy upkeep.
 - **Radar fire.** Artillery and missiles firing at radar-only targets use 3× their normal spread.
 - **Remembered structures.** An enemy structure once seen stays on the player's map as a ghost with its last-known type, position and health, until vision shows it changed or gone.
-- **No line of sight.** Units fire at targets behind terrain, and the terrain absorbs the shot.
+- **Blocked targets.** A unit on an attack order whose target is blocked by terrain keeps moving until it has a clear line. Attack-move stops only for targets with a clear line. Turrets wait for a clear target.
 - **Difficulty.** Easy: 0.8× income, 2 s reaction delay. Normal: 1.0×, 1 s. Hard: 1.5×, 0.5 s. The multiplier applies to commander and structure income, not to reclaim.
 - **AI behaviour.** The AI sends waves from its rally point every 60 s once enough units wait (8 at first, up to 40), gathers them 1,200 m short of the objective, and attacks once 60% have arrived. Objectives are a seen enemy commander, else the nearest known enemy structure. From 15 minutes it may assault the enemy base instead, more often as the match goes on. It also defends its base, scouts, guards with fighters, and raids economies with bombers and gunships. Late in the match it builds 2 shields and 2 long-range guns.
 - **Unit stats.** Every unit's health, speed, costs, build time and weapons are provisional values chosen to fit the tier-efficiency and match-length decisions. They are listed in [units.md](units.md).
@@ -75,7 +79,6 @@ Design calls Claude made while the user was away, for review.
 - Costs, speeds and weapon stats for every unit.
 - Maps: hand-made, generated, or both.
 - Control scheme and UI layout.
-- Art style.
 
 ## Future work
 
