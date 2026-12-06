@@ -590,6 +590,26 @@ impl NavGrid {
         }
     }
 
+    /// Whether a route step is one the planner could make: its sector on
+    /// the grid, and a target cell inside the sector or a span along one
+    /// of the sector's own edges. Loading checks every stored step.
+    pub(crate) fn step_is_valid(&self, step: &RouteStep) -> bool {
+        if step.sector >= self.sector_count() {
+            return false;
+        }
+        match step.target {
+            FlowTarget::Cell(c) => {
+                let r = self.sector_rect(step.sector);
+                u32::from(c) % SECTOR < r.w && u32::from(c) / SECTOR < r.h
+            }
+            FlowTarget::Span { edge, lo, hi } => {
+                lo <= hi
+                    && u32::from(hi) <= SECTOR
+                    && self.sector_edges(step.sector).any(|(e, _)| e == edge)
+            }
+        }
+    }
+
     /// A cell's index within its sector, `y * 32 + x`.
     fn local(&self, cell: u32) -> usize {
         let (x, y) = (cell % self.cols, cell / self.cols);

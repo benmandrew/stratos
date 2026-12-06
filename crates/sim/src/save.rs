@@ -43,14 +43,17 @@ use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
 use crate::map::{MapInfo, generate_skirmish_map};
 use crate::math::{Vec2, Vec3};
-use crate::nav::{FlowTarget, NavGrid, Path, RouteStep};
+use crate::nav::{FlowTarget, MAX_CLEARANCE, NavGrid, Path, RouteStep};
 use crate::projectiles::{Projectiles, WeaponRef, WeaponSource};
-use crate::sim::{Sim, Stats};
+use crate::sim::{MAX_AREA_RADIUS_M, Sim, Stats};
 use crate::slots::{Slot, SlotTable};
 use crate::structure_types::{STRUCTURE_TYPES, StructureType, StructureTypeId};
 use crate::structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
 use crate::unit_types::{Layer, UNIT_TYPES, UnitType, UnitTypeId};
-use crate::units::{Combat, EntityId, MoveState, Order, Target, UnitHandle, Units, WeaponState};
+use crate::units::{
+    Combat, EntityId, MoveState, NO_ROUTE, Order, Target, UnitHandle, Units, WeaponState,
+    move_flags,
+};
 use crate::view::BlipKey;
 use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 
@@ -137,9 +140,10 @@ impl MapSpec {
     }
 
     /// Whether the spec is one [`build`](Self::build) accepts, so that a
-    /// corrupt file cannot make it panic or allocate without bound.
+    /// corrupt file cannot make it panic or allocate more than a 40 km
+    /// map.
     fn is_sane(&self) -> bool {
-        let side = |n: u32| (2..=8_001).contains(&n);
+        let side = |n: u32| (2..=4_001).contains(&n);
         match *self {
             Self::Skirmish {
                 samples, players, ..
@@ -360,6 +364,17 @@ impl Sim {
     /// Loads a save file. If `reuse` is given and has the same map, its
     /// heightmap and map info are shared instead of generated again.
     pub fn load(bytes: &[u8], reuse: Option<&Sim>) -> Result<(Sim, SaveInfo), LoadError> {
+        Self::load_with(bytes, reuse, true)
+    }
+
+    /// As [`load`](Self::load); `check_hash` false skips the final hash
+    /// check, as if the file had been crafted with a matching hash.
+    /// Tests use it to reach validation with altered state.
+    pub(crate) fn load_with(
+        bytes: &[u8],
+        reuse: Option<&Sim>,
+        check_hash: bool,
+    ) -> Result<(Sim, SaveInfo), LoadError> {
         let body = unframe(bytes, SAVE_MAGIC, SAVE_VERSION)?;
         let mut r = Reader::new(body);
         let info = SaveInfo::get(&mut r)?;
@@ -426,13 +441,14 @@ impl Sim {
         sim.validate().map_err(LoadError::Invalid)?;
         let footprints = sim.structures.footprint.clone();
         sim.nav = NavGrid::with_structures(&sim.heightmap, &footprints);
+        sim.validate_routes().map_err(LoadError::Invalid)?;
         sim.check_invariants().map_err(LoadError::Invalid)?;
         sim.rebuild_structure_grid();
         let u = &sim.units;
         sim.spatial.rebuild(&u.prev_pos, &u.unit_type, &u.owner);
 
         let computed = sim.state_hash();
-        if computed != stored_hash {
+        if check_hash && computed != stored_hash {
             return Err(LoadError::Hash {
                 stored: stored_hash,
                 computed,
@@ -448,6 +464,7 @@ impl Sim {
         let unit = |t: UnitTypeId| t.get().is_some();
         let structure = |t: StructureTypeId| t.get().is_some();
         let player = |p: u8| usize::from(p) < MAX_PLAYERS;
+        let in_map = |p: Vec2| p.is_finite() && self.heightmap.clamp(p) == p;
         let (cols, rows) = (self.heightmap.cols() - 1, self.heightmap.rows() - 1);
         let on_map = |f: &Footprint| {
             f.w > 0
@@ -460,14 +477,42 @@ impl Sim {
         if !u.owner.iter().all(|&o| player(o)) {
             return Err("a unit has an unknown owner".into());
         }
+        // Only land units follow routes; aircraft steer straight.
+        let known = move_flags::NEED_ROUTE | move_flags::DIRECT | move_flags::CHECK_LINE;
+        for (i, m) in u.mv.iter().enumerate() {
+            let air = u.unit_type[i].def().layer == Layer::Air;
+            if m.flags & !known != 0 || (air && (m.flags != 0 || m.route != NO_ROUTE)) {
+                return Err(format!("row {i} has move state {m:?}"));
+            }
+        }
         for w in &u.work {
+            if w.goal.is_some_and(|g| !in_map(g)) {
+                return Err(format!("an engineer heads for {:?}", w.goal));
+            }
             for j in &w.jobs {
-                if let Job::Build { stype, footprint } = j
-                    && (!structure(*stype) || !on_map(footprint))
-                {
-                    return Err(format!("an engineer builds {stype:?} on {footprint:?}"));
+                let ok = match *j {
+                    Job::Build { stype, footprint } => structure(stype) && on_map(&footprint),
+                    Job::AreaReclaim { centre, radius, .. } => {
+                        in_map(centre) && (0.0..=MAX_AREA_RADIUS_M).contains(&radius)
+                    }
+                    Job::PatrolReclaim { a, b, .. } => in_map(a) && in_map(b),
+                    Job::Repair(_) | Job::Reclaim(_) => true,
+                };
+                if !ok {
+                    return Err(format!("an engineer has job {j:?}"));
                 }
             }
+        }
+        // Every ID was issued before the counter reached its value.
+        let ids =
+            u.id.iter()
+                .chain(&self.structures.id)
+                .chain(&self.wrecks.id);
+        if ids
+            .chain(&self.projectiles.id)
+            .any(|id| id.0 >= self.next_entity_id)
+        {
+            return Err(format!("an entity ID is past {}", self.next_entity_id));
         }
         let s = &self.structures;
         s.slots.check(&s.slot)?;
@@ -490,8 +535,12 @@ impl Sim {
             if !structure(s.stype[j]) || !player(s.owner[j]) || !on_map(&s.footprint[j]) {
                 return Err(format!("structure {j} is not valid"));
             }
-            if s.factory[j].current.is_some_and(|t| !unit(t)) {
-                return Err(format!("factory {j} builds an unknown type"));
+            let f = &s.factory[j];
+            if f.current.is_some_and(|t| !unit(t))
+                || !(0.0..=1.0).contains(&f.progress)
+                || f.rally.is_some_and(|r| !in_map(r))
+            {
+                return Err(format!("factory {j} is not valid: {f:?}"));
             }
         }
         // Structures may not overlap: the navigation grid holds one flag
@@ -508,9 +557,16 @@ impl Sim {
                 return Err(format!("factory group {} is not valid", g.id));
             }
         }
-        for g in &self.groups.list {
-            if !player(g.owner) {
-                return Err(format!("group {} has an unknown owner", g.id));
+        let gs = &self.groups;
+        if gs.list.windows(2).any(|w| w[0].id >= w[1].id)
+            || gs.list.last().is_some_and(|g| g.id >= gs.next_id)
+        {
+            return Err("groups are not sorted by issued ID".into());
+        }
+        for g in &gs.list {
+            if !player(g.owner) || !in_map(g.goal) || !g.heading.is_finite() || !g.speed.is_finite()
+            {
+                return Err(format!("group {} is not valid", g.id));
             }
         }
         let p = &self.projectiles;
@@ -563,8 +619,13 @@ impl Sim {
         for e in &self.events.events {
             let ok = match &e.kind {
                 EventKind::Spawn {
-                    owner, unit_type, ..
-                } => player(*owner) && unit(*unit_type),
+                    owner,
+                    unit_type,
+                    pos,
+                    rally,
+                } => {
+                    player(*owner) && unit(*unit_type) && in_map(*pos) && rally.is_none_or(&in_map)
+                }
                 EventKind::SpawnProjectile(p) => player(p.owner) && p.weapon.get().is_some(),
                 EventKind::PlaceStructure {
                     owner,
@@ -576,6 +637,29 @@ impl Sim {
             };
             if !ok {
                 return Err(format!("a queued event is not valid: {e:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Sim {
+    /// Checks every stored route against the navigation grid: a land
+    /// clearance class, sectors on the grid, and steps the planner could
+    /// have made. Flow fields index sectors and cells by them.
+    fn validate_routes(&self) -> Result<(), String> {
+        for g in &self.groups.list {
+            for r in &g.routes {
+                let ok = (1..=MAX_CLEARANCE).contains(&r.class)
+                    && r.sector < self.nav.sector_count()
+                    && r.path.as_ref().is_none_or(|p| {
+                        p.goal.is_finite()
+                            && self.heightmap.clamp(p.goal) == p.goal
+                            && p.steps.iter().all(|s| self.nav.step_is_valid(s))
+                    });
+                if !ok {
+                    return Err(format!("group {} has an unusable route {r:?}", g.id));
+                }
             }
         }
         Ok(())
@@ -1043,6 +1127,65 @@ mod tests {
         sim
     }
 
+    /// [`small_match`] with an economy: each commander builds a generator
+    /// and storage, and each factory repeats a queue of engineers that
+    /// gather at a rally point.
+    fn economy_match(ticks: u32) -> Sim {
+        let mut sim = small_match(3);
+        let starts = sim.map_info().starts.clone();
+        for p in 0..2u8 {
+            let s = starts[usize::from(p)];
+            let units = vec![UnitHandle {
+                index: u32::from(p),
+                generation: 0,
+            }];
+            let factories = vec![StructureHandle {
+                index: u32::from(p),
+                generation: 0,
+            }];
+            let kinds = [
+                CommandKind::Build {
+                    units: units.clone(),
+                    structure_type: StructureTypeId::ENERGY_GENERATOR_T1,
+                    pos: s + Vec2::new(80.0, 0.0),
+                    queue: false,
+                },
+                CommandKind::Build {
+                    units,
+                    structure_type: StructureTypeId::MASS_STORAGE,
+                    pos: s + Vec2::new(-80.0, 0.0),
+                    queue: true,
+                },
+                CommandKind::QueueUnits {
+                    factories: factories.clone(),
+                    unit_type: UnitTypeId::ENGINEER_T1,
+                    count: 2,
+                },
+                CommandKind::SetRepeat {
+                    factories: factories.clone(),
+                    repeat: true,
+                },
+                CommandKind::SetRally {
+                    structures: factories,
+                    pos: s + Vec2::new(0.0, 260.0),
+                },
+            ];
+            for (k, kind) in kinds.into_iter().enumerate() {
+                sim.insert_command(Command {
+                    tick: 4,
+                    player: p,
+                    seq: 1_000 + k as u32,
+                    kind,
+                })
+                .unwrap();
+            }
+        }
+        for _ in 3..ticks {
+            sim.tick();
+        }
+        sim
+    }
+
     fn reframe(body: &[u8]) -> Vec<u8> {
         frame(SAVE_MAGIC, SAVE_VERSION, body)
     }
@@ -1167,6 +1310,154 @@ mod tests {
         let at = c.len() - 200;
         c[at] ^= 1;
         assert!(load(&reframe(&c)).is_err());
+    }
+
+    /// Changes `body` in 1 to 4 places, each a flipped byte, a byte set to
+    /// 0 or 255, or a small or large `u32` written over 4 bytes, so that
+    /// lengths, counts, indices and tags are hit as well as values.
+    fn mutate(body: &mut [u8], seed: u64) {
+        let r = |k: u64| crate::rng::rand_u64(seed, 0, k, 7);
+        for k in 0..1 + r(0) % 4 {
+            let at = (r(4 * k + 1) % body.len() as u64) as usize;
+            let v = r(4 * k + 2);
+            let word = match r(4 * k + 3) % 4 {
+                0 => {
+                    body[at] ^= (v as u8).max(1);
+                    continue;
+                }
+                1 => {
+                    body[at] = if v & 1 == 0 { 0 } else { 0xFF };
+                    continue;
+                }
+                2 => (v % 64) as u32,
+                _ => [u32::MAX, u32::MAX / 2, 1 << 20, 1 << 31][(v % 4) as usize],
+            };
+            let end = (at + 4).min(body.len());
+            body[at..end].copy_from_slice(&word.to_le_bytes()[..end - at]);
+        }
+    }
+
+    /// Runs `f` and reports whether it panicked, without printing the
+    /// panic.
+    fn panics(f: impl FnOnce()) -> bool {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
+    }
+
+    /// Saves to mutate: a fight at several ticks, a raw map, and an
+    /// economy with engineers and factories at work. Also the fight's
+    /// simulation, whose map loads may share.
+    fn mutation_inputs(info: &SaveInfo) -> (Sim, Vec<Vec<u8>>) {
+        let mut sim = small_match(0);
+        let mut files = Vec::new();
+        for t in [0, 3, 40, 150, 320] {
+            while sim.current_tick() < t {
+                sim.tick();
+            }
+            files.push(sim.save(info));
+        }
+        let mut raw = Sim::new(3, Arc::new(Heightmap::generate_test_map(3, 65, 81)));
+        raw.tick();
+        files.push(raw.save(info));
+        let mut eco = economy_match(0);
+        for t in [200, 700] {
+            while eco.current_tick() < t {
+                eco.tick();
+            }
+            files.push(eco.save(info));
+        }
+        (sim, files)
+    }
+
+    /// Mutated saves with a recomputed checksum load or are refused, and
+    /// never panic, even with the hash check off, as for a file crafted
+    /// with a matching hash. Those that load run on for a few ticks
+    /// without panicking.
+    #[test]
+    fn mutated_saves_never_panic() {
+        let info = SaveInfo {
+            label: "mutated".into(),
+            controllers: vec![Controller::Human, Controller::Ai { level: 1 }],
+        };
+        let (sim, files) = mutation_inputs(&info);
+        let mut failed = Vec::new();
+        let (mut loaded, mut refused) = (0, 0);
+        for seed in 0..3_000u64 {
+            let file = &files[(seed % files.len() as u64) as usize];
+            let mut body = file[HEADER_LEN..file.len() - 8].to_vec();
+            mutate(&mut body, seed);
+            let crafted = reframe(&body);
+            let reuse = (seed % 3 != 0).then_some(&sim);
+            let mut ok = false;
+            if panics(|| {
+                if let Ok((mut s, _)) = Sim::load_with(&crafted, reuse, false) {
+                    ok = true;
+                    for _ in 0..5 {
+                        s.tick();
+                    }
+                    s.save(&info);
+                }
+            }) {
+                failed.push(seed);
+            } else if ok {
+                loaded += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(failed.is_empty(), "seeds that panicked: {failed:?}");
+        assert!(loaded > 100 && refused > 1_000, "{loaded} {refused}");
+    }
+
+    /// Mutated replays with a recomputed checksum are refused or play,
+    /// seek and run to the end without panicking.
+    #[test]
+    fn mutated_replays_never_panic() {
+        use crate::replay::{Playback, REPLAY_MAGIC, REPLAY_VERSION, Recorder, Replay};
+        let mut sim = small_match(0);
+        for _ in 0..60 {
+            sim.tick();
+        }
+        let mut rec = Recorder::new(&sim, &SaveInfo::default());
+        for _ in 0..120 {
+            let h = sim.tick();
+            rec.record(&sim, h);
+        }
+        let bytes = rec.replay(&sim).to_bytes();
+        let body = &bytes[HEADER_LEN..bytes.len() - 8];
+        // Mutate past the starting save, which `mutated_saves_never_panic`
+        // covers.
+        let start_len = 4 + u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+        let mut failed = Vec::new();
+        let mut played = 0;
+        for seed in 0..600u64 {
+            let mut b = body.to_vec();
+            if seed % 4 == 0 {
+                mutate(&mut b, seed);
+            } else {
+                mutate(&mut b[start_len - 4..], seed);
+            }
+            let crafted = frame(REPLAY_MAGIC, REPLAY_VERSION, &b);
+            if panics(|| {
+                let Ok(r) = Replay::from_bytes(&crafted) else {
+                    return;
+                };
+                let (start, end) = (r.start_tick, r.end_tick);
+                let Ok(mut p) = Playback::with_snapshots(r, 40) else {
+                    return;
+                };
+                played += 1;
+                for _ in 0..50 {
+                    p.step();
+                }
+                let _ = p.seek(start + (end - start) / 3);
+                let _ = p.seek(start);
+                p.run_to_end();
+            }) {
+                failed.push(seed);
+            }
+        }
+        assert!(failed.is_empty(), "seeds that panicked: {failed:?}");
+        assert!(played > 100, "{played}");
     }
 
     #[test]
