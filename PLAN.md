@@ -21,9 +21,10 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M2: Minimal Bevy viewer
 
-- [ ] `client` crate: terrain mesh, units as instanced placeholder meshes, interpolation between ticks.
-- [ ] Camera with continuous zoom, and icons past the strategic-zoom threshold.
-- [ ] Selection and move orders through the command log.
+- [x] `client` crate: terrain mesh, units as instanced placeholder meshes, interpolation between ticks.
+- [x] Camera with continuous zoom, and icons past the strategic-zoom threshold.
+- [x] Selection and move orders through the command log.
+- [x] Scripted two-player demo that starts mid-game: `cargo run --release -p client`.
 
 ## M3: Movement
 
