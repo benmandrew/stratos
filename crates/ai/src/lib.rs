@@ -1,4 +1,4 @@
-//! AI opponents for Strategos.
+//! AI opponents for Stratos.
 //!
 //! An AI player sees the match only through a [`Snapshot`]: an owned copy
 //! of its [`PlayerView`](sim::PlayerView), filtered through its own intel,

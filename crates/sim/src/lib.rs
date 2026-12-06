@@ -1,4 +1,4 @@
-//! Headless, deterministic simulation for Strategos.
+//! Headless, deterministic simulation for Stratos.
 //!
 //! The same seed, heightmap and command log give the same state, and the
 //! same per-tick hash, on every platform and thread count. See

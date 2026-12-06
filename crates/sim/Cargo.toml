@@ -3,7 +3,7 @@ name = "sim"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Headless, deterministic simulation for Strategos."
+description = "Headless, deterministic simulation for Stratos."
 publish = false
 
 [dependencies]

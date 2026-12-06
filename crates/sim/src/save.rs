@@ -164,7 +164,7 @@ impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(e) => write!(f, "cannot read the file: {e}"),
-            Self::NotASave => write!(f, "not a Strategos file of the expected kind"),
+            Self::NotASave => write!(f, "not a Stratos file of the expected kind"),
             Self::Version { found, expected } => write!(
                 f,
                 "format version {found}, but this build reads version {expected}"

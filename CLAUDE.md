@@ -1,4 +1,4 @@
-# Strategos
+# Stratos
 
 Single-player real-time strategy game against AI opponents, in the style of Supreme Commander: Forged Alliance. The design is under discussion.
 

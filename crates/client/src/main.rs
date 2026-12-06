@@ -1,4 +1,4 @@
-//! Strategos viewer: a minimal Bevy client that drives the simulation at
+//! Stratos viewer: a minimal Bevy client that drives the simulation at
 //! 10 Hz. It shows a scripted two-player match, or runs a skirmish
 //! against AI players. It records every match to a replay file, plays
 //! replays back, and saves and loads games.
@@ -700,7 +700,7 @@ impl Game {
         SaveInfo {
             label: self
                 .title(self.human())
-                .trim_start_matches("Strategos - ")
+                .trim_start_matches("Stratos - ")
                 .to_owned(),
             controllers: self.controllers(),
         }
@@ -804,15 +804,15 @@ impl Game {
     /// The HUD's title.
     pub fn title(&self, control: Option<u8>) -> String {
         match (&self.driver, control) {
-            (Driver::Demo(_), Some(_)) => "Strategos - blue against the scripted red player".into(),
-            (Driver::Demo(_), None) => "Strategos - scripted demo".into(),
+            (Driver::Demo(_), Some(_)) => "Stratos - blue against the scripted red player".into(),
+            (Driver::Demo(_), None) => "Stratos - scripted demo".into(),
             (Driver::Ai(_), Some(_)) => format!(
-                "Strategos - skirmish against {} AI player{}",
+                "Stratos - skirmish against {} AI player{}",
                 self.players - 1,
                 if self.players > 2 { "s" } else { "" }
             ),
-            (Driver::Ai(_), None) => format!("Strategos - {} AI players", self.players),
-            (Driver::Replay(p), _) => format!("Strategos - replay: {}", p.info().label),
+            (Driver::Ai(_), None) => format!("Stratos - {} AI players", self.players),
+            (Driver::Replay(p), _) => format!("Stratos - replay: {}", p.info().label),
         }
     }
 
@@ -1099,7 +1099,7 @@ fn main() -> AppExit {
     } else {
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Strategos".into(),
+                title: "Stratos".into(),
                 resolution: WindowResolution::new(VIEW_SIZE.x, VIEW_SIZE.y),
                 ..default()
             }),
@@ -1368,10 +1368,8 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "needs a release build")]
     fn recorded_demo_plays_back() {
-        let path = std::env::temp_dir().join(format!(
-            "strategos-client-test-{}.replay",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("stratos-client-test-{}.replay", std::process::id()));
         let mut a = Game::demo();
         a.kinds[0] = PlayerKind::Human;
         a.record_to(path.clone());
