@@ -47,6 +47,13 @@ The user makes the game-design decisions recorded here.
 
 Design calls Claude made while the user was away, for review.
 
+- **No friendly fire.** Direct hits pass through friendly units, and area damage hits enemy units only.
+- **Wreck value.** A wreck holds 80% of the unit's mass cost.
+- **Orders.** *Move* fires at will while moving. *Attack-move* stops at weapon range to fight enemies met on the way, then continues. *Attack* targets one unit.
+- **Target choice.** A unit keeps its current target while it stays valid and in range; otherwise it picks the nearest enemy its weapons can hit.
+- **No line of sight.** Units fire at targets behind terrain, and the terrain absorbs the shot.
+- **Unit stats.** Every unit's health, speed, costs, build time and weapons are provisional values chosen to fit the tier-efficiency and match-length decisions. They are listed in [units.md](units.md).
+
 ## Open
 
 - Costs, speeds and weapon stats for every unit.

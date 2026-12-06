@@ -2,14 +2,16 @@
 //! The streams include stale and invented handles, other players' units,
 //! unknown unit types, points outside the map and non-finite numbers.
 //! Structures come and go under moving units, and some move targets lie
-//! inside a closed box of structures, so they cannot be reached.
+//! inside a closed box of structures, so they cannot be reached. Units of
+//! every roster type fight each other; attack orders name stale, invented,
+//! own and other players' units.
 
 use std::sync::Arc;
 
 use proptest::prelude::*;
 use sim::{Command, CommandKind, Heightmap, Sim, StructureHandle, UnitHandle, UnitTypeId, Vec2};
 
-const TICKS: u32 = 40;
+const TICKS: u32 = 80;
 const MAP_SAMPLES: u32 = 33;
 
 fn coord() -> impl Strategy<Value = f32> {
@@ -44,12 +46,16 @@ fn structure_handle() -> impl Strategy<Value = StructureHandle> {
 
 fn kind() -> impl Strategy<Value = CommandKind> {
     prop_oneof![
-        3 => (point(), 0u8..6).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+        3 => (point(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
             unit_type: UnitTypeId(t),
         }),
         4 => (prop::collection::vec(handle(), 0..12), target())
             .prop_map(|(units, target)| CommandKind::Move { units, target }),
+        2 => (prop::collection::vec(handle(), 0..12), target())
+            .prop_map(|(units, target)| CommandKind::AttackMove { units, target }),
+        2 => (prop::collection::vec(handle(), 0..12), handle())
+            .prop_map(|(units, target)| CommandKind::Attack { units, target }),
         1 => prop::collection::vec(handle(), 0..4)
             .prop_map(|units| CommandKind::DebugKill { units }),
         1 => (point(), (coord(), coord())).prop_map(|(pos, (w, h))| {
@@ -120,8 +126,8 @@ proptest! {
             prop_assert_eq!(hash, b.tick());
         }
 
-        // Every finite spawn of a known type applies; deaths cannot exceed
-        // kill requests.
+        // Every finite spawn of a known type applies, and every death
+        // leaves a wreck.
         let spawns = cmds
             .iter()
             .filter(|c| matches!(
@@ -130,16 +136,9 @@ proptest! {
                     if pos.is_finite() && unit_type.get().is_some()
             ))
             .count() as u64;
-        let kill_requests: usize = cmds
-            .iter()
-            .map(|c| match &c.kind {
-                CommandKind::DebugKill { units } => units.len(),
-                _ => 0,
-            })
-            .sum();
         let stats = a.stats();
         prop_assert_eq!(stats.spawned, spawns);
-        prop_assert!(stats.died <= kill_requests as u64);
+        prop_assert_eq!(a.wrecks().len() as u64, stats.died);
         prop_assert_eq!(a.units().len() as u64, stats.spawned - stats.died);
         prop_assert!(stats.structures_placed >= 4, "the box was placed");
     }

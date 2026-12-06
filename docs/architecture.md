@@ -8,6 +8,8 @@ The simulation is a headless Rust crate with no rendering dependencies. The clie
 
 The client is a Bevy application. It owns the window, input, UI, audio, assets and terrain rendering. Units, projectiles and strategic icons start as one Bevy entity each, and move to a custom instanced render path if profiling shows the sync cost. On that path the simulation uploads the previous and current snapshot (position and heading per unit) once per tick, and the vertex shader interpolates between them.
 
+The client's `--screenshot PATH` renders offscreen to a 1,600 × 900 image with no window, so visual checks work while the display is locked.
+
 ## Determinism
 
 The same seed and command log give the same state on every platform.
@@ -41,7 +43,7 @@ Each entity kind (unit, structure, projectile) has its own dense *structure-of-a
 
 ## Hash
 
-FNV-1a 64 over a little-endian byte stream: seed, tick, heightmap digest, next entity ID, spawn and death counts, every dense row, the slot generations and the free list. The command log is input, so it is not hashed. At 16,000 units (`cargo run --release -p sim --example bench`) the tick mean is 1.47 ms on 8 threads and 1.67 ms on 1, so most of it is serial; the byte-by-byte hash is the likely cause, not yet profiled.
+A word-wise 64-bit hash. Each component column is cut into 2,048-row chunks, the chunks are hashed in parallel, and the chunk digests are combined in a fixed order, so the result does not depend on thread count. The hash covers seed, tick, heightmap digest, entity counters, every dense row of units, structures, projectiles and wrecks, the slot generations and the free lists. The command log is input, and beams and impacts are per-tick output, so none of them is hashed. At 16,000 units in combat the hash takes 1.6 ms of a 4.8 ms tick.
 
 ## Parallelism
 
@@ -64,11 +66,15 @@ A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell 
 
 ## Combat
 
-- **Target acquisition.** Each unit rescans every 5 ticks, offset by its ID modulo 5, through the spatial grid.
-- **Projectiles.** Their own dense storage. Flight paths are analytic per projectile type. Hit tests sweep a segment against unit bounding spheres, and sample the heightmap for terrain hits.
-- **Instant-hit weapons.** Resolved in phase 4 when they fire. A ray is cast through the spatial grid and the heightmap, and the first unit or terrain cell it meets takes the hit. A weapon definition can repeat the ray every tick for a sustained beam.
+- **Unit table.** Each type has tier, layer, footprint, health, speed, turn rate, mass, energy, build time and weapons. Tests enforce the design rules on it: combat value per mass (√(health × DPS) / mass) rises about 1.3× at T2 and 1.7× at T3, anti-air cannot hit ground, and artillery and missiles outrange direct fire. [units.md](units.md) lists the values.
+- **Target acquisition.** Each armed unit rescans every 5 ticks, offset by its ID modulo 5, with a nearest-first ring search through the spatial grid. It keeps a target while it stays valid and in range, and breaks ties by entity ID.
+- **Weapon kinds.** Direct fire (straight, with linear lead), ballistic (analytic gravity arc, area damage), homing (turn-rate limited), bomb (released when the predicted landing point is on the target) and instant hit (optionally a sustained beam). Shells with a blast radius have a proximity fuse against aircraft, without which linear lead misses circling aircraft. Units do not check line of sight: terrain between shooter and target absorbs the shot.
+- **Projectiles.** Their own dense storage without handles. Fired in phase 4, created in phase 6, so they first fly on the next tick. Phase 5 moves them and sweeps each step against unit bounding spheres through the spatial grid and against the heightmap, in parallel. Finished rows are removed by an order-keeping compaction.
+- **Instant-hit weapons.** Resolved in phase 4 when they fire. A ray is cast through the spatial grid and the heightmap, and the first enemy unit or terrain cell it meets takes the hit.
+- **Orders.** An attack group re-aims every 10 ticks when its target has moved more than 40 m. Aircraft chase their targets unless on a plain move order.
 - **Shields.** Each shield generator carries a shield with a radius and a hit-point pool, registered in a shield layer of the spatial grid. Projectile hit tests and instant-hit rays test shield spheres before units, and a projectile fired from inside a shield passes out through it. A shield whose pool reaches zero drops, and recharges after a delay.
-- **Damage.** Queued as events and resolved in phase 6.
+- **Damage.** Queued as events and resolved in phase 6. A unit at zero health dies there and leaves a wreck.
+- **Cost.** At 16,000 units in two opposing forces, with up to 4,373 projectiles in flight, the mean tick is 4.8 ms on 8 threads and the worst 51 ms (`cargo run --release -p sim --example bench`). The worst tick is the route planner when many orders arrive at once.
 
 ## Wrecks
 

@@ -7,6 +7,7 @@
 
 mod camera;
 mod demo;
+mod fx;
 mod hud;
 mod overlay;
 mod select;
@@ -18,10 +19,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bevy::app::ScheduleRunnerPlugin;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-use bevy::window::WindowResolution;
+use bevy::window::{ExitCondition, WindowResolution};
+use bevy::winit::WinitPlugin;
 use sim::{Heightmap, PhaseTimings, Sim};
 
 use crate::demo::Demo;
@@ -37,6 +40,8 @@ const DEFAULT_START_TICK: u32 = 3_000;
 const TICK_TIME_WINDOW: usize = 100;
 /// Frames to wait before taking a `--screenshot`.
 const SCREENSHOT_DELAY_FRAMES: u32 = 30;
+/// Size of the window, and of the offscreen image `--screenshot` renders.
+pub const VIEW_SIZE: UVec2 = UVec2::new(1600, 900);
 
 /// Which view to start in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +79,9 @@ Usage: client [--start-tick N] [--zoom strategic|close] [--select METRES]
   --overlay LIST     Start with debug overlays on: a comma-separated list
                      of blocked, sectors and flow, or all. F1, F2 and F3
                      toggle them while running.
-  --screenshot PATH  Save a screenshot to PATH a few frames after start,
-                     then exit.
+  --screenshot PATH  Render offscreen, with no window, and save the view to
+                     PATH as a PNG a few frames after start, then exit.
+                     Works while the display is locked or asleep.
   --headless N       Run the demo to tick N without a window, printing
                      statistics every 300 ticks.";
 
@@ -168,9 +174,9 @@ impl Game {
 
     /// Mean time per simulation phase over the last [`TICK_TIME_WINDOW`]
     /// ticks, in the order of [`PhaseTimings::NAMES`].
-    pub fn mean_phases(&self) -> [Duration; 7] {
+    pub fn mean_phases(&self) -> [Duration; PhaseTimings::COUNT] {
         let n = self.recent_phases.len().max(1) as u32;
-        let mut sum = [Duration::ZERO; 7];
+        let mut sum = [Duration::ZERO; PhaseTimings::COUNT];
         for t in &self.recent_phases {
             for (s, d) in sum.iter_mut().zip(t.as_array()) {
                 *s += d;
@@ -230,31 +236,48 @@ fn main() -> AppExit {
     game.recent_phases.clear();
 
     let mut app = App::new();
-    app.add_plugins((
+    // `--screenshot` renders the camera into an image instead of a window,
+    // so it works without a display. Winit is left out, and a plain loop
+    // runs the schedule at 60 Hz.
+    let plugins = if options.screenshot.is_some() {
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<WinitPlugin>()
+    } else {
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Strategos".into(),
-                resolution: WindowResolution::new(1600, 900),
+                resolution: WindowResolution::new(VIEW_SIZE.x, VIEW_SIZE.y),
                 ..default()
             }),
             ..default()
-        }),
-        FrameTimeDiagnosticsPlugin::default(),
-    ))
-    .insert_resource(ClearColor(Color::srgb(0.08, 0.09, 0.11)))
-    .insert_resource(Time::<Fixed>::from_hz(f64::from(sim::TICK_RATE_HZ)))
-    .insert_resource(game)
-    .insert_resource(options.clone())
-    .insert_resource(options.overlays)
-    .add_systems(FixedUpdate, run_tick)
-    .add_plugins((
-        terrain::TerrainPlugin,
-        camera::CameraPlugin,
-        view::ViewPlugin,
-        select::SelectPlugin,
-        overlay::OverlayPlugin,
-        hud::HudPlugin,
-    ));
+        })
+    };
+    app.add_plugins((plugins, FrameTimeDiagnosticsPlugin::default()));
+    if options.screenshot.is_some() {
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )));
+    }
+    app.insert_resource(ClearColor(Color::srgb(0.08, 0.09, 0.11)))
+        .insert_resource(Time::<Fixed>::from_hz(f64::from(sim::TICK_RATE_HZ)))
+        .insert_resource(game)
+        .insert_resource(options.clone())
+        .insert_resource(options.overlays)
+        .add_systems(FixedUpdate, run_tick)
+        .add_plugins((
+            terrain::TerrainPlugin,
+            camera::CameraPlugin,
+            view::ViewPlugin,
+            select::SelectPlugin,
+            overlay::OverlayPlugin,
+            hud::HudPlugin,
+            fx::FxPlugin,
+        ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);
     }
@@ -282,10 +305,12 @@ fn run_headless(game: &mut Game, end: u32) {
             let s = &game.demo.stats;
             println!(
                 "tick {tick:5}: units {counts:?}, in field {field:?}, in contact {}, \
-                 lost {:?}, waves {:?}, mean tick {:.2?}",
+                 lost {:?}, waves {:?}, projectiles {}, wrecks {}, mean tick {:.2?}",
                 s.in_contact,
                 s.losses,
                 s.waves,
+                game.sim.projectiles().len(),
+                game.sim.wrecks().len(),
                 game.mean_tick()
             );
         }
@@ -301,8 +326,13 @@ fn run_tick(mut game: ResMut<Game>) {
     game.step();
 }
 
-/// Saves one screenshot a few frames after start, then exits.
-fn take_screenshot(mut commands: Commands, options: Res<Options>, mut frames: Local<u32>) {
+/// Saves the offscreen image a few frames after start, then exits.
+fn take_screenshot(
+    mut commands: Commands,
+    options: Res<Options>,
+    target: Res<camera::OffscreenTarget>,
+    mut frames: Local<u32>,
+) {
     *frames += 1;
     if *frames != SCREENSHOT_DELAY_FRAMES {
         return;
@@ -311,7 +341,7 @@ fn take_screenshot(mut commands: Commands, options: Res<Options>, mut frames: Lo
         return;
     };
     let mut save = save_to_disk(path.clone());
-    commands.spawn(Screenshot::primary_window()).observe(
+    commands.spawn(Screenshot::image(target.0.clone())).observe(
         move |captured: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
             save(captured);
             println!("screenshot: {}", path.display());

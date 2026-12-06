@@ -1,0 +1,344 @@
+//! Combat scenarios on small maps: each weapon kind hits what it should,
+//! terrain blocks fire, area damage and shots spare friendly units,
+//! anti-air ignores ground units, orders engage, and deaths leave wrecks.
+
+use std::sync::Arc;
+
+use sim::heightmap::METRES_PER_UNIT;
+use sim::{
+    Command, CommandKind, Heightmap, Order, Sim, TICK_RATE_HZ, UnitHandle, UnitTypeId, Vec2,
+};
+
+/// 1 km square, 10 m between samples.
+const SAMPLES: u32 = 101;
+
+struct Scene {
+    sim: Sim,
+    handles: Vec<UnitHandle>,
+    types: Vec<UnitTypeId>,
+}
+
+impl Scene {
+    /// Spawns `units`, as (player, type, position), at tick 0 and runs that
+    /// tick. Handles are in the order given; commands, and so entity IDs,
+    /// go by player and then sequence number.
+    fn new(map: Heightmap, units: &[(u8, UnitTypeId, Vec2)]) -> Self {
+        let mut sim = Sim::new(7, Arc::new(map));
+        for (seq, &(player, unit_type, pos)) in units.iter().enumerate() {
+            sim.insert_command(Command {
+                tick: 0,
+                player,
+                seq: seq as u32,
+                kind: CommandKind::DebugSpawn { pos, unit_type },
+            })
+            .unwrap();
+        }
+        sim.tick();
+        let u = sim.units();
+        assert_eq!(u.len(), units.len());
+        let mut rows: Vec<usize> = (0..u.len()).collect();
+        rows.sort_by_key(|&i| u.ids()[i]);
+        let mut order: Vec<usize> = (0..units.len()).collect();
+        order.sort_by_key(|&k| (units[k].0, k));
+        let mut handles = vec![
+            UnitHandle {
+                index: 0,
+                generation: 0
+            };
+            units.len()
+        ];
+        for (&k, &i) in order.iter().zip(&rows) {
+            handles[k] = u.handle_at(i);
+        }
+        let types = units.iter().map(|u| u.1).collect();
+        Self {
+            sim,
+            handles,
+            types,
+        }
+    }
+
+    fn flat(units: &[(u8, UnitTypeId, Vec2)]) -> Self {
+        Self::new(Heightmap::flat(SAMPLES, SAMPLES), units)
+    }
+
+    fn command(&mut self, player: u8, kind: CommandKind) {
+        let tick = self.sim.current_tick();
+        self.sim
+            .insert_command(Command {
+                tick,
+                player,
+                seq: 0,
+                kind,
+            })
+            .unwrap();
+    }
+
+    fn run_secs(&mut self, secs: u32) {
+        for _ in 0..secs * TICK_RATE_HZ {
+            self.sim.tick();
+            self.sim.check_invariants().unwrap();
+        }
+    }
+
+    fn row(&self, k: usize) -> Option<usize> {
+        self.sim.units().dense_index(self.handles[k])
+    }
+
+    /// Health of unit `k`, or 0 once it is dead.
+    fn health(&self, k: usize) -> f32 {
+        self.row(k).map_or(0.0, |i| self.sim.units().health()[i])
+    }
+
+    fn max_health(&self, k: usize) -> f32 {
+        self.types[k].def().health
+    }
+}
+
+fn p(x: f32, y: f32) -> Vec2 {
+    Vec2::new(x, y)
+}
+
+/// Shells from a light artillery piece land on a stationary target 300 m
+/// away.
+#[test]
+fn ballistic_arc_hits_a_stationary_target() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::LIGHT_ARTILLERY, p(200.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(500.0, 500.0)),
+    ]);
+    s.run_secs(40);
+    let stats = s.sim.stats();
+    let lost = s.max_health(1) - s.health(1);
+    let damage = UnitTypeId::LIGHT_ARTILLERY.def().weapons[0].damage;
+    assert!(stats.shots >= 8, "{stats:?}");
+    // Spread scatters some shells, but most land within the blast.
+    let hits = lost / damage;
+    assert!(
+        hits >= 0.7 * stats.shots_done as f32,
+        "{hits} hits of {stats:?}"
+    );
+}
+
+/// A light tank leads a target crossing its line of fire, so its shots
+/// meet it.
+#[test]
+fn lead_hits_a_moving_target() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(320.0, 400.0)),
+    ]);
+    s.command(
+        1,
+        CommandKind::Move {
+            units: vec![s.handles[1]],
+            target: p(320.0, 620.0),
+        },
+    );
+    s.run_secs(20);
+    let stats = s.sim.stats();
+    let damage = UnitTypeId::LIGHT_TANK.def().weapons[0].damage;
+    let hits = (s.max_health(1) - s.health(1)) / damage;
+    // The target crosses at 6 m/s, 120 m away: shots aimed at where it
+    // was would trail it by more than its radius.
+    assert!(stats.shots >= 8, "{stats:?}");
+    assert!(
+        hits >= 0.8 * stats.shots_done as f32,
+        "{hits} hits of {stats:?}"
+    );
+    let target = s.sim.units().positions()[s.row(1).unwrap()];
+    assert!(target.y > 500.0, "the target kept moving: {target:?}");
+}
+
+/// Surface-to-air missiles turn to follow an air scout flying past.
+#[test]
+fn homing_missiles_follow_their_target() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::HEAVY_AA, p(500.0, 500.0)),
+        (1, UnitTypeId::AIR_SCOUT, p(250.0, 150.0)),
+    ]);
+    s.command(
+        1,
+        CommandKind::Move {
+            units: vec![s.handles[1]],
+            target: p(250.0, 950.0),
+        },
+    );
+    s.run_secs(20);
+    assert_eq!(s.health(1), 0.0, "the scout was shot down");
+    assert_eq!(s.sim.stats().died, 1);
+}
+
+/// A ridge between an assault walker and its target stops both its beam
+/// and its cannon shots; without the ridge the same target takes damage.
+#[test]
+fn terrain_blocks_fire() {
+    let ridge = |height_m: f32| {
+        let mut h = vec![0u16; (SAMPLES * SAMPLES) as usize];
+        for row in 0..SAMPLES {
+            h[(row * SAMPLES + 30) as usize] = (height_m / METRES_PER_UNIT) as u16;
+        }
+        Heightmap::from_raw(SAMPLES, SAMPLES, h)
+    };
+    let units = [
+        (0, UnitTypeId::ASSAULT_WALKER, p(240.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(360.0, 500.0)),
+    ];
+    let mut blocked = Scene::new(ridge(20.0), &units);
+    let mut beam_ends = Vec::new();
+    for _ in 0..20 * TICK_RATE_HZ {
+        blocked.sim.tick();
+        blocked.sim.check_invariants().unwrap();
+        beam_ends.extend(blocked.sim.beams().iter().map(|b| b.to));
+    }
+    assert!(!beam_ends.is_empty(), "the walker fired its beam");
+    for to in &beam_ends {
+        assert!(to.x < 300.0 && to.x > 280.0, "beam ended at {to:?}");
+    }
+    assert!(blocked.sim.stats().shots > 0);
+    assert_eq!(blocked.health(1), blocked.max_health(1));
+
+    let mut open = Scene::new(ridge(0.0), &units);
+    open.run_secs(20);
+    assert!(open.health(1) < open.max_health(1));
+}
+
+/// Shells hurt every enemy in their blast, but not the shooter's own units
+/// beside the target; direct shots pass through friendly units in their
+/// way.
+#[test]
+fn area_damage_and_shots_spare_friendlies() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::LIGHT_ARTILLERY, p(100.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(400.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(400.0, 514.0)),
+        (0, UnitTypeId::ENGINEER_T3, p(400.0, 486.0)),
+        (0, UnitTypeId::ENGINEER_T3, p(414.0, 500.0)),
+    ]);
+    s.run_secs(40);
+    assert!(s.health(1) < s.max_health(1));
+    assert!(
+        s.health(2) < s.max_health(2),
+        "the blast reached the second enemy"
+    );
+    assert_eq!(s.health(3), s.max_health(3));
+    assert_eq!(s.health(4), s.max_health(4));
+
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+        (0, UnitTypeId::ENGINEER_T3, p(260.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(320.0, 500.0)),
+    ]);
+    s.run_secs(20);
+    assert_eq!(s.health(1), s.max_health(1));
+    assert!(s.health(2) < s.max_health(2));
+}
+
+/// Mobile anti-air never aims at a ground unit, even the nearest, and
+/// fires at an aircraft further away.
+#[test]
+fn anti_air_ignores_ground_units() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::MOBILE_AA, p(500.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(540.0, 500.0)),
+    ]);
+    s.run_secs(10);
+    assert_eq!(s.sim.stats().shots, 0);
+    assert_eq!(s.health(1), s.max_health(1));
+    let aa = s.row(0).unwrap();
+    assert_eq!(s.sim.units().combat()[aa].weapons[0].target, None);
+
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::MOBILE_AA, p(500.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T3, p(540.0, 500.0)),
+        (1, UnitTypeId::AIR_SCOUT, p(500.0, 650.0)),
+    ]);
+    s.run_secs(10);
+    assert_eq!(s.health(1), s.max_health(1));
+    assert_eq!(s.health(2), 0.0, "the aircraft was shot down");
+}
+
+/// An attack order sends a unit into range of its target, which it kills;
+/// the unit then goes idle.
+#[test]
+fn attack_order_closes_and_kills() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T1, p(600.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T1, p(200.0, 400.0)),
+    ]);
+    let (tank, target) = (s.handles[0], s.handles[1]);
+    s.command(
+        0,
+        CommandKind::Attack {
+            units: vec![tank],
+            target,
+        },
+    );
+    s.run_secs(2);
+    let i = s.row(0).unwrap();
+    assert_eq!(s.sim.units().orders()[i], Order::Attack(target));
+    // The nearer engineer is ignored while the order stands.
+    assert_eq!(s.health(2), s.max_health(2));
+    s.run_secs(60);
+    assert_eq!(s.health(1), 0.0);
+    let i = s.row(0).unwrap();
+    assert_eq!(s.sim.units().orders()[i], Order::Move);
+}
+
+/// Attack-moving units stop at weapon range to fight, then go on to their
+/// goal once the enemy is dead.
+#[test]
+fn attack_move_stops_to_engage_then_continues() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::LIGHT_TANK, p(100.0, 500.0)),
+        (1, UnitTypeId::ENGINEER_T1, p(500.0, 500.0)),
+    ]);
+    let tank = s.handles[0];
+    s.command(
+        0,
+        CommandKind::AttackMove {
+            units: vec![tank],
+            target: p(900.0, 500.0),
+        },
+    );
+    let range = UnitTypeId::LIGHT_TANK.def().weapons[0].range;
+    let mut closest = f32::INFINITY;
+    while s.health(1) > 0.0 && s.sim.current_tick() < 100 * TICK_RATE_HZ {
+        s.run_secs(1);
+        let i = s.row(0).unwrap();
+        let x = s.sim.units().positions()[i].x;
+        closest = closest.min(500.0 - x);
+    }
+    assert_eq!(s.health(1), 0.0);
+    assert!(closest > range * 0.5, "the tank held at range, {closest} m");
+    s.run_secs(60);
+    let i = s.row(0).unwrap();
+    let x = s.sim.units().positions()[i].x;
+    assert!(x > 850.0, "the tank went on to its goal, at {x}");
+}
+
+/// A dead unit leaves a wreck where it stood, holding part of its mass.
+#[test]
+fn death_leaves_a_wreck() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::MAIN_BATTLE_TANK, p(300.0, 300.0)),
+        (0, UnitTypeId::LIGHT_TANK, p(600.0, 600.0)),
+    ]);
+    let at = s.sim.units().positions()[s.row(0).unwrap()];
+    s.command(
+        0,
+        CommandKind::DebugKill {
+            units: vec![s.handles[0]],
+        },
+    );
+    s.run_secs(1);
+    let w = s.sim.wrecks();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w.types()[0], UnitTypeId::MAIN_BATTLE_TANK);
+    assert_eq!(w.positions()[0], at);
+    let mass = UnitTypeId::MAIN_BATTLE_TANK.def().mass;
+    assert_eq!(w.mass()[0], mass * sim::wrecks::WRECK_MASS_FRACTION);
+    assert_eq!(s.sim.units().len(), 1);
+    assert_eq!(s.sim.stats().died, 1);
+}

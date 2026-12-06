@@ -87,6 +87,20 @@ impl Vec3 {
     pub const fn xy(self) -> Vec2 {
         Vec2::new(self.x, self.y)
     }
+
+    pub fn cross(self, rhs: Self) -> Self {
+        Self::new(
+            self.y * rhs.z - self.z * rhs.y,
+            self.z * rhs.x - self.x * rhs.z,
+            self.x * rhs.y - self.y * rhs.x,
+        )
+    }
+
+    /// The unit vector along `self`, or zero for a (near) zero vector.
+    pub fn normalize_or_zero(self) -> Self {
+        let len = self.length();
+        if len > 1e-12 { self / len } else { Self::ZERO }
+    }
 }
 
 macro_rules! impl_ops {
@@ -140,6 +154,15 @@ impl_ops!(Vec3 { x, y, z });
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_and_normalize() {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        assert_eq!(x.cross(y), Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(Vec3::new(0.0, 3.0, 4.0).normalize_or_zero().length(), 1.0);
+        assert_eq!(Vec3::ZERO.normalize_or_zero(), Vec3::ZERO);
+    }
 
     #[test]
     fn basic_ops() {

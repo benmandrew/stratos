@@ -11,7 +11,7 @@
 use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
 use crate::slots::SlotTable;
-use crate::unit_types::UnitTypeId;
+use crate::unit_types::{MAX_WEAPONS, UnitTypeId};
 
 /// A stable entity ID, never reused within a match. Used as a sort key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,6 +77,40 @@ impl MoveState {
     }
 }
 
+/// What a unit does about enemies while it carries out its move order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// Move, firing at will on the way. Also the state of an idle unit.
+    #[default]
+    Move,
+    /// Move, but stop to fight enemies met on the way, then go on.
+    AttackMove,
+    /// Close in on one enemy unit and fire at it.
+    Attack(UnitHandle),
+}
+
+/// One weapon's state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WeaponState {
+    /// The unit the weapon aims at, if any.
+    pub target: Option<UnitHandle>,
+    /// Ticks until the weapon can fire again.
+    pub reload: u16,
+    /// Ticks of a sustained beam still to come.
+    pub beam: u16,
+}
+
+/// A unit's combat state: one entry per weapon of its type, unused
+/// entries left at their default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Combat {
+    pub weapons: [WeaponState; MAX_WEAPONS],
+    /// Set in phase 2 when the unit has something to shoot at: under an
+    /// attack order, its ordered target in range; otherwise any target.
+    /// Land units on attack-move or attack orders stop while engaged.
+    pub engaged: bool,
+}
+
 /// Bits of [`MoveState::flags`].
 pub mod move_flags {
     /// The unit needs a route from where it stands. Phase 2 plans one.
@@ -94,7 +128,7 @@ pub struct Units {
     // Dense columns, one row per live unit.
     pub(crate) id: Vec<EntityId>,
     /// Slot index of each row, used to repoint slots on swap-remove.
-    slot: Vec<u32>,
+    pub(crate) slot: Vec<u32>,
     pub(crate) pos: Vec<Vec3>,
     /// Position at the start of the last tick, for client interpolation.
     pub(crate) prev_pos: Vec<Vec3>,
@@ -110,9 +144,12 @@ pub struct Units {
     pub(crate) owner: Vec<u8>,
     pub(crate) unit_type: Vec<UnitTypeId>,
     pub(crate) mv: Vec<MoveState>,
+    pub(crate) health: Vec<f32>,
+    pub(crate) order: Vec<Order>,
+    pub(crate) combat: Vec<Combat>,
 
     // Sparse indirection.
-    slots: SlotTable,
+    pub(crate) slots: SlotTable,
 }
 
 impl Units {
@@ -189,6 +226,18 @@ impl Units {
         &self.mv
     }
 
+    pub fn health(&self) -> &[f32] {
+        &self.health
+    }
+
+    pub fn orders(&self) -> &[Order] {
+        &self.order
+    }
+
+    pub fn combat(&self) -> &[Combat] {
+        &self.combat
+    }
+
     /// Appends a unit and returns its handle. Reuses the most recently
     /// freed slot, if any.
     pub(crate) fn insert(&mut self, u: NewUnit) -> UnitHandle {
@@ -204,6 +253,9 @@ impl Units {
         self.owner.push(u.owner);
         self.unit_type.push(u.unit_type);
         self.mv.push(MoveState::IDLE);
+        self.health.push(u.unit_type.def().health);
+        self.order.push(Order::Move);
+        self.combat.push(Combat::default());
         UnitHandle { index, generation }
     }
 
@@ -225,6 +277,9 @@ impl Units {
         self.owner.swap_remove(i);
         self.unit_type.swap_remove(i);
         self.mv.swap_remove(i);
+        self.health.swap_remove(i);
+        self.order.swap_remove(i);
+        self.combat.swap_remove(i);
         if i < self.len() {
             // The former last row now sits at `i`.
             self.slots.repoint(self.slot[i], i);
@@ -232,35 +287,42 @@ impl Units {
         true
     }
 
-    /// Writes every row in dense order, then the slot table and free list.
+    /// Writes each column in chunks, then the slot table and free list.
     pub(crate) fn hash_into(&self, h: &mut StateHasher) {
         h.write_u64(self.len() as u64);
-        for i in 0..self.len() {
-            h.write_u64(self.id[i].0);
-            h.write_u32(self.slot[i]);
-            write_vec3(h, self.pos[i]);
-            write_vec3(h, self.prev_pos[i]);
-            h.write_f32(self.heading[i]);
-            h.write_f32(self.speed[i]);
-            match self.target[i] {
-                None => h.write_u8(0),
-                Some(t) => {
-                    h.write_u8(1);
-                    h.write_f32(t.x);
-                    h.write_f32(t.y);
-                }
+        h.write_column(&self.id, |h, id| h.write_u64(id.0));
+        h.write_column(&self.slot, |h, &s| h.write_u32(s));
+        h.write_column(&self.pos, write_vec3);
+        h.write_column(&self.prev_pos, write_vec3);
+        h.write_column(&self.heading, |h, &v| h.write_f32(v));
+        h.write_column(&self.speed, |h, &v| h.write_f32(v));
+        h.write_column(&self.target, |h, t| match t {
+            None => h.write_u64(u64::MAX),
+            Some(t) => h.write_f32x2(t.x, t.y),
+        });
+        h.write_column(&self.dest, |h, d| h.write_f32x2(d.x, d.y));
+        h.write_column(&self.owner, |h, &o| h.write_u8(o));
+        h.write_column(&self.unit_type, |h, t| h.write_u8(t.0));
+        h.write_column(&self.mv, |h, m| {
+            h.write_u32x2(m.group, u32::from(m.route) | u32::from(m.step) << 16);
+            h.write_u32x2(u32::from(m.flags), u32::from(m.stuck));
+        });
+        h.write_column(&self.health, |h, &v| h.write_f32(v));
+        h.write_column(&self.order, |h, o| match o {
+            Order::Move => h.write_u8(0),
+            Order::AttackMove => h.write_u8(1),
+            Order::Attack(t) => {
+                h.write_u8(2);
+                write_handle(h, Some(*t));
             }
-            h.write_f32(self.dest[i].x);
-            h.write_f32(self.dest[i].y);
-            h.write_u8(self.owner[i]);
-            h.write_u8(self.unit_type[i].0);
-            let m = &self.mv[i];
-            h.write_u32(m.group);
-            h.write_u16(m.route);
-            h.write_u16(m.step);
-            h.write_u8(m.flags);
-            h.write_u16(m.stuck);
-        }
+        });
+        h.write_column(&self.combat, |h, c| {
+            for w in &c.weapons {
+                write_handle(h, w.target);
+                h.write_u32x2(u32::from(w.reload), u32::from(w.beam));
+            }
+            h.write_u8(u8::from(c.engaged));
+        });
         self.slots.hash_into(h);
     }
 
@@ -278,6 +340,9 @@ impl Units {
             self.owner.len(),
             self.unit_type.len(),
             self.mv.len(),
+            self.health.len(),
+            self.order.len(),
+            self.combat.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(format!("column lengths {lens:?} differ from {n}"));
@@ -295,10 +360,16 @@ impl Units {
     }
 }
 
-fn write_vec3(h: &mut StateHasher, v: Vec3) {
-    h.write_f32(v.x);
-    h.write_f32(v.y);
+pub(crate) fn write_vec3(h: &mut StateHasher, v: &Vec3) {
+    h.write_f32x2(v.x, v.y);
     h.write_f32(v.z);
+}
+
+pub(crate) fn write_handle(h: &mut StateHasher, t: Option<UnitHandle>) {
+    match t {
+        None => h.write_u64(u64::MAX),
+        Some(t) => h.write_u32x2(t.index, t.generation),
+    }
 }
 
 #[cfg(test)]
@@ -309,7 +380,7 @@ mod tests {
         NewUnit {
             id: EntityId(id),
             owner: 0,
-            unit_type: UnitTypeId::SMALL,
+            unit_type: UnitTypeId::LIGHT_TANK,
             pos: Vec3::new(id as f32, 0.0, 0.0),
             heading: 0.0,
         }

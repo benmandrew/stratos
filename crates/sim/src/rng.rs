@@ -10,6 +10,8 @@ pub mod stream {
     pub const TERRAIN: u64 = 0x1000;
     /// Test-map ridges.
     pub const TERRAIN_RIDGE: u64 = 0x1800;
+    /// Weapon spread. One stream per weapon slot, from this base.
+    pub const WEAPON_SPREAD: u64 = 0x2000;
 }
 
 /// The splitmix64 finaliser: a bijective 64-bit mixing function.

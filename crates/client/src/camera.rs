@@ -1,13 +1,15 @@
 //! RTS camera: panning with keys and screen edges, and continuous zoom from
 //! close to the ground up to the whole map, towards the cursor.
 
-use bevy::camera::{PerspectiveProjection, Projection};
+use bevy::camera::{PerspectiveProjection, Projection, RenderTarget};
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::ui::IsDefaultUiCamera;
 use bevy::window::PrimaryWindow;
 use sim::Heightmap;
 
-use crate::{Game, Options, StartZoom, to_ground};
+use crate::{Game, Options, StartZoom, VIEW_SIZE, to_ground};
 
 /// Closest and farthest camera distances from the focus point, in metres.
 pub const MIN_DIST: f32 = 60.0;
@@ -66,7 +68,24 @@ impl Plugin for CameraPlugin {
     }
 }
 
-fn spawn_camera(mut commands: Commands, game: Res<Game>, options: Res<Options>) {
+/// The image the camera renders into when `--screenshot` runs offscreen.
+#[derive(Resource)]
+pub struct OffscreenTarget(pub Handle<Image>);
+
+/// World size of one logical pixel at unit distance from the camera.
+pub fn metres_per_px(camera: &Camera) -> f32 {
+    let height = camera
+        .logical_viewport_size()
+        .map_or(VIEW_SIZE.y as f32, |s| s.y);
+    2.0 * (FOV * 0.5).tan() / height.max(1.0)
+}
+
+fn spawn_camera(
+    mut commands: Commands,
+    game: Res<Game>,
+    options: Res<Options>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let map = game.sim.heightmap();
     let extent = map.extent();
     let rts = match options.zoom {
@@ -79,7 +98,7 @@ fn spawn_camera(mut commands: Commands, game: Res<Game>, options: Res<Options>) 
             dist: 450.0,
         },
     };
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: FOV,
@@ -89,6 +108,21 @@ fn spawn_camera(mut commands: Commands, game: Res<Game>, options: Res<Options>) 
         }),
         rts.transform(map),
     ));
+    if options.screenshot.is_some() {
+        let mut image = Image::new_target_texture(
+            VIEW_SIZE.x,
+            VIEW_SIZE.y,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let handle = images.add(image);
+        camera.insert((
+            RenderTarget::Image(handle.clone().into()),
+            IsDefaultUiCamera,
+        ));
+        commands.insert_resource(OffscreenTarget(handle));
+    }
     commands.insert_resource(rts);
 }
 

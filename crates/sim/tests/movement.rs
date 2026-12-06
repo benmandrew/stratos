@@ -84,7 +84,7 @@ fn flat_km() -> Heightmap {
 fn moves_straight_to_target_on_open_ground() {
     let mut d = Driver::new(flat_km());
     let start = Vec2::new(100.0, 100.0);
-    d.spawn(2, UnitTypeId::SMALL, start);
+    d.spawn(2, UnitTypeId::LIGHT_TANK, start);
     d.tick();
     let h = d.sim.units().handle_at(0);
     let speed = d.sim.units().speeds()[0];
@@ -114,7 +114,7 @@ fn moves_straight_to_target_on_open_ground() {
 #[test]
 fn moves_to_target_on_terrain() {
     let mut d = Driver::new(Heightmap::generate_test_map(3, 101, 101));
-    d.spawn(2, UnitTypeId::SMALL, Vec2::new(100.0, 100.0));
+    d.spawn(2, UnitTypeId::LIGHT_TANK, Vec2::new(100.0, 100.0));
     d.tick();
     let h = d.sim.units().handle_at(0);
     let speed = d.sim.units().speeds()[0];
@@ -139,9 +139,9 @@ fn paths_around_a_wall_through_the_gap() {
         d.structure(0, Vec2::new(500.0, y), Vec2::new(20.0, len));
     }
     d.structure(0, Vec2::new(500.0, 950.0), Vec2::new(20.0, 100.0));
-    d.spawn(1, UnitTypeId::SMALL, Vec2::new(200.0, 200.0));
-    d.spawn(1, UnitTypeId::MEDIUM, Vec2::new(220.0, 200.0));
-    d.spawn(1, UnitTypeId::LARGE, Vec2::new(200.0, 230.0));
+    d.spawn(1, UnitTypeId::LIGHT_TANK, Vec2::new(200.0, 200.0));
+    d.spawn(1, UnitTypeId::MAIN_BATTLE_TANK, Vec2::new(220.0, 200.0));
+    d.spawn(1, UnitTypeId::ASSAULT_WALKER, Vec2::new(200.0, 230.0));
     d.tick();
     assert_eq!(d.sim.structures().len(), 4);
     let nav = d.sim.nav();
@@ -171,13 +171,17 @@ fn paths_around_a_wall_through_the_gap() {
 #[test]
 fn group_moves_in_formation_at_the_slowest_speed() {
     let mut d = Driver::new(flat_km());
-    let types = [UnitTypeId::SMALL, UnitTypeId::MEDIUM, UnitTypeId::LARGE];
+    let types = [
+        UnitTypeId::LIGHT_TANK,
+        UnitTypeId::MAIN_BATTLE_TANK,
+        UnitTypeId::ASSAULT_WALKER,
+    ];
     for k in 0..12u32 {
         let pos = Vec2::new(100.0 + (k % 4) as f32 * 30.0, 100.0 + (k / 4) as f32 * 30.0);
         d.spawn(0, types[k as usize % 3], pos);
     }
     d.tick();
-    let slowest = UnitTypeId::LARGE.def().max_speed;
+    let slowest = UnitTypeId::ASSAULT_WALKER.def().max_speed;
     let start: Vec2 = centroid(&d.sim);
     let target = Vec2::new(700.0, 600.0);
     d.move_units(0, d.handles(), target);
@@ -217,17 +221,17 @@ fn group_moves_in_formation_at_the_slowest_speed() {
 #[test]
 fn aircraft_fly_at_altitude_turn_and_circle() {
     let mut d = Driver::new(Heightmap::generate_test_map(5, 201, 201));
-    d.spawn(0, UnitTypeId::AIRCRAFT, Vec2::new(200.0, 200.0));
-    d.spawn(0, UnitTypeId::SMALL, Vec2::new(220.0, 200.0));
+    d.spawn(0, UnitTypeId::LIGHT_BOMBER, Vec2::new(200.0, 200.0));
+    d.spawn(0, UnitTypeId::LIGHT_TANK, Vec2::new(220.0, 200.0));
     d.tick();
-    let air = UnitTypeId::AIRCRAFT.def();
+    let air = UnitTypeId::LIGHT_BOMBER.def();
     let target = Vec2::new(1_600.0, 1_500.0);
     d.move_units(0, d.handles(), target);
     // Land and air units of one order form separate groups.
     d.tick();
     assert_eq!(d.sim.groups().as_slice().len(), 2);
     let a = (0..2)
-        .find(|&i| d.sim.units().types()[i] == UnitTypeId::AIRCRAFT)
+        .find(|&i| d.sim.units().types()[i] == UnitTypeId::LIGHT_BOMBER)
         .unwrap();
     let mut arrived_at = None;
     for t in 0..600 {
@@ -267,8 +271,8 @@ fn unreachable_target_stops_at_the_nearest_point() {
     d.structure(0, Vec2::new(700.0, 800.0), Vec2::new(220.0, 20.0));
     d.structure(0, Vec2::new(600.0, 700.0), Vec2::new(20.0, 180.0));
     d.structure(0, Vec2::new(800.0, 700.0), Vec2::new(20.0, 180.0));
-    d.spawn(0, UnitTypeId::SMALL, Vec2::new(150.0, 150.0));
-    d.spawn(0, UnitTypeId::LARGE, Vec2::new(150.0, 200.0));
+    d.spawn(0, UnitTypeId::LIGHT_TANK, Vec2::new(150.0, 150.0));
+    d.spawn(0, UnitTypeId::ASSAULT_WALKER, Vec2::new(150.0, 200.0));
     d.tick();
     assert_eq!(d.sim.structures().len(), 4);
     let inside = Vec2::new(700.0, 700.0);
@@ -286,8 +290,8 @@ fn unreachable_target_stops_at_the_nearest_point() {
 #[test]
 fn structures_push_units_aside_and_force_replans() {
     let mut d = Driver::new(flat_km());
-    d.spawn(0, UnitTypeId::MEDIUM, Vec2::new(300.0, 500.0));
-    d.spawn(0, UnitTypeId::SMALL, Vec2::new(100.0, 500.0));
+    d.spawn(0, UnitTypeId::MAIN_BATTLE_TANK, Vec2::new(300.0, 500.0));
+    d.spawn(0, UnitTypeId::LIGHT_TANK, Vec2::new(100.0, 500.0));
     d.tick();
     // A structure lands on the first unit: it moves off.
     d.structure(1, Vec2::new(300.0, 500.0), Vec2::new(60.0, 60.0));
@@ -330,7 +334,7 @@ fn structures_push_units_aside_and_force_replans() {
 #[test]
 fn ignores_foreign_and_stale_handles() {
     let mut d = Driver::new(Heightmap::generate_test_map(3, 101, 101));
-    d.spawn(2, UnitTypeId::SMALL, Vec2::new(50.0, 50.0));
+    d.spawn(2, UnitTypeId::LIGHT_TANK, Vec2::new(50.0, 50.0));
     d.tick();
     let h = d.sim.units().handle_at(0);
     let stale = UnitHandle {
@@ -373,7 +377,7 @@ fn ignores_foreign_and_stale_handles() {
             2,
             CommandKind::DebugSpawn {
                 pos: Vec2::new(f32::INFINITY, 0.0),
-                unit_type: UnitTypeId::SMALL,
+                unit_type: UnitTypeId::LIGHT_TANK,
             },
         ),
         // An unknown unit type.
@@ -405,7 +409,7 @@ fn ignores_foreign_and_stale_handles() {
 #[test]
 fn clamps_targets_and_refuses_late_commands() {
     let mut d = Driver::new(Heightmap::generate_test_map(3, 101, 101));
-    d.spawn(2, UnitTypeId::SMALL, Vec2::new(-500.0, 1e9));
+    d.spawn(2, UnitTypeId::LIGHT_TANK, Vec2::new(-500.0, 1e9));
     d.tick();
     let extent = d.sim.heightmap().extent();
     assert_eq!(d.sim.units().positions()[0].xy(), Vec2::new(0.0, extent.y));
@@ -419,7 +423,7 @@ fn clamps_targets_and_refuses_late_commands() {
         seq: 1,
         kind: CommandKind::DebugSpawn {
             pos: Vec2::ZERO,
-            unit_type: UnitTypeId::SMALL,
+            unit_type: UnitTypeId::LIGHT_TANK,
         },
     };
     assert!(d.sim.insert_command(late).is_err());

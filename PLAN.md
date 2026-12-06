@@ -36,11 +36,15 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M4: Combat
 
-- [ ] Offscreen rendering for `--screenshot`, so client checks work while the display is locked or asleep.
-- [ ] Word-wise state hash over chunks hashed in parallel, combined in a fixed order.
-- [ ] Staggered target acquisition.
-- [ ] Physical projectiles and instant-hit weapons, with terrain hits.
-- [ ] Damage events, deaths and wrecks.
+- [x] Offscreen rendering for `--screenshot`, so client checks work while the display is locked or asleep.
+- [x] Word-wise state hash over chunks hashed in parallel, combined in a fixed order.
+- [x] Unit roster from the design: T1 to T3 land and air units with weapons.
+- [x] Staggered target acquisition.
+- [x] Physical projectiles and instant-hit weapons, with terrain hits.
+- [x] Damage events, deaths and wrecks.
+- [x] Move, attack-move and attack orders.
+- [x] Client: tracers, beams, impact flashes, wrecks, health bars, combat HUD and an attack-move key; demo with real weapons and tiers over time.
+- [x] Benchmark: 16,000 roster units in two forces that meet and fight.
 
 ## M5: Economy and building
 
@@ -81,3 +85,4 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 ## Log
 
 - **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.
+- **M4.** Units overlap heavily in dense groups, because separation steering is too weak in crowds. Interceptor cannons use linear lead only and miss turning aircraft. Effects are gizmo lines. All three are left for a polish pass after M9.

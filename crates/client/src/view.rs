@@ -3,23 +3,28 @@
 //! Positions are interpolated between the last two ticks. Past the
 //! strategic-zoom threshold the meshes give way to flat icons of constant
 //! screen size: diamonds for land units, triangles for aircraft.
-//! Structures are boxes over their footprints.
+//! Structures are boxes over their footprints. Wrecks are dark copies of
+//! the unit meshes, left where units died; they are hidden at strategic
+//! zoom.
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 use sim::{Layer, UNIT_TYPES, UnitTypeId};
 
-use crate::camera::{FOV, RtsCamera};
+use crate::camera::{RtsCamera, metres_per_px};
 use crate::demo::PLAYERS;
 use crate::{Game, to_world};
 
 /// Icon size on screen for a medium unit, in logical pixels.
 pub const ICON_PX: f32 = 7.0;
-/// Icon size per unit type, relative to [`ICON_PX`].
-const ICON_SCALE: [f32; UNIT_TYPES.len()] = [0.8, 1.0, 1.3, 1.6];
+
+/// Icon size for a unit type, relative to [`ICON_PX`]: larger units get
+/// larger icons.
+fn icon_scale(t: &sim::UnitType) -> f32 {
+    (0.6 + t.radius / 12.0).min(1.6)
+}
 /// Height of a structure above the highest ground under it, in metres.
 const STRUCTURE_HEIGHT_M: f32 = 24.0;
 
@@ -33,12 +38,14 @@ impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UnitViews>()
             .init_resource::<StructureViews>()
+            .init_resource::<WreckViews>()
             .add_systems(Startup, load_assets)
             .add_systems(
                 Update,
                 (
                     (sync_units, place_units).chain(),
                     sync_structures,
+                    sync_wrecks,
                     draw_altitude,
                 ),
             );
@@ -60,6 +67,7 @@ struct UnitAssets {
     icon_materials: [Handle<StandardMaterial>; PLAYERS],
     structure: Handle<Mesh>,
     structure_materials: [Handle<StandardMaterial>; PLAYERS],
+    wreck_material: Handle<StandardMaterial>,
 }
 
 /// The mapping from simulation units to Bevy entities.
@@ -129,6 +137,11 @@ fn load_assets(
         structure: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         structure_materials: PLAYER_COLOURS
             .map(|c| materials.add(lit(c.mix(&Color::srgb(0.35, 0.35, 0.38), 0.6)))),
+        wreck_material: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.07, 0.065, 0.06),
+            perceptual_roughness: 0.95,
+            ..default()
+        }),
     });
 }
 
@@ -217,15 +230,14 @@ fn place_units(
     game: Res<Game>,
     views: Res<UnitViews>,
     fixed: Res<Time<Fixed>>,
-    camera: Single<&Transform, (With<Camera3d>, Without<UnitView>)>,
-    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &Transform), Without<UnitView>>,
     mut transforms: Query<&mut Transform, With<UnitView>>,
 ) {
     let f = fixed.overstep_fraction().clamp(0.0, 1.0);
     let units = game.sim.units();
-    let eye = camera.translation;
-    // World size of one logical pixel at unit distance from the camera.
-    let px_per_m = 2.0 * (FOV * 0.5).tan() / window.height().max(1.0);
+    let (camera, camera_transform) = *camera;
+    let eye = camera_transform.translation;
+    let px_per_m = metres_per_px(camera);
     for (i, &e) in views.rows.iter().enumerate() {
         let Ok(mut t) = transforms.get_mut(e) else {
             continue;
@@ -234,12 +246,12 @@ fn place_units(
         let b = to_world(units.positions()[i]);
         let p = a.lerp(b, f);
         if views.strategic {
-            let scale = ICON_SCALE[usize::from(units.types()[i].0)];
+            let scale = icon_scale(units.types()[i].def());
             let size = ICON_PX * scale * px_per_m * eye.distance(p);
             let to_eye = (eye - p).normalize_or_zero();
             // Lift the icon towards the camera so hills do not clip it.
             t.translation = p + to_eye * size * 3.0;
-            t.rotation = camera.rotation;
+            t.rotation = camera_transform.rotation;
             t.scale = Vec3::splat(size);
         } else {
             t.translation = p;
@@ -315,6 +327,73 @@ fn sync_structures(
                         -centre.y,
                     ))
                     .with_scale(Vec3::new(size.x, top - bottom, size.y)),
+                ))
+                .id();
+            (e, tick)
+        });
+        entry.1 = tick;
+    }
+    views.by_id.retain(|_, &mut (e, seen)| {
+        if seen != tick {
+            commands.entity(e).despawn();
+        }
+        seen == tick
+    });
+}
+
+/// The mapping from simulation wrecks to Bevy entities.
+#[derive(Resource, Default)]
+struct WreckViews {
+    by_id: HashMap<u64, (Entity, u32)>,
+    synced_tick: Option<u32>,
+    strategic: bool,
+}
+
+/// After each tick, adds a dark unit mesh for each new wreck, tilted and
+/// sunk a little into the ground, and removes those of wrecks that are
+/// gone. Wrecks are hidden at strategic zoom.
+fn sync_wrecks(
+    mut commands: Commands,
+    game: Res<Game>,
+    mut views: ResMut<WreckViews>,
+    assets: Res<UnitAssets>,
+    rts: Res<RtsCamera>,
+) {
+    let strategic = rts.is_strategic();
+    let visibility = if strategic {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    let views = &mut *views;
+    if views.strategic != strategic {
+        views.strategic = strategic;
+        for &(e, _) in views.by_id.values() {
+            commands.entity(e).insert(visibility);
+        }
+    }
+    let tick = game.sim.current_tick();
+    if views.synced_tick == Some(tick) {
+        return;
+    }
+    views.synced_tick = Some(tick);
+    let w = game.sim.wrecks();
+    for i in 0..w.len() {
+        let id = w.ids()[i].0;
+        let entry = views.by_id.entry(id).or_insert_with(|| {
+            let t = w.types()[i];
+            let r = t.def().radius;
+            // A fixed tilt per wreck, from its ID.
+            let tilt = ((id % 7) as f32 - 3.0) * 0.05;
+            let rotation = Quat::from_rotation_y(w.headings()[i]) * Quat::from_rotation_x(tilt);
+            let e = commands
+                .spawn((
+                    Mesh3d(assets.meshes[usize::from(t.0)].clone()),
+                    MeshMaterial3d(assets.wreck_material.clone()),
+                    Transform::from_translation(to_world(w.positions()[i]) - Vec3::Y * (0.15 * r))
+                        .with_rotation(rotation)
+                        .with_scale(Vec3::new(1.0, 0.7, 1.0)),
+                    visibility,
                 ))
                 .id();
             (e, tick)

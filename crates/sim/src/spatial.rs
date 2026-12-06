@@ -21,6 +21,11 @@ use crate::unit_types::{Layer, UnitTypeId};
 /// to at most four cells.
 pub const SPATIAL_CELL_M: f32 = 64.0;
 
+/// The furthest any unit moves in one tick, in metres. The grid holds
+/// positions from the start of the tick; queries made after movement
+/// widen their reach by this and test the units' current positions.
+pub const MAX_STEP_M: f32 = 6.0;
+
 /// Cells per task in the parallel prefix sum.
 const PREFIX_CHUNK: usize = 1 << 14;
 
@@ -35,6 +40,10 @@ pub struct LayerGrid {
     pub pos: Vec<Vec2>,
     /// Footprint radius of each entry.
     pub radius: Vec<f32>,
+    /// Height of each entry's position.
+    pub z: Vec<f32>,
+    /// Owner of each entry.
+    pub owner: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -84,7 +93,7 @@ impl SpatialGrid {
     }
 
     /// Sorts the units into cells.
-    pub fn rebuild(&mut self, pos: &[Vec3], types: &[UnitTypeId]) {
+    pub fn rebuild(&mut self, pos: &[Vec3], types: &[UnitTypeId], owners: &[u8]) {
         let (cols, rows, inv) = (self.cols, self.rows, self.inv_cell);
         pos.par_iter()
             .zip(types.par_iter())
@@ -107,6 +116,8 @@ impl SpatialGrid {
             l.rows.resize(n, 0);
             l.pos.resize(n, Vec2::ZERO);
             l.radius.resize(n, 0.0);
+            l.z.resize(n, 0.0);
+            l.owner.resize(n, 0);
         }
         // Scatter in row order, so each cell lists its units by row. The
         // cursor for each cell is its start, advanced in place; the starts
@@ -119,6 +130,8 @@ impl SpatialGrid {
             layer.rows[at] = i as u32;
             layer.pos[at] = pos[i].xy();
             layer.radius[at] = types[i].def().radius;
+            layer.z[at] = pos[i].z;
+            layer.owner[at] = owners[i];
         }
         for l in &mut self.layers {
             // Each start now holds the next cell's start; shift back.
@@ -143,6 +156,58 @@ impl SpatialGrid {
             let b = g.starts[base + c1 as usize + 1] as usize;
             for e in a..b {
                 f(e);
+            }
+        }
+    }
+}
+
+impl SpatialGrid {
+    /// Visits a layer's cells in square rings of growing Chebyshev
+    /// distance round the cell of `p`, out to `reach`, calling `f(entry)`
+    /// for each unit, for nearest-first searches. `f` returns the squared
+    /// distance of its best candidate so far, or infinity. The search stops
+    /// before a ring whose every point is further than that, so the caller
+    /// sees every unit strictly nearer than its final best. The visiting
+    /// order is fixed, so ties resolve the same way on every run.
+    pub fn for_each_ring(
+        &self,
+        layer: Layer,
+        p: Vec2,
+        reach: f32,
+        mut f: impl FnMut(usize) -> f32,
+    ) {
+        let g = &self.layers[layer_index(layer)];
+        let (cc, cr) = self.col_row(p);
+        let (cc, cr) = (cc as i64, cr as i64);
+        let rings = (reach * self.inv_cell) as i64 + 1;
+        let cell = 1.0 / self.inv_cell;
+        let mut best = f32::INFINITY;
+        let visit = |c: i64, r: i64, f: &mut dyn FnMut(usize) -> f32, best: &mut f32| {
+            if c < 0 || r < 0 || c >= self.cols as i64 || r >= self.rows as i64 {
+                return;
+            }
+            let k = r as usize * self.cols as usize + c as usize;
+            for e in g.starts[k] as usize..g.starts[k + 1] as usize {
+                *best = f(e);
+            }
+        };
+        for ring in 0..=rings {
+            // Points in this ring lie at least (ring - 1) cells away.
+            let near = (ring - 1).max(0) as f32 * cell;
+            if near * near > best {
+                break;
+            }
+            if ring == 0 {
+                visit(cc, cr, &mut f, &mut best);
+                continue;
+            }
+            for c in cc - ring..=cc + ring {
+                visit(c, cr - ring, &mut f, &mut best);
+                visit(c, cr + ring, &mut f, &mut best);
+            }
+            for r in cr - ring + 1..cr + ring {
+                visit(cc - ring, r, &mut f, &mut best);
+                visit(cc + ring, r, &mut f, &mut best);
             }
         }
     }
@@ -193,13 +258,13 @@ mod tests {
             Vec3::new(15.0, 12.0, 50.0),
         ];
         let types = [
-            UnitTypeId::SMALL,
-            UnitTypeId::LARGE,
-            UnitTypeId::SMALL,
-            UnitTypeId::MEDIUM,
-            UnitTypeId::AIRCRAFT,
+            UnitTypeId::LIGHT_TANK,
+            UnitTypeId::ASSAULT_WALKER,
+            UnitTypeId::LIGHT_TANK,
+            UnitTypeId::MAIN_BATTLE_TANK,
+            UnitTypeId::LIGHT_BOMBER,
         ];
-        g.rebuild(&pos, &types);
+        g.rebuild(&pos, &types, &[0, 1, 0, 1, 0]);
         let near = |g: &SpatialGrid, layer, p, reach| {
             let mut out = Vec::new();
             g.for_each_near(layer, p, reach, |e| out.push(g.layer(layer).rows[e]));
@@ -208,14 +273,53 @@ mod tests {
         assert_eq!(near(&g, Layer::Land, Vec2::new(20.0, 20.0), 30.0), [0, 1]);
         assert_eq!(near(&g, Layer::Air, Vec2::new(20.0, 20.0), 30.0), [4]);
         assert_eq!(near(&g, Layer::Land, Vec2::new(990.0, 990.0), 20.0), [3]);
-        assert_eq!(g.layer(Layer::Land).radius[1], 12.0);
+        assert_eq!(g.layer(Layer::Land).radius[1], 11.0);
         // Rebuilding with fewer units shrinks the layers.
-        g.rebuild(&pos[..1], &types[..1]);
+        g.rebuild(&pos[..1], &types[..1], &[0]);
         assert_eq!(
             near(&g, Layer::Land, Vec2::new(500.0, 500.0), 50.0),
             [] as [u32; 0]
         );
         assert_eq!(g.layer(Layer::Land).rows, [0]);
+    }
+
+    /// A ring search finds the same nearest unit as a scan of all units,
+    /// visiting fewer of them.
+    #[test]
+    fn ring_search_finds_the_nearest() {
+        let mut g = SpatialGrid::new(Vec2::new(2000.0, 2000.0));
+        let pos: Vec<Vec3> = (0..2000u64)
+            .map(|i| {
+                let r = crate::rng::rand_u64(1, 0, i, 0);
+                let p = Vec2::new(crate::rng::unit_f32(r), crate::rng::unit_f32(r << 24));
+                (p * 2000.0).extend(0.0)
+            })
+            .collect();
+        let types = vec![UnitTypeId::LIGHT_TANK; pos.len()];
+        g.rebuild(&pos, &types, &vec![0; pos.len()]);
+        let land = g.layer(Layer::Land);
+        for q in [Vec2::new(10.0, 10.0), Vec2::new(1000.0, 1300.0)] {
+            for reach in [50.0, 300.0, 3000.0] {
+                let mut best = (f32::INFINITY, u32::MAX);
+                let mut visited = 0;
+                g.for_each_ring(Layer::Land, q, reach, |e| {
+                    visited += 1;
+                    let d2 = (land.pos[e] - q).length_squared();
+                    if d2 <= reach * reach && (d2, land.rows[e]) < best {
+                        best = (d2, land.rows[e]);
+                    }
+                    best.0
+                });
+                let expect = pos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| ((p.xy() - q).length_squared(), i as u32))
+                    .filter(|&(d2, _)| d2 <= reach * reach)
+                    .fold((f32::INFINITY, u32::MAX), |a, b| if b < a { b } else { a });
+                assert_eq!(best, expect, "at {q:?} within {reach}");
+                assert!(visited < pos.len(), "visited {visited}");
+            }
+        }
     }
 
     #[test]

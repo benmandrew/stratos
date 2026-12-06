@@ -1,6 +1,9 @@
-//! Selection and move orders. Any player's units can be selected, for
-//! inspection. A right-click orders the selected units to move, through the
-//! command log, as their owners; the order takes effect on the next tick.
+//! Selection and orders. Any player's units can be selected, for
+//! inspection. A right-click orders the selected units, through the command
+//! log, as their owners; the order takes effect on the next tick. On the
+//! ground it is a move; on a unit, an attack on it by the selected units of
+//! other players. Pressing Q first, or holding Ctrl, makes it an
+//! attack-move.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -27,7 +30,10 @@ impl Plugin for SelectPlugin {
         app.init_resource::<Selection>()
             .add_systems(Startup, (spawn_box, configure_gizmos))
             .add_systems(PostStartup, preselect)
-            .add_systems(Update, (select_units, order_units, draw_selection));
+            .add_systems(
+                Update,
+                (select_units, arm_attack_move, order_units, draw_selection),
+            );
     }
 }
 
@@ -38,6 +44,8 @@ pub struct Selection {
     drag_start: Option<Vec2>,
     /// Orders issued so far, for sequence numbers and the HUD.
     pub orders: u32,
+    /// Q was pressed: the next right-click is an attack-move.
+    pub attack_move: bool,
 }
 
 #[derive(Component)]
@@ -152,13 +160,29 @@ fn select_units(
     }
 }
 
-/// Right-click: each owner of selected units gets one move command for the
-/// next tick, to the ground point under the cursor.
+/// Q arms an attack-move for the next right-click; Escape disarms it.
+fn arm_attack_move(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) {
+    if keys.just_pressed(KeyCode::KeyQ) && !selection.ids.is_empty() {
+        selection.attack_move = true;
+    }
+    if keys.just_pressed(KeyCode::Escape) || selection.ids.is_empty() {
+        selection.attack_move = false;
+    }
+}
+
+/// Right-click: each owner of selected units gets one command for the next
+/// tick. On a unit, the selected units of other players attack it; on the
+/// ground, they all move there, or attack-move if armed with Q or with
+/// Ctrl held.
+#[allow(clippy::too_many_arguments)]
 fn order_units(
     mut selection: ResMut<Selection>,
     mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &Transform)>,
+    global: Single<&GlobalTransform, With<Camera>>,
+    fixed: Res<Time<Fixed>>,
     mut game: ResMut<Game>,
 ) {
     if !mouse.just_pressed(MouseButton::Right) || selection.ids.is_empty() {
@@ -168,11 +192,21 @@ fn order_units(
         return;
     };
     let (cam, transform) = *camera;
-    let Some(target) = ground_at(cam, transform, cursor, game.sim.heightmap()) else {
-        return;
-    };
-    let mut by_owner: BTreeMap<u8, Vec<_>> = BTreeMap::new();
     let units = game.sim.units();
+    let on_unit = (0..units.len())
+        .filter_map(|i| {
+            let s = cam
+                .world_to_viewport(*global, drawn_position(&game, &fixed, i))
+                .ok()?;
+            Some((i, s.distance(cursor)))
+        })
+        .filter(|&(_, d)| d <= CLICK_PX)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let attack_move = selection.attack_move || ctrl;
+    let ground = ground_at(cam, transform, cursor, game.sim.heightmap());
+    let mut by_owner: BTreeMap<u8, Vec<_>> = BTreeMap::new();
     for i in 0..units.len() {
         if selection.ids.contains(&units.ids()[i].0) {
             by_owner
@@ -181,13 +215,41 @@ fn order_units(
                 .push(units.handle_at(i));
         }
     }
+    let mut cmds = Vec::new();
+    for (player, list) in by_owner {
+        let kind = match (on_unit, ground) {
+            (Some(j), _) if units.owners()[j] != player && !attack_move => CommandKind::Attack {
+                units: list,
+                target: units.handle_at(j),
+            },
+            (Some(j), _) if attack_move => CommandKind::AttackMove {
+                units: list,
+                target: units.positions()[j].xy(),
+            },
+            (_, Some(target)) if attack_move => CommandKind::AttackMove {
+                units: list,
+                target,
+            },
+            (_, Some(target)) => CommandKind::Move {
+                units: list,
+                target,
+            },
+            (Some(j), None) => CommandKind::Move {
+                units: list,
+                target: units.positions()[j].xy(),
+            },
+            (None, None) => continue,
+        };
+        cmds.push((player, kind));
+    }
+    selection.attack_move = false;
     let tick = game.sim.current_tick();
-    for (player, units) in by_owner {
+    for (player, kind) in cmds {
         let cmd = Command {
             tick,
             player,
             seq: USER_SEQ_BASE + selection.orders,
-            kind: CommandKind::Move { units, target },
+            kind,
         };
         selection.orders += 1;
         game.sim
@@ -203,8 +265,7 @@ fn draw_selection(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
-    camera: Single<&Transform, With<Camera3d>>,
-    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &Transform)>,
     mut gizmos: Gizmos,
 ) {
     if selection.ids.is_empty() {
@@ -212,7 +273,8 @@ fn draw_selection(
     }
     let units = game.sim.units();
     let strategic = rts.is_strategic();
-    let px_per_m = 2.0 * (crate::camera::FOV * 0.5).tan() / window.height().max(1.0);
+    let (cam, camera) = *camera;
+    let px_per_m = crate::camera::metres_per_px(cam);
     let ground = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     for i in 0..units.len() {
         if !selection.ids.contains(&units.ids()[i].0) {

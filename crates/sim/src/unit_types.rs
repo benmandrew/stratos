@@ -1,7 +1,21 @@
-//! Unit types: a static table of placeholder stats.
+//! Unit types and their weapons: a static table, the provisional roster.
 //!
-//! Real stats come with combat and the economy. These types only differ in
-//! the things movement needs: layer, footprint, speed and turn rate.
+//! The values are provisional design values, chosen to fit the principles
+//! in `docs/game-design.md`:
+//!
+//! - Matches of about 45 minutes: T1 units take seconds to build, T3 units
+//!   more than a minute.
+//! - Combat value per mass grows by tier: about 1.3× at T2 and 1.7× at T3,
+//!   relative to T1. Combat value is `sqrt(health × damage per second)`;
+//!   the test at the bottom checks the ratios along the main lines.
+//! - T1 keeps late roles: scouts, raiders, cheap anti-air and engineers.
+//! - Mobile anti-air cannot hit ground units.
+//! - Artillery and missiles outrange direct fire; the sniper has long
+//!   range and slow, heavy shots.
+//!
+//! The commander comes in M7, outside the roster.
+
+use crate::sim::TICK_RATE_HZ;
 
 /// The movement layer a unit lives in. The layer set stays open so naval,
 /// hover and amphibious layers can be added later.
@@ -13,12 +27,96 @@ pub enum Layer {
     Air,
 }
 
+/// The layers a weapon can hit, as a bit set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Targets(u8);
+
+impl Targets {
+    pub const LAND: Self = Self(1);
+    pub const AIR: Self = Self(2);
+    pub const BOTH: Self = Self(3);
+
+    pub const fn hits(self, layer: Layer) -> bool {
+        let bit = match layer {
+            Layer::Land => 1,
+            Layer::Air => 2,
+        };
+        self.0 & bit != 0
+    }
+}
+
+/// How a weapon delivers its damage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WeaponKind {
+    /// A straight, fast projectile with no drop. Leads a moving target
+    /// linearly.
+    Direct,
+    /// A shell on an analytic gravity arc, the low solution, leading a
+    /// moving target linearly. Usually with area damage.
+    Ballistic,
+    /// A missile that steers towards its target at up to `turn_rate`
+    /// radians per second, and flies straight on if the target dies.
+    Homing { turn_rate: f32 },
+    /// Dropped from an aircraft with the aircraft's velocity, then falls.
+    /// `range` is how far the bomber looks for targets; it releases when
+    /// the predicted impact lies within half the damage radius of the
+    /// target.
+    Bomb,
+    /// A ray resolved in the tick it fires, through units and terrain. A
+    /// beam of more than one tick repeats the ray every tick, re-aimed,
+    /// for `beam_ticks` ticks; `damage` applies on each.
+    Instant { beam_ticks: u16 },
+}
+
+/// One weapon of a unit type.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weapon {
+    pub name: &'static str,
+    pub kind: WeaponKind,
+    /// Furthest reach, in metres, between the centres of shooter and
+    /// target.
+    pub range: f32,
+    /// Targets nearer than this are ignored, in metres.
+    pub min_range: f32,
+    /// Seconds between shots, or between the starts of a beam.
+    pub reload: f32,
+    /// Damage per hit, or per tick of a beam.
+    pub damage: f32,
+    /// Radius of area damage around the impact, in metres; zero for a
+    /// single target.
+    pub damage_radius: f32,
+    /// Projectile speed, in metres per second. Unused by instant weapons.
+    pub speed: f32,
+    /// Largest angular error of a shot, in radians.
+    pub spread: f32,
+    pub targets: Targets,
+}
+
+impl Weapon {
+    /// The reload time in whole ticks, at least one.
+    pub fn reload_ticks(&self) -> u16 {
+        ((self.reload * TICK_RATE_HZ as f32 + 0.5) as u16).max(1)
+    }
+
+    /// Mean damage per second against a single target.
+    pub fn dps(&self) -> f32 {
+        let per_shot = match self.kind {
+            WeaponKind::Instant { beam_ticks } => self.damage * f32::from(beam_ticks),
+            _ => self.damage,
+        };
+        per_shot / self.reload
+    }
+}
+
 /// Stats shared by every unit of one type.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitType {
     pub name: &'static str,
+    /// Tech tier, 1 to 3.
+    pub tier: u8,
     pub layer: Layer,
-    /// Footprint radius, in metres.
+    /// Footprint radius, in metres. Also the radius of the bounding sphere
+    /// that projectiles hit.
     pub radius: f32,
     /// Top speed, in metres per second.
     pub max_speed: f32,
@@ -28,6 +126,35 @@ pub struct UnitType {
     /// The clearance class of a land unit: it may only stand in navigation
     /// cells whose clearance is at least this. Zero for air units.
     pub clearance: u8,
+    pub health: f32,
+    /// Mass cost.
+    pub mass: f32,
+    /// Energy cost.
+    pub energy: f32,
+    /// Seconds to build at a factory of its tier.
+    pub build_time: f32,
+    pub weapons: &'static [Weapon],
+}
+
+impl UnitType {
+    /// Height of the unit's centre above its position: half the radius for
+    /// land units, whose position is on the ground; zero for aircraft.
+    pub fn centre_height(&self) -> f32 {
+        match self.layer {
+            Layer::Land => 0.5 * self.radius,
+            Layer::Air => 0.0,
+        }
+    }
+
+    /// Damage per second of all weapons together.
+    pub fn dps(&self) -> f32 {
+        self.weapons.iter().map(Weapon::dps).sum()
+    }
+
+    /// `sqrt(health × damage per second)` per unit of mass.
+    pub fn combat_value_per_mass(&self) -> f32 {
+        (self.health * self.dps()).sqrt() / self.mass
+    }
 }
 
 /// An index into [`UNIT_TYPES`]. Commands may carry any value; one that
@@ -36,10 +163,28 @@ pub struct UnitType {
 pub struct UnitTypeId(pub u8);
 
 impl UnitTypeId {
-    pub const SMALL: Self = Self(0);
-    pub const MEDIUM: Self = Self(1);
-    pub const LARGE: Self = Self(2);
-    pub const AIRCRAFT: Self = Self(3);
+    pub const ENGINEER_T1: Self = Self(0);
+    pub const SCOUT: Self = Self(1);
+    pub const LIGHT_TANK: Self = Self(2);
+    pub const LIGHT_ARTILLERY: Self = Self(3);
+    pub const MOBILE_AA: Self = Self(4);
+    pub const AIR_SCOUT: Self = Self(5);
+    pub const INTERCEPTOR: Self = Self(6);
+    pub const LIGHT_BOMBER: Self = Self(7);
+    pub const ENGINEER_T2: Self = Self(8);
+    pub const MAIN_BATTLE_TANK: Self = Self(9);
+    pub const MISSILE_LAUNCHER: Self = Self(10);
+    pub const MOBILE_FLAK: Self = Self(11);
+    pub const GUNSHIP: Self = Self(12);
+    pub const TRANSPORT: Self = Self(13);
+    pub const ENGINEER_T3: Self = Self(14);
+    pub const ASSAULT_WALKER: Self = Self(15);
+    pub const HEAVY_ARTILLERY: Self = Self(16);
+    pub const HEAVY_AA: Self = Self(17);
+    pub const SNIPER: Self = Self(18);
+    pub const AIR_SUPERIORITY: Self = Self(19);
+    pub const STRATEGIC_BOMBER: Self = Self(20);
+    pub const HEAVY_GUNSHIP: Self = Self(21);
 
     /// The type's stats, or `None` if the ID names no type.
     pub fn get(self) -> Option<&'static UnitType> {
@@ -56,62 +201,602 @@ impl UnitTypeId {
     }
 }
 
-/// Placeholder types: three land sizes, one for each clearance class, and
-/// one aircraft.
-pub const UNIT_TYPES: [UnitType; 4] = [
-    UnitType {
-        name: "small",
-        layer: Layer::Land,
-        radius: 4.0,
-        max_speed: 12.0,
-        turn_rate: 0.0,
-        clearance: 1,
-    },
-    UnitType {
-        name: "medium",
-        layer: Layer::Land,
-        radius: 7.0,
-        max_speed: 9.0,
-        turn_rate: 0.0,
-        clearance: 2,
-    },
-    UnitType {
-        name: "large",
-        layer: Layer::Land,
-        radius: 12.0,
-        max_speed: 6.0,
-        turn_rate: 0.0,
-        clearance: 3,
-    },
-    UnitType {
-        name: "aircraft",
-        layer: Layer::Air,
-        radius: 6.0,
-        max_speed: 35.0,
-        turn_rate: 0.9,
-        clearance: 0,
-    },
-];
+/// The most weapons any type carries.
+pub const MAX_WEAPONS: usize = 2;
 
 /// The largest footprint radius of any type, for spatial queries.
 pub const MAX_RADIUS: f32 = 12.0;
 
+/// The longest weapon range of any type, in metres.
+pub const MAX_RANGE: f32 = 1_000.0;
+
+/// Gravity for shells and bombs, in metres per second squared.
+pub const GRAVITY: f32 = 9.81;
+
+// Weapons. Ranges in metres, reload in seconds, speed in metres per
+// second, spread in radians.
+
+const fn weapon(name: &'static str, kind: WeaponKind, targets: Targets) -> Weapon {
+    Weapon {
+        name,
+        kind,
+        range: 0.0,
+        min_range: 0.0,
+        reload: 1.0,
+        damage: 0.0,
+        damage_radius: 0.0,
+        speed: 0.0,
+        spread: 0.0,
+        targets,
+    }
+}
+
+/// Scout: a light machine gun, enough to pick off engineers and scouts.
+const SCOUT_GUN: Weapon = Weapon {
+    range: 80.0,
+    reload: 0.5,
+    damage: 5.0,
+    speed: 200.0,
+    spread: 0.04,
+    ..weapon("machine gun", WeaponKind::Direct, Targets::LAND)
+};
+const LIGHT_CANNON: Weapon = Weapon {
+    range: 140.0,
+    reload: 1.0,
+    damage: 20.0,
+    speed: 120.0,
+    spread: 0.02,
+    ..weapon("light cannon", WeaponKind::Direct, Targets::LAND)
+};
+const LIGHT_HOWITZER: Weapon = Weapon {
+    range: 450.0,
+    min_range: 60.0,
+    reload: 4.0,
+    damage: 90.0,
+    damage_radius: 8.0,
+    speed: 75.0,
+    spread: 0.03,
+    ..weapon("light howitzer", WeaponKind::Ballistic, Targets::LAND)
+};
+const AA_AUTOCANNON: Weapon = Weapon {
+    range: 220.0,
+    reload: 0.5,
+    damage: 15.0,
+    damage_radius: 4.0,
+    speed: 300.0,
+    spread: 0.02,
+    ..weapon("AA autocannon", WeaponKind::Direct, Targets::AIR)
+};
+const INTERCEPTOR_GUNS: Weapon = Weapon {
+    range: 140.0,
+    reload: 0.5,
+    damage: 20.0,
+    speed: 300.0,
+    spread: 0.02,
+    ..weapon("air cannons", WeaponKind::Direct, Targets::AIR)
+};
+const LIGHT_BOMB: Weapon = Weapon {
+    range: 500.0,
+    reload: 4.0,
+    damage: 250.0,
+    damage_radius: 15.0,
+    ..weapon("light bomb", WeaponKind::Bomb, Targets::LAND)
+};
+const MBT_CANNON: Weapon = Weapon {
+    range: 170.0,
+    reload: 1.5,
+    damage: 120.0,
+    speed: 150.0,
+    spread: 0.015,
+    ..weapon("heavy cannon", WeaponKind::Direct, Targets::LAND)
+};
+const TACTICAL_MISSILE: Weapon = Weapon {
+    range: 650.0,
+    min_range: 80.0,
+    reload: 6.0,
+    damage: 150.0,
+    damage_radius: 4.0,
+    speed: 60.0,
+    spread: 0.05,
+    ..weapon(
+        "tactical missile",
+        WeaponKind::Homing { turn_rate: 1.5 },
+        Targets::LAND,
+    )
+};
+const FLAK: Weapon = Weapon {
+    range: 280.0,
+    reload: 1.0,
+    damage: 45.0,
+    damage_radius: 10.0,
+    speed: 220.0,
+    spread: 0.03,
+    ..weapon("flak", WeaponKind::Direct, Targets::AIR)
+};
+const PULSE_LASER: Weapon = Weapon {
+    range: 120.0,
+    reload: 0.5,
+    damage: 30.0,
+    spread: 0.01,
+    ..weapon(
+        "pulse laser",
+        WeaponKind::Instant { beam_ticks: 1 },
+        Targets::LAND,
+    )
+};
+const WALKER_CANNON: Weapon = Weapon {
+    range: 220.0,
+    reload: 2.0,
+    damage: 300.0,
+    damage_radius: 3.0,
+    speed: 160.0,
+    spread: 0.01,
+    ..weapon("siege cannon", WeaponKind::Direct, Targets::LAND)
+};
+const WALKER_BEAM: Weapon = Weapon {
+    range: 160.0,
+    reload: 1.0,
+    damage: 14.0,
+    spread: 0.005,
+    ..weapon(
+        "heavy beam",
+        WeaponKind::Instant { beam_ticks: 10 },
+        Targets::LAND,
+    )
+};
+const HEAVY_HOWITZER: Weapon = Weapon {
+    range: 1_000.0,
+    min_range: 150.0,
+    reload: 8.0,
+    damage: 500.0,
+    damage_radius: 20.0,
+    speed: 105.0,
+    spread: 0.02,
+    ..weapon("heavy howitzer", WeaponKind::Ballistic, Targets::LAND)
+};
+const AA_MISSILE: Weapon = Weapon {
+    range: 400.0,
+    reload: 2.0,
+    damage: 160.0,
+    speed: 110.0,
+    spread: 0.05,
+    ..weapon("SAM", WeaponKind::Homing { turn_rate: 3.0 }, Targets::AIR)
+};
+const SNIPER_RIFLE: Weapon = Weapon {
+    range: 600.0,
+    reload: 6.0,
+    damage: 900.0,
+    speed: 400.0,
+    spread: 0.002,
+    ..weapon("rail rifle", WeaponKind::Direct, Targets::LAND)
+};
+const ASF_MISSILE: Weapon = Weapon {
+    range: 300.0,
+    reload: 2.0,
+    damage: 200.0,
+    speed: 140.0,
+    spread: 0.03,
+    ..weapon(
+        "air-to-air missile",
+        WeaponKind::Homing { turn_rate: 4.0 },
+        Targets::AIR,
+    )
+};
+const HEAVY_BOMB: Weapon = Weapon {
+    range: 700.0,
+    reload: 6.0,
+    damage: 2_500.0,
+    damage_radius: 30.0,
+    ..weapon("heavy bomb", WeaponKind::Bomb, Targets::LAND)
+};
+const GUNSHIP_BEAM: Weapon = Weapon {
+    range: 150.0,
+    reload: 1.5,
+    damage: 24.0,
+    spread: 0.005,
+    ..weapon(
+        "gunship beam",
+        WeaponKind::Instant { beam_ticks: 10 },
+        Targets::LAND,
+    )
+};
+
+const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
+    UnitType {
+        name,
+        tier,
+        layer,
+        radius: 4.0,
+        max_speed: 10.0,
+        turn_rate: 0.0,
+        clearance: 1,
+        health: 100.0,
+        mass: 50.0,
+        energy: 250.0,
+        build_time: 10.0,
+        weapons: &[],
+    }
+}
+
+/// The roster, indexed by [`UnitTypeId`].
+pub const UNIT_TYPES: [UnitType; 22] = [
+    // ---- T1 land ----
+    // Builds and reclaims; unarmed.
+    UnitType {
+        radius: 4.0,
+        max_speed: 9.0,
+        health: 150.0,
+        mass: 50.0,
+        energy: 250.0,
+        build_time: 8.0,
+        ..unit("T1 engineer", 1, Layer::Land)
+    },
+    // Fast and fragile: finds the enemy, picks off engineers.
+    UnitType {
+        radius: 3.0,
+        max_speed: 18.0,
+        health: 80.0,
+        mass: 20.0,
+        energy: 80.0,
+        build_time: 4.0,
+        weapons: &[SCOUT_GUN],
+        ..unit("scout", 1, Layer::Land)
+    },
+    // The cheap direct-fire line unit, and later a raider.
+    UnitType {
+        radius: 4.0,
+        max_speed: 11.0,
+        health: 300.0,
+        mass: 60.0,
+        energy: 300.0,
+        build_time: 10.0,
+        weapons: &[LIGHT_CANNON],
+        ..unit("light tank", 1, Layer::Land)
+    },
+    // Outranges direct fire; weak up close, with a minimum range.
+    UnitType {
+        radius: 5.0,
+        max_speed: 8.0,
+        health: 200.0,
+        mass: 90.0,
+        energy: 450.0,
+        build_time: 14.0,
+        weapons: &[LIGHT_HOWITZER],
+        ..unit("light artillery", 1, Layer::Land)
+    },
+    // Cheap anti-air, useful all game; cannot hit ground units.
+    UnitType {
+        radius: 4.0,
+        max_speed: 10.0,
+        health: 250.0,
+        mass: 70.0,
+        energy: 350.0,
+        build_time: 10.0,
+        weapons: &[AA_AUTOCANNON],
+        ..unit("mobile anti-air", 1, Layer::Land)
+    },
+    // ---- T1 air ----
+    // Fast, unarmed eyes.
+    UnitType {
+        radius: 4.0,
+        max_speed: 55.0,
+        turn_rate: 1.2,
+        clearance: 0,
+        health: 60.0,
+        mass: 30.0,
+        energy: 600.0,
+        build_time: 6.0,
+        ..unit("air scout", 1, Layer::Air)
+    },
+    // Hunts aircraft; cannot hit ground units.
+    UnitType {
+        radius: 5.0,
+        max_speed: 45.0,
+        turn_rate: 1.1,
+        clearance: 0,
+        health: 250.0,
+        mass: 80.0,
+        energy: 1_200.0,
+        build_time: 12.0,
+        weapons: &[INTERCEPTOR_GUNS],
+        ..unit("interceptor", 1, Layer::Air)
+    },
+    // Raids clumps and engineers in passes.
+    UnitType {
+        radius: 7.0,
+        max_speed: 32.0,
+        turn_rate: 0.7,
+        clearance: 0,
+        health: 350.0,
+        mass: 140.0,
+        energy: 2_000.0,
+        build_time: 18.0,
+        weapons: &[LIGHT_BOMB],
+        ..unit("light bomber", 1, Layer::Air)
+    },
+    // ---- T2 land ----
+    UnitType {
+        radius: 5.0,
+        max_speed: 8.0,
+        health: 500.0,
+        mass: 150.0,
+        energy: 900.0,
+        build_time: 20.0,
+        ..unit("T2 engineer", 2, Layer::Land)
+    },
+    // The T2 line unit.
+    UnitType {
+        radius: 6.0,
+        max_speed: 9.0,
+        clearance: 2,
+        health: 1_400.0,
+        mass: 200.0,
+        energy: 1_000.0,
+        build_time: 30.0,
+        weapons: &[MBT_CANNON],
+        ..unit("main battle tank", 2, Layer::Land)
+    },
+    // Slow homing missiles from beyond direct-fire range.
+    UnitType {
+        radius: 6.0,
+        max_speed: 8.0,
+        clearance: 2,
+        health: 600.0,
+        mass: 130.0,
+        energy: 800.0,
+        build_time: 25.0,
+        weapons: &[TACTICAL_MISSILE],
+        ..unit("mobile missile launcher", 2, Layer::Land)
+    },
+    // Area anti-air; cannot hit ground units.
+    UnitType {
+        radius: 6.0,
+        max_speed: 9.0,
+        clearance: 2,
+        health: 900.0,
+        mass: 125.0,
+        energy: 700.0,
+        build_time: 22.0,
+        weapons: &[FLAK],
+        ..unit("mobile flak", 2, Layer::Land)
+    },
+    // ---- T2 air ----
+    // Hovers over ground targets with a pulse laser.
+    UnitType {
+        radius: 7.0,
+        max_speed: 20.0,
+        turn_rate: 1.6,
+        clearance: 0,
+        health: 900.0,
+        mass: 300.0,
+        energy: 3_500.0,
+        build_time: 35.0,
+        weapons: &[PULSE_LASER],
+        ..unit("gunship", 2, Layer::Air)
+    },
+    // Carries land units; unarmed. Ferry routes come later.
+    UnitType {
+        radius: 10.0,
+        max_speed: 25.0,
+        turn_rate: 0.8,
+        clearance: 0,
+        health: 1_200.0,
+        mass: 180.0,
+        energy: 2_500.0,
+        build_time: 30.0,
+        ..unit("transport", 2, Layer::Air)
+    },
+    // ---- T3 land ----
+    UnitType {
+        radius: 7.0,
+        max_speed: 6.0,
+        clearance: 2,
+        health: 1_500.0,
+        mass: 450.0,
+        energy: 3_000.0,
+        build_time: 45.0,
+        ..unit("T3 engineer", 3, Layer::Land)
+    },
+    // The T3 line unit: a siege cannon and a sustained beam.
+    UnitType {
+        radius: 11.0,
+        max_speed: 6.0,
+        clearance: 3,
+        health: 6_000.0,
+        mass: 600.0,
+        energy: 4_000.0,
+        build_time: 80.0,
+        weapons: &[WALKER_CANNON, WALKER_BEAM],
+        ..unit("assault walker", 3, Layer::Land)
+    },
+    // Breaks up clumps and lines from very long range.
+    UnitType {
+        radius: 9.0,
+        max_speed: 5.0,
+        clearance: 2,
+        health: 1_500.0,
+        mass: 240.0,
+        energy: 2_000.0,
+        build_time: 60.0,
+        weapons: &[HEAVY_HOWITZER],
+        ..unit("mobile heavy artillery", 3, Layer::Land)
+    },
+    // Long-range homing anti-air; cannot hit ground units.
+    UnitType {
+        radius: 8.0,
+        max_speed: 7.0,
+        clearance: 2,
+        health: 2_600.0,
+        mass: 220.0,
+        energy: 1_800.0,
+        build_time: 45.0,
+        weapons: &[AA_MISSILE],
+        ..unit("heavy anti-air", 3, Layer::Land)
+    },
+    // Long range, slow heavy shots; fragile up close.
+    UnitType {
+        radius: 6.0,
+        max_speed: 8.0,
+        clearance: 2,
+        health: 1_500.0,
+        mass: 220.0,
+        energy: 1_800.0,
+        build_time: 50.0,
+        weapons: &[SNIPER_RIFLE],
+        ..unit("sniper", 3, Layer::Land)
+    },
+    // ---- T3 air ----
+    // Air superiority with homing missiles; cannot hit ground units.
+    UnitType {
+        radius: 6.0,
+        max_speed: 55.0,
+        turn_rate: 1.2,
+        clearance: 0,
+        health: 1_800.0,
+        mass: 200.0,
+        energy: 4_000.0,
+        build_time: 40.0,
+        weapons: &[ASF_MISSILE],
+        ..unit("air-superiority fighter", 3, Layer::Air)
+    },
+    // Heavy area bombs in slow passes.
+    UnitType {
+        radius: 12.0,
+        max_speed: 35.0,
+        turn_rate: 0.5,
+        clearance: 0,
+        health: 4_000.0,
+        mass: 720.0,
+        energy: 12_000.0,
+        build_time: 90.0,
+        weapons: &[HEAVY_BOMB],
+        ..unit("strategic bomber", 3, Layer::Air)
+    },
+    // A flying fortress with a sustained beam.
+    UnitType {
+        radius: 11.0,
+        max_speed: 16.0,
+        turn_rate: 1.2,
+        clearance: 0,
+        health: 5_000.0,
+        mass: 880.0,
+        energy: 10_000.0,
+        build_time: 90.0,
+        weapons: &[GUNSHIP_BEAM],
+        ..unit("heavy gunship", 3, Layer::Air)
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::TICK_SECONDS;
 
     #[test]
     fn table_is_consistent() {
         for t in &UNIT_TYPES {
-            assert!(t.radius <= MAX_RADIUS);
+            assert!(t.radius <= MAX_RADIUS, "{}", t.name);
             assert!(t.max_speed > 0.0);
+            assert!(t.max_speed * TICK_SECONDS <= crate::spatial::MAX_STEP_M);
+            assert!((1..=3).contains(&t.tier));
+            assert!(t.health > 0.0 && t.mass > 0.0 && t.energy > 0.0 && t.build_time > 0.0);
+            assert!(t.weapons.len() <= MAX_WEAPONS);
             match t.layer {
                 Layer::Land => {
                     assert!((1..=crate::nav::MAX_CLEARANCE).contains(&t.clearance));
                 }
                 Layer::Air => assert!(t.clearance == 0 && t.turn_rate > 0.0),
             }
+            for w in t.weapons {
+                assert!(w.range <= MAX_RANGE && w.min_range < w.range, "{}", w.name);
+                assert!(w.reload > 0.0 && w.damage > 0.0 && w.spread >= 0.0);
+                match w.kind {
+                    WeaponKind::Bomb => assert_eq!(t.layer, Layer::Air),
+                    WeaponKind::Instant { beam_ticks } => {
+                        assert!(beam_ticks >= 1 && beam_ticks <= w.reload_ticks());
+                    }
+                    WeaponKind::Ballistic => {
+                        // The arc reaches full range at 45 degrees.
+                        assert!(w.speed * w.speed / GRAVITY >= w.range, "{}", w.name);
+                    }
+                    _ => assert!(w.speed > 0.0),
+                }
+            }
         }
         assert_eq!(UnitTypeId(200).get(), None);
+    }
+
+    #[test]
+    fn roster_follows_the_design() {
+        let count = |tier, layer| {
+            UNIT_TYPES
+                .iter()
+                .filter(|t| t.tier == tier && t.layer == layer)
+                .count()
+        };
+        assert_eq!(
+            [1, 2, 3].map(|t| (count(t, Layer::Land), count(t, Layer::Air))),
+            [(5, 3), (4, 2), (5, 3)]
+        );
+        // Mobile anti-air cannot hit ground units.
+        for id in [
+            UnitTypeId::MOBILE_AA,
+            UnitTypeId::MOBILE_FLAK,
+            UnitTypeId::HEAVY_AA,
+        ] {
+            let t = id.def();
+            assert!(t.weapons.iter().all(|w| !w.targets.hits(Layer::Land)));
+        }
+        // Artillery and missiles outrange every direct-fire weapon but the
+        // sniper's.
+        let direct = UNIT_TYPES
+            .iter()
+            .filter(|t| t.name != "sniper")
+            .flat_map(|t| t.weapons)
+            .filter(|w| w.kind == WeaponKind::Direct && w.targets.hits(Layer::Land))
+            .map(|w| w.range)
+            .fold(0.0, f32::max);
+        for id in [
+            UnitTypeId::LIGHT_ARTILLERY,
+            UnitTypeId::MISSILE_LAUNCHER,
+            UnitTypeId::HEAVY_ARTILLERY,
+        ] {
+            assert!(id.def().weapons[0].range > 2.0 * direct);
+        }
+        let sniper = &UnitTypeId::SNIPER.def().weapons[0];
+        assert!(sniper.range > 2.0 * direct && sniper.reload >= 5.0);
+    }
+
+    #[test]
+    fn higher_tiers_give_more_combat_value_per_mass() {
+        let value = |id: UnitTypeId| id.def().combat_value_per_mass();
+        let lines = [
+            [
+                UnitTypeId::LIGHT_TANK,
+                UnitTypeId::MAIN_BATTLE_TANK,
+                UnitTypeId::ASSAULT_WALKER,
+            ],
+            [
+                UnitTypeId::MOBILE_AA,
+                UnitTypeId::MOBILE_FLAK,
+                UnitTypeId::HEAVY_AA,
+            ],
+            [
+                UnitTypeId::LIGHT_ARTILLERY,
+                UnitTypeId::MISSILE_LAUNCHER,
+                UnitTypeId::HEAVY_ARTILLERY,
+            ],
+        ];
+        for [t1, t2, t3] in lines {
+            let (r2, r3) = (value(t2) / value(t1), value(t3) / value(t1));
+            assert!((1.2..1.4).contains(&r2), "{}: {r2}", t2.def().name);
+            assert!((1.6..1.8).contains(&r3), "{}: {r3}", t3.def().name);
+        }
+        let r = value(UnitTypeId::AIR_SUPERIORITY) / value(UnitTypeId::INTERCEPTOR);
+        assert!((1.6..1.8).contains(&r), "fighters: {r}");
+        let r = value(UnitTypeId::STRATEGIC_BOMBER) / value(UnitTypeId::LIGHT_BOMBER);
+        assert!((1.6..1.8).contains(&r), "bombers: {r}");
+        let r = value(UnitTypeId::HEAVY_GUNSHIP) / value(UnitTypeId::GUNSHIP);
+        assert!((1.2..1.4).contains(&r), "gunships: {r}");
     }
 }

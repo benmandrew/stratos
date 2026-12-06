@@ -70,15 +70,8 @@ impl SlotTable {
 
     /// Writes the slot table, then the free list.
     pub fn hash_into(&self, h: &mut StateHasher) {
-        h.write_u64(self.slots.len() as u64);
-        for s in &self.slots {
-            h.write_u32(s.generation);
-            h.write_u32(s.dense);
-        }
-        h.write_u64(self.free.len() as u64);
-        for &f in &self.free {
-            h.write_u32(f);
-        }
+        h.write_column(&self.slots, |h, s| h.write_u32x2(s.generation, s.dense));
+        h.write_column(&self.free, |h, &f| h.write_u32(f));
     }
 
     /// Checks that the table agrees with the dense `slot` column.

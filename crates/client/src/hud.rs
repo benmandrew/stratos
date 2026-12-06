@@ -77,16 +77,10 @@ fn spawn_hud(mut commands: Commands) {
             ));
             hud.spawn((
                 Text::new(
-                    "Combat is a scripted placeholder: units near enemies are removed at random.",
-                ),
-                font(13.0),
-                TextColor(Color::srgb(1.0, 0.8, 0.4)),
-            ));
-            hud.spawn((
-                Text::new(
                     "WASD/arrows/edges pan | wheel zoom | left-click/drag select | \
-                     right-click move | Space pause | +/- speed | . step | \
-                     F1-F3 overlays",
+                     right-click move, or attack a unit | Q then right-click, or \
+                     Ctrl+right-click: attack-move\n\
+                     Space pause | +/- speed | . step | F1-F3 overlays",
                 ),
                 font(12.0),
                 TextColor(Color::srgb(0.65, 0.65, 0.65)),
@@ -167,10 +161,25 @@ fn update_hud(
         game.last_demo.as_secs_f64() * 1e3,
     );
     let _ = write!(s, "Phases, mean ms:");
-    for (name, d) in PhaseTimings::NAMES.iter().zip(game.mean_phases()) {
+    for (k, (name, d)) in PhaseTimings::NAMES
+        .iter()
+        .zip(game.mean_phases())
+        .enumerate()
+    {
+        if k == PhaseTimings::COUNT / 2 {
+            let _ = write!(s, "\n               ");
+        }
         let _ = write!(s, "  {name} {:.2}", d.as_secs_f64() * 1e3);
     }
     let _ = writeln!(s);
+    let _ = writeln!(
+        s,
+        "{} projectiles in flight   {} beams   {} wrecks   {} shots fired",
+        game.sim.projectiles().len(),
+        game.sim.beams().len(),
+        game.sim.wrecks().len(),
+        game.sim.stats().shots,
+    );
     let _ = writeln!(
         s,
         "{} structures   {} groups   {} flow fields cached",
@@ -180,20 +189,25 @@ fn update_hud(
     );
     let _ = writeln!(
         s,
-        "{fps:.0} fps   {} units in contact   camera {:.0} m ({})",
+        "{fps:.0} fps   {} units with a target   camera {:.0} m ({})",
         stats.in_contact,
         rts.dist,
         if rts.is_strategic() {
-            "strategic, icons"
+            "strategic: icons, no effects"
         } else {
-            "close, meshes"
+            "close: meshes and effects"
         },
     );
     let _ = writeln!(
         s,
-        "{} selected   {} orders issued",
+        "{} selected   {} orders issued{}",
         selection.ids.len(),
-        selection.orders
+        selection.orders,
+        if selection.attack_move {
+            "   ATTACK-MOVE: right-click a target point"
+        } else {
+            ""
+        },
     );
     let _ = write!(s, "Overlays:");
     for ((key, _, label), on) in Overlays::KEYS.iter().zip(overlays.as_array()) {

@@ -15,14 +15,16 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
+use crate::combat::centre;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
 use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
+use crate::slots::SlotTable;
 use crate::spatial::SpatialGrid;
 use crate::unit_types::{Layer, MAX_RADIUS, UnitTypeId};
-use crate::units::{MoveState, NO_ROUTE, Units, move_flags};
+use crate::units::{Combat, MoveState, NO_ROUTE, Order, Units, move_flags};
 
 /// Height aircraft cruise at above the terrain, in metres.
 pub const CRUISE_ALTITUDE_M: f32 = 60.0;
@@ -281,12 +283,12 @@ impl Sim {
         cache.evict(tick);
     }
 
-    /// Phase 3: copies positions to `prev_pos` and sorts units into the
+    /// Phase 2: copies positions to `prev_pos` and sorts units into the
     /// spatial grid by them.
     pub(crate) fn rebuild_spatial(&mut self) {
         let u = &mut self.units;
         u.prev_pos.copy_from_slice(&u.pos);
-        self.spatial.rebuild(&u.prev_pos, &u.unit_type);
+        self.spatial.rebuild(&u.prev_pos, &u.unit_type, &u.owner);
     }
 
     /// Phase 3: steers and moves every unit. Each unit reads the positions
@@ -300,6 +302,9 @@ impl Sim {
             dest,
             unit_type,
             mv,
+            order,
+            combat,
+            slots,
             ..
         } = &mut self.units;
         let ctx = MoveCtx {
@@ -311,23 +316,27 @@ impl Sim {
             prev: prev_pos,
             types: unit_type,
             dest,
+            combat,
+            slots,
         };
         (
             pos.par_iter_mut(),
             heading.par_iter_mut(),
             target.par_iter_mut(),
             mv.par_iter_mut(),
+            order.par_iter_mut(),
         )
             .into_par_iter()
             .enumerate()
             .with_min_len(MIN_LEN)
-            .for_each(|(i, (pos, heading, target, mv))| {
+            .for_each(|(i, (pos, heading, target, mv, order))| {
                 let row = Row {
                     i,
                     pos,
                     heading,
                     target,
                     mv,
+                    order,
                 };
                 match ctx.types[i].def().layer {
                     Layer::Land => ctx.move_land(row),
@@ -395,6 +404,8 @@ struct MoveCtx<'a> {
     prev: &'a [Vec3],
     types: &'a [UnitTypeId],
     dest: &'a [Vec2],
+    combat: &'a [Combat],
+    slots: &'a SlotTable,
 }
 
 /// The columns of one unit that the movement pass writes.
@@ -404,12 +415,20 @@ struct Row<'a> {
     heading: &'a mut f32,
     target: &'a mut Option<Vec2>,
     mv: &'a mut MoveState,
+    order: &'a mut Order,
 }
 
 impl Row<'_> {
     fn arrive(&mut self) {
         *self.target = None;
         *self.mv = MoveState::IDLE;
+        *self.order = Order::Move;
+    }
+
+    /// Whether a land unit holds still to fight: it is engaged, under an
+    /// order that stops for that.
+    fn holds(&self, c: &Combat) -> bool {
+        c.engaged && self.target.is_some() && *self.order != Order::Move
     }
 }
 
@@ -485,17 +504,29 @@ impl MoveCtx<'_> {
         }
     }
 
+    /// Where an armed aircraft heads to engage, if anywhere: the position
+    /// of its first weapon's target, unless it is on a plain move order.
+    fn chase(&self, i: usize, row: &Row) -> Option<Vec2> {
+        if row.target.is_some() && *row.order == Order::Move {
+            return None;
+        }
+        let h = self.combat[i].weapons.iter().find_map(|w| w.target)?;
+        let j = self.slots.resolve(h.index, h.generation)?;
+        Some(centre(self.prev[j], self.types[j].def()).xy())
+    }
+
     fn move_land(&self, mut row: Row) {
         let i = row.i;
         let t = self.types[i].def();
         let p = self.prev[i].xy();
         let push = self.separation(i, Layer::Land, p, t.radius) * SEPARATION_RATE;
+        let holding = row.holds(&self.combat[i]);
 
         let mut v;
         let mut exact = None;
         let mut wanted = 0.0;
         let mut dist = 0.0;
-        if row.target.is_some() {
+        if row.target.is_some() && !holding {
             let speed = self.group(row.mv).map_or(t.max_speed, |g| g.speed);
             let to_dest = self.dest[i] - p;
             dist = to_dest.length();
@@ -555,7 +586,7 @@ impl MoveCtx<'_> {
         }
         *row.pos = next.extend(self.map.sample(next));
 
-        if row.target.is_none() {
+        if row.target.is_none() || holding {
             return;
         }
         if next == self.dest[i] || (self.dest[i] - next).length_squared() < ARRIVE_M * ARRIVE_M {
@@ -586,12 +617,14 @@ impl MoveCtx<'_> {
             None => t.max_speed,
         };
         let circle = speed / t.turn_rate * CIRCLE_FACTOR;
+        let chase = self.chase(i, &row);
+        let dest = chase.unwrap_or(dest);
         let to_dest = dest - p;
         let dist = to_dest.length();
-        if row.target.is_some() && dist <= circle {
+        if row.target.is_some() && chase.is_none() && dist <= circle {
             row.arrive();
         }
-        let desired = if row.target.is_some() || dist > 2.0 * circle {
+        let desired = if row.target.is_some() || chase.is_some() || dist > 2.0 * circle {
             to_dest
         } else if dist > 1e-3 {
             // Circle counter-clockwise, pulled back onto the circle.
@@ -664,7 +697,7 @@ mod tests {
         };
         for i in 0..6 {
             let pos = Vec2::new(60.0 + 20.0 * i as f32, 100.0);
-            let unit_type = UnitTypeId::MEDIUM;
+            let unit_type = UnitTypeId::MAIN_BATTLE_TANK;
             cmd(&mut sim, 0, CommandKind::DebugSpawn { pos, unit_type });
         }
         // A wall with a gap at the top, so the route needs flow fields.

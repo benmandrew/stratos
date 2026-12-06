@@ -58,11 +58,8 @@ impl Heightmap {
         assert!(cols >= 2 && rows >= 2, "a heightmap needs 2 × 2 samples");
         assert_eq!(heights.len(), cols as usize * rows as usize);
         let mut h = StateHasher::new();
-        h.write_u32(cols);
-        h.write_u32(rows);
-        for &v in &heights {
-            h.write_u16(v);
-        }
+        h.write_u32x2(cols, rows);
+        h.write_column(&heights, |h, &v| h.write_u16(v));
         Self {
             cols,
             rows,

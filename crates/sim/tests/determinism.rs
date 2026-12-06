@@ -1,6 +1,6 @@
 //! The same seed and command log must give the same per-tick hashes, on
 //! repeated runs and on any `rayon` thread count, with pathfinding,
-//! structures and aircraft in play.
+//! structures, aircraft and full combat in play.
 
 use std::sync::Arc;
 
@@ -13,24 +13,24 @@ const UNITS_PER_PLAYER: u32 = 500;
 const TICKS: u32 = 300;
 const MAP_SAMPLES: u32 = 201;
 
-/// Unit types by spawn index: mostly land, of all three sizes, and one in
-/// ten an aircraft.
+/// Unit types by spawn index: a mix of the roster, every weapon kind
+/// included, one in five an aircraft.
 const TYPES: [UnitTypeId; 10] = [
-    UnitTypeId::SMALL,
-    UnitTypeId::SMALL,
-    UnitTypeId::SMALL,
-    UnitTypeId::SMALL,
-    UnitTypeId::MEDIUM,
-    UnitTypeId::MEDIUM,
-    UnitTypeId::MEDIUM,
-    UnitTypeId::LARGE,
-    UnitTypeId::LARGE,
-    UnitTypeId::AIRCRAFT,
+    UnitTypeId::LIGHT_TANK,
+    UnitTypeId::MAIN_BATTLE_TANK,
+    UnitTypeId::LIGHT_ARTILLERY,
+    UnitTypeId::MOBILE_AA,
+    UnitTypeId::MISSILE_LAUNCHER,
+    UnitTypeId::ASSAULT_WALKER,
+    UnitTypeId::SNIPER,
+    UnitTypeId::GUNSHIP,
+    UnitTypeId::LIGHT_BOMBER,
+    UnitTypeId::MOBILE_FLAK,
 ];
 
 /// A fixed log: spawns and two structures per player at tick 0, periodic
-/// group moves, kills at tick 50 and respawns into the freed slots at tick
-/// 60. Each player removes a structure at tick 100, and walls drop across
+/// group moves, attack-moves and attacks, kills at tick 50 and respawns
+/// into the freed slots at tick 60. Each player removes a structure at tick 100, and walls drop across
 /// the map at tick 120 while groups are on the move, forcing replans.
 /// Handles are worked out from the allocation order, so some later ones
 /// are stale on purpose.
@@ -87,7 +87,17 @@ fn scenario_log(seed: u64) -> Vec<Command> {
                 let units = (0..UNITS_PER_PLAYER / 10)
                     .map(|k| handle(p, group * (UNITS_PER_PLAYER / 10) + k, generation))
                     .collect();
-                push(tick, p, CommandKind::Move { units, target });
+                let kind = match r(tick, e, 8) % 3 {
+                    0 => CommandKind::Move { units, target },
+                    1 => CommandKind::AttackMove { units, target },
+                    _ => {
+                        // Another player's unit, which may be dead.
+                        let q = (p + 1 + (r(tick, e, 9) % 7) as u8) % PLAYERS;
+                        let target = handle(q, (r(tick, e, 10) % 50) as u32, 0);
+                        CommandKind::Attack { units, target }
+                    }
+                };
+                push(tick, p, kind);
             }
         }
     }
@@ -105,7 +115,7 @@ fn scenario_log(seed: u64) -> Vec<Command> {
                 p,
                 CommandKind::DebugSpawn {
                     pos: Vec2::new(extent * 0.5, extent * 0.5),
-                    unit_type: UnitTypeId::MEDIUM,
+                    unit_type: UnitTypeId::MAIN_BATTLE_TANK,
                 },
             );
         }
@@ -138,11 +148,14 @@ fn run(seed: u64) -> Vec<u64> {
     assert!(stats.structures_placed >= u64::from(PLAYERS) + 4);
     assert!(stats.structures_removed > 0);
     assert!(sim.groups().as_slice().iter().any(|g| !g.routes.is_empty()));
-    assert_eq!(stats.died, u64::from(PLAYERS) * 50);
+    // The debug kills, and more in combat.
+    assert!(stats.died > u64::from(PLAYERS) * 50 + 100, "{stats:?}");
     assert_eq!(
         stats.spawned,
         u64::from(PLAYERS) * (u64::from(UNITS_PER_PLAYER) + 50)
     );
+    assert!(stats.shots > 1_000, "{stats:?}");
+    assert_eq!(sim.wrecks().len() as u64, stats.died);
     hashes
 }
 

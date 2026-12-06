@@ -40,11 +40,27 @@ pub enum CommandKind {
         units: Vec<UnitHandle>,
         target: Vec2,
     },
+    /// As [`Move`](Self::Move), but land units stop to fight enemies they
+    /// meet within weapon range, and go on once none are left in range.
+    /// Armed aircraft turn to engage what their weapons find.
+    AttackMove {
+        units: Vec<UnitHandle>,
+        target: Vec2,
+    },
+    /// Close in on one enemy unit and fire at it. The units move towards
+    /// it until it is in range of a weapon that can hit it, and follow it
+    /// if it moves. Weapons that cannot hit it fire at will. Ignored if
+    /// the target is dead, stale or the player's own; the units stop when
+    /// it dies.
+    Attack {
+        units: Vec<UnitHandle>,
+        target: UnitHandle,
+    },
     /// Debug: spawn one unit of a type for the player at a point, clamped
     /// to the map. A land unit on a cell it cannot stand in moves to the
     /// nearest one it can. An unknown type is ignored.
     DebugSpawn { pos: Vec2, unit_type: UnitTypeId },
-    /// Debug: destroy units the player owns.
+    /// Debug: destroy units the player owns. Each leaves a wreck.
     DebugKill { units: Vec<UnitHandle> },
     /// Debug: place a structure for the player, centred on `pos`, of
     /// `size` metres rounded to whole navigation cells (1 to 32 cells a
@@ -125,7 +141,7 @@ mod tests {
             seq,
             kind: CommandKind::DebugSpawn {
                 pos: Vec2::new(seq as f32, 0.0),
-                unit_type: UnitTypeId::SMALL,
+                unit_type: UnitTypeId::LIGHT_TANK,
             },
         }
     }

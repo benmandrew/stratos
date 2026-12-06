@@ -10,10 +10,23 @@
 //! sort key unique. Commands use [`EntityId::NONE`] as their source and
 //! share one sequence, counted in log order.
 
-use crate::math::Vec2;
+use crate::math::{Vec2, Vec3};
 use crate::structures::{Footprint, StructureHandle};
 use crate::unit_types::UnitTypeId;
 use crate::units::{EntityId, UnitHandle};
+
+/// A projectile a weapon fired, for phase 6 to create.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NewProjectile {
+    pub owner: u8,
+    /// The shooter's type and weapon slot, which give the weapon.
+    pub unit_type: UnitTypeId,
+    pub slot: u8,
+    pub origin: Vec3,
+    pub vel: Vec3,
+    /// The unit a homing missile steers towards.
+    pub target: Option<UnitHandle>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventKind {
@@ -24,8 +37,15 @@ pub enum EventKind {
         unit_type: UnitTypeId,
         pos: Vec2,
     },
-    /// Remove a unit. Ignored if the unit is already gone.
+    /// Remove a unit, leaving a wreck. Ignored if the unit is already
+    /// gone.
     Death { unit: UnitHandle },
+    /// Take health from a unit; at zero it dies and leaves a wreck.
+    /// Ignored if the unit is already gone.
+    Damage { unit: UnitHandle, amount: f32 },
+    /// Create a projectile. The target is [`EntityId::NONE`], as for
+    /// spawns; the source is the shooter.
+    SpawnProjectile(NewProjectile),
     /// Create a structure. The target is [`EntityId::NONE`], as for
     /// spawns. Refused if it overlaps another structure.
     PlaceStructure { owner: u8, footprint: Footprint },

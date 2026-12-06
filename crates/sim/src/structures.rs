@@ -124,16 +124,13 @@ impl Structures {
     }
 
     pub(crate) fn hash_into(&self, h: &mut StateHasher) {
-        h.write_u64(self.len() as u64);
-        for i in 0..self.len() {
-            h.write_u64(self.id[i].0);
-            h.write_u32(self.slot[i]);
-            h.write_u8(self.owner[i]);
-            let f = &self.footprint[i];
-            for v in [f.x0, f.y0, f.w, f.h] {
-                h.write_u32(v);
-            }
-        }
+        h.write_column(&self.id, |h, id| h.write_u64(id.0));
+        h.write_column(&self.slot, |h, &s| h.write_u32(s));
+        h.write_column(&self.owner, |h, &o| h.write_u8(o));
+        h.write_column(&self.footprint, |h, f| {
+            h.write_u32x2(f.x0, f.y0);
+            h.write_u32x2(f.w, f.h);
+        });
         self.slots.hash_into(h);
     }
 

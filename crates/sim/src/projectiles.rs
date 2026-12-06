@@ -1,0 +1,411 @@
+//! Projectiles: dense storage and phase 5, flight and hit tests.
+//!
+//! Projectiles are created in phase 6 from the shots of phase 4, so a shot
+//! first moves in the next tick's phase 5. Direct shots, shells and bombs
+//! follow analytic paths from their launch point, `origin + vel·t` plus
+//! gravity for shells and bombs, so no error builds up. Homing missiles
+//! integrate their velocity each tick, turning at most their turn rate
+//! towards their target. Each tick a projectile's path segment is swept
+//! against enemy units' bounding spheres, through the spatial grid, and
+//! against the terrain. The first hit ends the projectile and queues its
+//! damage: on the unit hit, or on every enemy unit in its blast radius.
+//! Projectiles that leave the map or outlive their weapon's reach vanish.
+//!
+//! Nothing refers to a projectile, so the storage has no handles. Phase 5
+//! lists the rows that finished; phase 6 removes them with an
+//! order-keeping compaction, then appends new projectiles in event order.
+
+use rayon::prelude::*;
+
+use crate::combat::{Impact, World, handle_of_row};
+use crate::events::{Event, EventKind, NewProjectile};
+use crate::hash::StateHasher;
+use crate::math::Vec3;
+use crate::sim::{Sim, TICK_RATE_HZ, TICK_SECONDS};
+use crate::unit_types::{GRAVITY, UnitTypeId, Weapon, WeaponKind};
+use crate::units::{EntityId, UnitHandle, Units, write_handle, write_vec3};
+
+/// Shells and bombs vanish after this many ticks, if they have hit
+/// nothing.
+pub const MAX_FALL_TICKS: u16 = 60 * TICK_RATE_HZ as u16;
+
+/// Direct shots fly this multiple of their range before they vanish;
+/// missiles, which turn, twice that.
+const DIRECT_REACH: f32 = 1.3;
+const HOMING_REACH: f32 = 2.0;
+
+/// Rows per `rayon` task.
+const MIN_LEN: usize = 512;
+
+/// The weapon that fired a projectile: the shooter's type and the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeaponRef {
+    pub unit_type: UnitTypeId,
+    pub slot: u8,
+}
+
+impl WeaponRef {
+    pub fn def(self) -> &'static Weapon {
+        &self.unit_type.def().weapons[usize::from(self.slot)]
+    }
+}
+
+/// How many ticks a weapon's projectiles live at most.
+pub fn lifetime_ticks(w: &Weapon) -> u16 {
+    let reach = match w.kind {
+        WeaponKind::Direct => DIRECT_REACH,
+        WeaponKind::Homing { .. } => HOMING_REACH,
+        _ => return MAX_FALL_TICKS,
+    };
+    let secs = w.range * reach / w.speed;
+    ((secs * TICK_RATE_HZ as f32) as u16 + 1).min(MAX_FALL_TICKS)
+}
+
+/// Structure-of-arrays projectile storage.
+#[derive(Clone, Debug, Default)]
+pub struct Projectiles {
+    pub(crate) id: Vec<EntityId>,
+    pub(crate) owner: Vec<u8>,
+    pub(crate) weapon: Vec<WeaponRef>,
+    /// Launch point.
+    pub(crate) origin: Vec<Vec3>,
+    /// Launch velocity; for homing missiles, the current velocity.
+    pub(crate) vel: Vec<Vec3>,
+    pub(crate) pos: Vec<Vec3>,
+    /// Position at the start of the last tick, for client interpolation.
+    pub(crate) prev_pos: Vec<Vec3>,
+    /// Ticks flown.
+    pub(crate) age: Vec<u16>,
+    /// The unit a homing missile steers towards.
+    pub(crate) target: Vec<Option<UnitHandle>>,
+}
+
+impl Projectiles {
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+
+    pub fn ids(&self) -> &[EntityId] {
+        &self.id
+    }
+
+    pub fn owners(&self) -> &[u8] {
+        &self.owner
+    }
+
+    pub fn weapons(&self) -> &[WeaponRef] {
+        &self.weapon
+    }
+
+    pub fn positions(&self) -> &[Vec3] {
+        &self.pos
+    }
+
+    pub fn prev_positions(&self) -> &[Vec3] {
+        &self.prev_pos
+    }
+
+    /// Launch velocities; for homing missiles, current velocities.
+    pub fn velocities(&self) -> &[Vec3] {
+        &self.vel
+    }
+
+    pub fn targets(&self) -> &[Option<UnitHandle>] {
+        &self.target
+    }
+
+    pub fn ages(&self) -> &[u16] {
+        &self.age
+    }
+
+    pub(crate) fn push(&mut self, id: EntityId, p: &NewProjectile) {
+        self.id.push(id);
+        self.owner.push(p.owner);
+        self.weapon.push(WeaponRef {
+            unit_type: p.unit_type,
+            slot: p.slot,
+        });
+        self.origin.push(p.origin);
+        self.vel.push(p.vel);
+        self.pos.push(p.origin);
+        self.prev_pos.push(p.origin);
+        self.age.push(0);
+        self.target.push(p.target);
+    }
+
+    /// Removes the given rows, which must be sorted and distinct, keeping
+    /// the order of the rest.
+    pub(crate) fn remove_sorted(&mut self, rows: &[u32]) {
+        if rows.is_empty() {
+            return;
+        }
+        let n = self.len();
+        let mut keep = vec![true; n];
+        for &r in rows {
+            keep[r as usize] = false;
+        }
+        fn retain<T>(v: &mut Vec<T>, keep: &[bool]) {
+            let mut k = 0;
+            v.retain(|_| {
+                k += 1;
+                keep[k - 1]
+            });
+        }
+        retain(&mut self.id, &keep);
+        retain(&mut self.owner, &keep);
+        retain(&mut self.weapon, &keep);
+        retain(&mut self.origin, &keep);
+        retain(&mut self.vel, &keep);
+        retain(&mut self.pos, &keep);
+        retain(&mut self.prev_pos, &keep);
+        retain(&mut self.age, &keep);
+        retain(&mut self.target, &keep);
+    }
+
+    pub(crate) fn hash_into(&self, h: &mut StateHasher) {
+        h.write_column(&self.id, |h, id| h.write_u64(id.0));
+        h.write_column(&self.owner, |h, &o| h.write_u8(o));
+        h.write_column(&self.weapon, |h, w| {
+            h.write_u32x2(u32::from(w.unit_type.0), u32::from(w.slot));
+        });
+        h.write_column(&self.origin, write_vec3);
+        h.write_column(&self.vel, write_vec3);
+        h.write_column(&self.pos, write_vec3);
+        h.write_column(&self.prev_pos, write_vec3);
+        h.write_column(&self.age, |h, &a| h.write_u16(a));
+        h.write_column(&self.target, |h, &t| write_handle(h, t));
+    }
+
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let n = self.len();
+        let lens = [
+            self.owner.len(),
+            self.weapon.len(),
+            self.origin.len(),
+            self.vel.len(),
+            self.pos.len(),
+            self.prev_pos.len(),
+            self.age.len(),
+            self.target.len(),
+        ];
+        if lens.iter().any(|&l| l != n) {
+            return Err(format!(
+                "projectile column lengths {lens:?} differ from {n}"
+            ));
+        }
+        for i in 0..n {
+            let w = self.weapon[i];
+            let Some(t) = w.unit_type.get() else {
+                return Err(format!("projectile {i} has unknown type"));
+            };
+            let Some(def) = t.weapons.get(usize::from(w.slot)) else {
+                return Err(format!("projectile {i} has weapon slot {}", w.slot));
+            };
+            if matches!(def.kind, WeaponKind::Instant { .. }) {
+                return Err(format!("projectile {i} is from an instant weapon"));
+            }
+            if self.age[i] > lifetime_ticks(def) {
+                return Err(format!("projectile {i} outlived its weapon's reach"));
+            }
+            if !self.pos[i].is_finite() || !self.vel[i].is_finite() {
+                return Err(format!("projectile {i} at {:?}", self.pos[i]));
+            }
+        }
+        if self.id.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("projectile IDs are not increasing".into());
+        }
+        Ok(())
+    }
+}
+
+/// Phase 5 output, merged across threads.
+#[derive(Default)]
+struct Out {
+    events: Vec<Event>,
+    impacts: Vec<Impact>,
+    /// Rows that finished.
+    done: Vec<u32>,
+}
+
+impl Out {
+    fn merge(mut self, mut other: Self) -> Self {
+        self.events.append(&mut other.events);
+        self.impacts.append(&mut other.impacts);
+        self.done.append(&mut other.done);
+        self
+    }
+}
+
+/// Turns `v` towards `want` by at most `max` radians, keeping its length.
+pub fn turn_towards(v: Vec3, want: Vec3, max: f32) -> Vec3 {
+    let speed = v.length();
+    let a = v / speed;
+    let b = want.normalize_or_zero();
+    if b == Vec3::ZERO {
+        return v;
+    }
+    let cos = a.dot(b).clamp(-1.0, 1.0);
+    let angle = libm::acosf(cos);
+    if angle <= max {
+        return b * speed;
+    }
+    let sin = libm::sinf(angle);
+    let dir = if sin < 1e-4 {
+        // Straight away from the target: turn about any perpendicular.
+        let side = a.cross(Vec3::new(0.0, 0.0, 1.0)).normalize_or_zero();
+        let side = if side == Vec3::ZERO {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            side
+        };
+        a * libm::cosf(max) + side * libm::sinf(max)
+    } else {
+        (a * libm::sinf(angle - max) + b * libm::sinf(max)) / sin
+    };
+    dir.normalize_or_zero() * speed
+}
+
+impl Sim {
+    /// Phase 5: moves every projectile and tests what its path met.
+    pub(crate) fn fly_projectiles(&mut self) {
+        let Units {
+            id,
+            slot,
+            pos,
+            prev_pos,
+            owner,
+            unit_type,
+            slots,
+            ..
+        } = &self.units;
+        let world = World {
+            grid: &self.spatial,
+            map: &self.heightmap,
+            id,
+            slot,
+            pos,
+            prev: prev_pos,
+            types: unit_type,
+            owner,
+            slots,
+        };
+        let extent = self.heightmap.extent();
+        let p = &mut self.projectiles;
+        let (pid, powner, pweapon, porigin, ptarget) =
+            (&p.id, &p.owner, &p.weapon, &p.origin, &p.target);
+        let out = (
+            p.pos.par_iter_mut(),
+            p.prev_pos.par_iter_mut(),
+            p.vel.par_iter_mut(),
+            p.age.par_iter_mut(),
+        )
+            .into_par_iter()
+            .enumerate()
+            .with_min_len(MIN_LEN)
+            .fold(Out::default, |mut out, (k, (pos, prev, vel, age))| {
+                let w = pweapon[k].def();
+                *prev = *pos;
+                *age += 1;
+                let t = f32::from(*age) * TICK_SECONDS;
+                let origin = porigin[k];
+                *pos = match w.kind {
+                    WeaponKind::Direct => origin + *vel * t,
+                    WeaponKind::Ballistic | WeaponKind::Bomb => {
+                        origin + *vel * t - Vec3::new(0.0, 0.0, 0.5 * GRAVITY * t * t)
+                    }
+                    WeaponKind::Homing { turn_rate } => {
+                        if let Some(j) = ptarget[k].and_then(|h| world.resolve(h)) {
+                            let want = world.centre(j) - *prev;
+                            *vel = turn_towards(*vel, want, turn_rate * TICK_SECONDS);
+                        }
+                        *prev + *vel * TICK_SECONDS
+                    }
+                    WeaponKind::Instant { .. } => {
+                        unreachable!("instant weapons fire no projectiles")
+                    }
+                };
+                let mine = powner[k];
+                let source = pid[k];
+                // Shells with a blast have proximity fuses against aircraft.
+                if let Some(hit) = world.cast(*prev, *pos, w.targets, mine, w.damage_radius) {
+                    *pos = hit.point;
+                    let mut seq = 0;
+                    let mut damage = |out: &mut Out, j: usize| {
+                        out.events.push(Event {
+                            target: world.id[j],
+                            source,
+                            seq,
+                            kind: EventKind::Damage {
+                                unit: handle_of_row(world.slot, world.slots, j),
+                                amount: w.damage,
+                            },
+                        });
+                        seq += 1;
+                    };
+                    if w.damage_radius > 0.0 {
+                        world.for_each_in_blast(hit.point, w.damage_radius, w.targets, mine, |j| {
+                            damage(&mut out, j);
+                        });
+                        out.impacts.push(Impact {
+                            pos: hit.point,
+                            radius: w.damage_radius,
+                            source,
+                            seq: 0,
+                        });
+                    } else if let Some(j) = hit.unit {
+                        damage(&mut out, j);
+                    }
+                    out.done.push(k as u32);
+                    return out;
+                }
+                let inside = (0.0..=extent.x).contains(&pos.x) && (0.0..=extent.y).contains(&pos.y);
+                if !inside || *age >= lifetime_ticks(w) {
+                    out.done.push(k as u32);
+                }
+                out
+            })
+            .reduce(Out::default, Out::merge);
+        self.events.merge([out.events]);
+        self.impacts.extend(out.impacts);
+        self.impacts.sort_unstable_by_key(|i| (i.source, i.seq));
+        self.finished_projectiles = out.done;
+        self.finished_projectiles.sort_unstable();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turning_is_limited_and_keeps_speed() {
+        let v = Vec3::new(10.0, 0.0, 0.0);
+        let want = Vec3::new(0.0, 1.0, 0.0);
+        let turned = turn_towards(v, want, 0.1);
+        assert!((turned.length() - 10.0).abs() < 1e-4);
+        let angle = libm::acosf(turned.dot(v) / 100.0);
+        assert!((angle - 0.1).abs() < 1e-4, "{angle}");
+        // Within reach, it points straight at the target.
+        let near = turn_towards(v, Vec3::new(1.0, 0.05, 0.0), 0.1);
+        assert!(
+            (near.normalize_or_zero() - Vec3::new(1.0, 0.05, 0.0).normalize_or_zero()).length()
+                < 1e-5
+        );
+        // Straight behind: still turns by the limit.
+        let back = turn_towards(v, Vec3::new(-1.0, 0.0, 0.0), 0.1);
+        assert!((libm::acosf(back.dot(v) / 100.0) - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn lifetimes() {
+        let w = &UnitTypeId::LIGHT_TANK.def().weapons[0];
+        // 140 m × 1.3 at 120 m/s is 1.52 s.
+        assert_eq!(lifetime_ticks(w), 16);
+        let w = &UnitTypeId::LIGHT_ARTILLERY.def().weapons[0];
+        assert_eq!(lifetime_ticks(w), MAX_FALL_TICKS);
+    }
+}

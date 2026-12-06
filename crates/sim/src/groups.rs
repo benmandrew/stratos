@@ -10,6 +10,7 @@ use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::nav::{FlowTarget, Path};
 use crate::unit_types::Layer;
+use crate::units::{UnitHandle, write_handle};
 
 /// Planned route shared by the group's members of one clearance class that
 /// start in one sector region.
@@ -34,6 +35,8 @@ pub struct Group {
     pub heading: f32,
     /// The slowest member's top speed.
     pub speed: f32,
+    /// For an attack order, the unit attacked. The goal follows it.
+    pub attack: Option<UnitHandle>,
     pub routes: Vec<Route>,
 }
 
@@ -60,7 +63,14 @@ impl Groups {
     }
 
     /// Adds a group with the next ID, which sorts after every other.
-    pub(crate) fn push(&mut self, layer: Layer, goal: Vec2, heading: f32, speed: f32) -> u32 {
+    pub(crate) fn push(
+        &mut self,
+        layer: Layer,
+        goal: Vec2,
+        heading: f32,
+        speed: f32,
+        attack: Option<UnitHandle>,
+    ) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         self.list.push(Group {
@@ -69,6 +79,7 @@ impl Groups {
             goal,
             heading,
             speed,
+            attack,
             routes: Vec::new(),
         });
         id
@@ -78,12 +89,10 @@ impl Groups {
         h.write_u32(self.next_id);
         h.write_u64(self.list.len() as u64);
         for g in &self.list {
-            h.write_u32(g.id);
-            h.write_u8(g.layer as u8);
-            h.write_f32(g.goal.x);
-            h.write_f32(g.goal.y);
-            h.write_f32(g.heading);
-            h.write_f32(g.speed);
+            h.write_u32x2(g.id, g.layer as u32);
+            h.write_f32x2(g.goal.x, g.goal.y);
+            h.write_f32x2(g.heading, g.speed);
+            write_handle(h, g.attack);
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {
                 h.write_u8(r.class);
