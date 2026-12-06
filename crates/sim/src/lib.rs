@@ -57,7 +57,9 @@ pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
 pub use replay::{
     Divergence, Playback, REPLAY_MAGIC, REPLAY_VERSION, Recorder, Replay, ReplayCheck,
 };
-pub use save::{Controller, LoadError, MapSpec, SAVE_MAGIC, SAVE_VERSION, SaveInfo};
+pub use save::{
+    Controller, LoadError, MapSpec, SAVE_MAGIC, SAVE_VERSION, SaveInfo, balance_fingerprint,
+};
 pub use sim::{PhaseTimings, Sim, Stats, TICK_RATE_HZ, TICK_SECONDS, site_footprint};
 pub use structure_types::{
     STRUCTURE_CAP, STRUCTURE_TYPES, ShieldStats, StructureKind, StructureType, StructureTypeId,

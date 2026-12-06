@@ -11,8 +11,8 @@ use std::sync::Arc;
 use rayon::ThreadPoolBuilder;
 use sim::rng::rand_u64;
 use sim::{
-    Command, CommandKind, Heightmap, MapInfo, MapSpec, Playback, Recorder, Replay, SaveInfo, Sim,
-    StructureHandle, StructureTypeId, Target, UnitHandle, UnitTypeId, Vec2,
+    Command, CommandKind, Heightmap, LoadError, MapInfo, MapSpec, Playback, Recorder, Replay,
+    SaveInfo, Sim, StructureHandle, StructureTypeId, Target, UnitHandle, UnitTypeId, Vec2,
 };
 
 const PLAYERS: u8 = 8;
@@ -626,4 +626,23 @@ fn tampering_is_caught_at_the_first_divergent_tick() {
     last.final_hash ^= 1 << 40;
     let check = Playback::new(last).unwrap().run_to_end();
     assert!(!check.ok());
+}
+
+/// A replay written with other balance data is refused, not played into
+/// a divergence: both its own header and its starting save carry the
+/// fingerprint.
+#[test]
+fn replays_of_other_balance_data_are_refused() {
+    let (replay, _) = recorded(5);
+    let fingerprint = |b: &[u8]| u64::from_le_bytes(b[12..20].try_into().unwrap());
+    let mut bytes = replay.to_bytes();
+    assert_eq!(fingerprint(&bytes), sim::balance_fingerprint());
+    assert_eq!(fingerprint(&replay.start), sim::balance_fingerprint());
+    bytes[15] ^= 0x10;
+    let e = Replay::from_bytes(&bytes).unwrap_err();
+    assert!(matches!(e, LoadError::Fingerprint { .. }), "{e}");
+    let mut old = replay;
+    old.start[19] ^= 0x01;
+    let e = Playback::new(old).err().unwrap();
+    assert!(matches!(e, LoadError::Fingerprint { .. }), "{e}");
 }

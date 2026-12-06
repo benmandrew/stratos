@@ -1,7 +1,7 @@
 //! Replays: a starting save, every command after it, and a hash trail.
 //!
 //! A replay file is framed like a save (magic `STRGRPLY`, version,
-//! length, body, checksum). The body holds:
+//! balance fingerprint, length, body, checksum). The body holds:
 //!
 //! - the save the replay starts from, whole: a match from its first tick
 //!   starts from a save taken before tick 0, which holds the setup (seed,
@@ -28,7 +28,7 @@ use crate::sim::Sim;
 pub const REPLAY_MAGIC: [u8; 8] = *b"STRGRPLY";
 
 /// The replay format version. Files of another version are refused.
-pub const REPLAY_VERSION: u32 = 1;
+pub const REPLAY_VERSION: u32 = 2;
 
 /// Ticks between the saves a [`Playback`] keeps for seeking back, unless
 /// set otherwise.

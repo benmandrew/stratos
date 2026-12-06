@@ -6,6 +6,7 @@
 //! |---|---|
 //! | 8 | magic, `STRGSAVE` |
 //! | 4 | format version, [`SAVE_VERSION`] |
+//! | 8 | [`balance_fingerprint`] of the build that wrote it |
 //! | 8 | body length |
 //! | n | body |
 //! | 8 | checksum of the body |
@@ -21,9 +22,11 @@
 //! navigation grid, spatial grids and flow-field cache) is rebuilt, not
 //! stored. Loading checks the checksum, the type IDs and owners, the
 //! state's invariants and finally the state hash, and refuses the file if
-//! any check fails.
+//! any check fails. A file whose balance fingerprint differs from this
+//! build's is refused before its body is read, since its match would play
+//! out differently.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::codec::{
     DecodeError, Persist, Reader, Writer, checksum, persist_enum, persist_struct, rle_decode,
@@ -44,9 +47,9 @@ use crate::nav::{FlowTarget, NavGrid, Path, RouteStep};
 use crate::projectiles::{Projectiles, WeaponRef, WeaponSource};
 use crate::sim::{Sim, Stats};
 use crate::slots::{Slot, SlotTable};
-use crate::structure_types::StructureTypeId;
+use crate::structure_types::{STRUCTURE_TYPES, StructureType, StructureTypeId};
 use crate::structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
-use crate::unit_types::{Layer, UnitTypeId};
+use crate::unit_types::{Layer, UNIT_TYPES, UnitType, UnitTypeId};
 use crate::units::{Combat, EntityId, MoveState, Order, Target, UnitHandle, Units, WeaponState};
 use crate::view::BlipKey;
 use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
@@ -55,10 +58,49 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 
-/// Magic, version and body length.
-const HEADER_LEN: usize = 8 + 4 + 8;
+/// Magic, version, balance fingerprint and body length.
+pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
+
+/// A fingerprint of the balance data the simulation reads: the unit and
+/// structure type tables, weapons and shields included, and the economy,
+/// wreck, defeat and intel constants. Saves and replays carry it, and a
+/// file written with other values is refused, since its match would play
+/// out differently. Changes to the simulation's code are not covered.
+pub fn balance_fingerprint() -> u64 {
+    static FINGERPRINT: OnceLock<u64> = OnceLock::new();
+    *FINGERPRINT.get_or_init(|| fingerprint_of(&UNIT_TYPES, &STRUCTURE_TYPES))
+}
+
+/// The fingerprint of these tables with this build's constants. The
+/// tables enter through their `Debug` text, so every field counts,
+/// including fields added later; floats print exactly.
+fn fingerprint_of(units: &[UnitType], structures: &[StructureType]) -> u64 {
+    use crate::economy as e;
+    let constants = [
+        e::START_MASS,
+        e::START_ENERGY,
+        e::UPKEEP_RESTART_SECS,
+        e::RECLAIM_RATE,
+        e::REPAIR_RATE,
+        e::REPAIR_COST,
+        e::TIER_SPEEDUP,
+        e::SITE_START_HEALTH,
+        crate::wrecks::WRECK_MASS_FRACTION,
+        crate::intel::RADAR_SPREAD,
+        crate::engineers::BUILD_RANGE_M,
+        crate::unit_types::GRAVITY,
+    ];
+    let counts = [
+        e::UNIT_CAP as usize,
+        crate::structure_types::STRUCTURE_CAP,
+        crate::defeat::DEFEAT_DELAY_TICKS as usize,
+        crate::defeat::DEFEAT_WINDOW_TICKS as usize,
+    ];
+    let text = format!("{units:?}\n{structures:?}\n{constants:?}\n{counts:?}");
+    checksum(text.as_bytes())
+}
 
 /// How to generate a match's map again. A simulation that knows its
 /// spec saves the spec instead of every height sample.
@@ -143,6 +185,12 @@ pub enum LoadError {
         found: u32,
         expected: u32,
     },
+    /// The file was written with other balance data: see
+    /// [`balance_fingerprint`].
+    Fingerprint {
+        found: u64,
+        expected: u64,
+    },
     /// The file is shorter than its header says.
     Truncated,
     /// The body does not match its checksum: the file is corrupt.
@@ -169,6 +217,11 @@ impl std::fmt::Display for LoadError {
             Self::Version { found, expected } => write!(
                 f,
                 "format version {found}, but this build reads version {expected}"
+            ),
+            Self::Fingerprint { found, expected } => write!(
+                f,
+                "written with other unit and structure tables (balance fingerprint \
+                 {found:016x}, this build {expected:016x})"
             ),
             Self::Truncated => write!(f, "the file is truncated"),
             Self::Checksum => write!(f, "the file is corrupt: checksum mismatch"),
@@ -197,18 +250,21 @@ impl From<std::io::Error> for LoadError {
     }
 }
 
-/// Wraps a body in a file: magic, version, length, body, checksum.
+/// Wraps a body in a file: magic, version, balance fingerprint, length,
+/// body, checksum.
 pub(crate) fn frame(magic: [u8; 8], version: u32, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_LEN + body.len() + 8);
     out.extend_from_slice(&magic);
     out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&balance_fingerprint().to_le_bytes());
     out.extend_from_slice(&(body.len() as u64).to_le_bytes());
     out.extend_from_slice(body);
     out.extend_from_slice(&checksum(body).to_le_bytes());
     out
 }
 
-/// Checks a file's header and checksum, and returns its body.
+/// Checks a file's header, fingerprint and checksum, and returns its
+/// body.
 pub(crate) fn unframe(bytes: &[u8], magic: [u8; 8], version: u32) -> Result<&[u8], LoadError> {
     if bytes.len() < 8 || bytes[..8] != magic {
         return Err(LoadError::NotASave);
@@ -223,7 +279,14 @@ pub(crate) fn unframe(bytes: &[u8], magic: [u8; 8], version: u32) -> Result<&[u8
             expected: version,
         });
     }
-    let len = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
+    let found = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
+    if found != balance_fingerprint() {
+        return Err(LoadError::Fingerprint {
+            found,
+            expected: balance_fingerprint(),
+        });
+    }
+    let len = u64::from_le_bytes(bytes[20..28].try_into().expect("8 bytes"));
     let rest = &bytes[HEADER_LEN..];
     if len > rest.len() as u64 || rest.len() as u64 - len < 8 {
         return Err(LoadError::Truncated);
@@ -1051,7 +1114,9 @@ mod tests {
             12,
             19,
             20,
-            21,
+            27,
+            28,
+            29,
             bytes.len() / 2,
             bytes.len() - 9,
             bytes.len() - 1,
@@ -1066,6 +1131,14 @@ mod tests {
             load(&v),
             Err(LoadError::Version { found, expected }) if found == SAVE_VERSION + 1
                 && expected == SAVE_VERSION
+        ));
+        // Another balance fingerprint.
+        let mut f = bytes.clone();
+        f[12] ^= 1;
+        assert!(matches!(
+            load(&f),
+            Err(LoadError::Fingerprint { found, expected }) if found == balance_fingerprint() ^ 1
+                && expected == balance_fingerprint()
         ));
         // Any flipped byte in the body or checksum.
         for k in (HEADER_LEN..bytes.len()).step_by(41) {
@@ -1094,6 +1167,24 @@ mod tests {
         let at = c.len() - 200;
         c[at] ^= 1;
         assert!(load(&reframe(&c)).is_err());
+    }
+
+    #[test]
+    fn fingerprint_covers_the_tables() {
+        let base = fingerprint_of(&UNIT_TYPES, &STRUCTURE_TYPES);
+        assert_eq!(base, balance_fingerprint());
+        let mut units = UNIT_TYPES;
+        units[3].health += 1.0;
+        assert_ne!(fingerprint_of(&units, &STRUCTURE_TYPES), base);
+        let mut units = UNIT_TYPES;
+        units[2].weapons = &[];
+        assert_ne!(fingerprint_of(&units, &STRUCTURE_TYPES), base);
+        let mut structures = STRUCTURE_TYPES;
+        structures[22].shield.as_mut().unwrap().regen *= 2.0;
+        assert_ne!(fingerprint_of(&UNIT_TYPES, &structures), base);
+        let mut structures = STRUCTURE_TYPES;
+        structures[1].mass_income += 0.5;
+        assert_ne!(fingerprint_of(&UNIT_TYPES, &structures), base);
     }
 
     #[test]
