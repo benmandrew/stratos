@@ -21,6 +21,7 @@ mod intel;
 mod link;
 mod models;
 mod overlay;
+mod recording;
 mod select;
 mod survey;
 mod terrain;
@@ -47,6 +48,7 @@ use sim::{
 
 use crate::demo::Demo;
 use crate::overlay::Overlays;
+use crate::recording::RecordTo;
 use crate::survey::Survey;
 
 /// Match seed for the terrain, the simulation and the demo driver.
@@ -62,8 +64,6 @@ const BATTLE_START_TICK: u32 = 150;
 const TICK_TIME_WINDOW: usize = 100;
 /// Frames to wait before taking a `--screenshot`.
 const SCREENSHOT_DELAY_FRAMES: u32 = 30;
-/// Where a match is recorded unless `--record` names another file.
-const DEFAULT_RECORD: &str = "replays/latest.replay";
 /// The file F6 saves to and F9 loads from.
 pub const QUICKSAVE: &str = "saves/quick.save";
 /// Ticks between writes of the replay being recorded, so a crash loses
@@ -117,7 +117,7 @@ pub struct Options {
     /// A skirmish against AI players instead of the scripted demo.
     pub skirmish: Option<Skirmish>,
     /// Where to record the match; `None` records nothing.
-    pub record: Option<PathBuf>,
+    pub record: Option<RecordTo>,
     /// Play this replay back instead of running a match.
     pub replay: Option<PathBuf>,
     /// Continue the game in this save.
@@ -239,10 +239,12 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      Works while the display is locked or asleep.
   --headless N       Run the demo or skirmish to tick N without a window,
                      printing statistics every 300 ticks.
-  --record PATH      Record the match to PATH (default replays/latest.replay
-                     in a window; nothing with --screenshot or --headless).
-                     The file is rewritten every game minute, at the end
-                     of the match and on exit.
+  --record PATH      Record the match to PATH. By default a window records
+                     each match to a new file, replays/YYYYMMDD-HHMMSS.replay
+                     (UTC start time), copied to replays/latest.replay, and
+                     keeps the newest 50; --screenshot and --headless record
+                     nothing. The file is rewritten every game minute, at
+                     the end of the match and on exit.
   --no-record        Record nothing.
   --replay PATH      Play a replay back: no AI or script runs, and each
                      tick's hash is checked against the recording. Space
@@ -409,7 +411,7 @@ impl Options {
                     let v = value()?;
                     seed = v.parse().map_err(|_| format!("bad seed: {v}"))?;
                 }
-                "--record" => o.record = Some(value()?.into()),
+                "--record" => o.record = Some(RecordTo::File(value()?.into())),
                 "--no-record" => no_record = true,
                 "--replay" => o.replay = Some(value()?.into()),
                 "--load" => o.load = Some(value()?.into()),
@@ -468,7 +470,7 @@ impl Options {
         if no_record {
             o.record = None;
         } else if o.record.is_none() && !o.offscreen() && o.headless.is_none() {
-            o.record = Some(DEFAULT_RECORD.into());
+            o.record = Some(RecordTo::default_folder());
         }
         if spectate || ai.is_some() || map_km.is_some() {
             skirmish = true;
@@ -558,8 +560,9 @@ pub struct Game {
     pub last_driver: Duration,
     recent_ticks: VecDeque<Duration>,
     recent_phases: VecDeque<PhaseTimings>,
-    /// Records the match, with the file it goes to.
-    recorder: Option<(Recorder, PathBuf)>,
+    /// Records the match, with the file it goes to and where the next
+    /// recording goes.
+    recorder: Option<(Recorder, PathBuf, RecordTo)>,
     /// A message for the status line, with when it was set.
     pub notice: Option<(String, Instant)>,
 }
@@ -752,26 +755,35 @@ impl Game {
             return Err("the save has other players".into());
         }
         self.write_replay();
-        let record = self.recorder.take().map(|(_, path)| path);
+        let record = self.recorder.take().map(|(_, _, to)| to);
         *self = game;
-        if let Some(path) = record {
-            self.record_to(path);
+        if let Some(to) = record {
+            self.record_to(to);
         }
         Ok(())
     }
 
-    /// Starts recording the match from now to `path`.
-    fn record_to(&mut self, path: PathBuf) {
+    /// Starts recording the match from now, to a new file if `to` is a
+    /// folder, and returns the file.
+    fn record_to(&mut self, to: RecordTo) -> PathBuf {
         let recorder = Recorder::new(&self.sim, &self.save_info());
-        self.recorder = Some((recorder, path));
+        let path = to.start();
+        self.recorder = Some((recorder, path.clone(), to));
+        path
     }
 
-    /// Writes the replay recorded so far, if recording.
+    /// Writes the replay recorded so far, if recording, and its copy as
+    /// the latest recording.
     pub fn write_replay(&mut self) {
-        let Some((recorder, path)) = &self.recorder else {
+        let Some((recorder, path, to)) = &self.recorder else {
             return;
         };
-        if let Err(e) = recorder.replay(&self.sim).write(path) {
+        let bytes = recorder.replay(&self.sim).to_bytes();
+        let written = sim::replay::write_atomic(path, &bytes).and_then(|()| match to.latest() {
+            Some(latest) => sim::replay::write_atomic(&latest, &bytes),
+            None => Ok(()),
+        });
+        if let Err(e) = written {
             eprintln!("replay: {}: {e}", path.display());
             self.notice = Some((format!("Recording failed: {e}"), Instant::now()));
             self.recorder = None;
@@ -896,7 +908,7 @@ impl Game {
             self.sim.tick_unhashed();
         } else {
             let hash = self.sim.tick();
-            if let Some((r, _)) = &mut self.recorder {
+            if let Some((r, ..)) = &mut self.recorder {
                 r.record(&self.sim, hash);
                 let tick = self.sim.current_tick();
                 let ended = self.sim.match_state().result().map(|r| r.tick + 1);
@@ -1037,8 +1049,8 @@ fn main() -> AppExit {
     {
         *k = PlayerKind::Human;
     }
-    if let Some(path) = &options.record {
-        game.record_to(path.clone());
+    if let Some(to) = &options.record {
+        let path = game.record_to(to.clone());
         println!("recording to {}", path.display());
     }
     let samples = game.sim.heightmap().cols();
@@ -1327,7 +1339,7 @@ fn write_replay_on_exit(world: &mut World, mut done: Local<bool>) {
     link::bring_home(world);
     let mut game = world.resource_mut::<Game>();
     game.write_replay();
-    if let Some((r, path)) = &game.recorder {
+    if let Some((r, path, _)) = &game.recorder {
         println!(
             "replay: ticks {}..{} written to {}",
             r.start_tick(),
@@ -1422,7 +1434,7 @@ mod tests {
             std::env::temp_dir().join(format!("stratos-client-test-{}.replay", std::process::id()));
         let mut a = Game::demo();
         a.kinds[0] = PlayerKind::Human;
-        a.record_to(path.clone());
+        a.record_to(RecordTo::File(path.clone()));
         while a.sim.current_tick() < 2_500 {
             a.step();
         }
