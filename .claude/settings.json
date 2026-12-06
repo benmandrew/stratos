@@ -1,0 +1,6 @@
+{
+  "worktree": {
+    "symlinkDirectories": ["target"],
+    "baseRef": "head"
+  }
+}
