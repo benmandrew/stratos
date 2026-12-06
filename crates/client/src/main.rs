@@ -1065,9 +1065,25 @@ fn main() -> AppExit {
     if game.is_replay() {
         game.seek(options.start_tick);
     }
-    while game.sim.current_tick() < options.start_tick && !game.is_replay() {
-        game.step();
-    }
+    let mut driver = Duration::ZERO;
+    let mut ticks = Duration::ZERO;
+    let mut phases = [Duration::ZERO; PhaseTimings::COUNT];
+    // Inside a pool, the tick's parallel phases start from a worker
+    // thread; from the main thread, each would wait for a worker to wake.
+    let pool = rayon::ThreadPoolBuilder::new()
+        .build()
+        .expect("the fast-forward's thread pool starts");
+    pool.install(|| {
+        while game.sim.current_tick() < options.start_tick && !game.is_replay() {
+            game.step();
+            driver += game.last_driver;
+            ticks += game.last_tick;
+            for (s, d) in phases.iter_mut().zip(game.sim.timings().as_array()) {
+                *s += d;
+            }
+        }
+    });
+    drop(pool);
     let units = game.sim.units().len();
     println!(
         "fast-forward: {} ticks in {:.2?}, {units} units{}",
@@ -1079,6 +1095,17 @@ fn main() -> AppExit {
             ""
         }
     );
+    if !ticks.is_zero() {
+        let total = t.elapsed();
+        let mut line = format!(
+            "  driver {driver:.2?}, ticks {ticks:.2?}, other {:.2?}; phases in ms:",
+            total.saturating_sub(driver + ticks)
+        );
+        for (name, d) in PhaseTimings::NAMES.iter().zip(phases) {
+            line += &format!(" {name} {:.0}", d.as_secs_f64() * 1e3);
+        }
+        println!("{line}");
+    }
     if let Some(path) = cache.filter(|_| !from_cache) {
         // A failed write only costs the next run its fast-forward.
         if let Err(e) = game.save_to(&path) {
