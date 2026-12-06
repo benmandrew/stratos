@@ -68,6 +68,8 @@ Each phase runs as a `rayon` parallel iteration over the dense arrays, and each 
 
 A uniform grid of 64 m cells, rebuilt every tick with a counting sort over cell index, with separate layers for land and air. Target acquisition, local avoidance and projectile hit tests all query it. Profiling picked the cell size: the mean rebuild took 2.9 ms at 24 m, 2.0 ms at 32 m, 0.8 ms at 64 m and 0.6 ms at 96 m, while movement time barely changed.
 
+Each cell counts its units at its own index, a prefix sum turns the counts into run ends, and units are scattered in reverse row order, so each cell's cursor ends at its start and lists its units by row. The prefix sum fills blocks of 16 empty cells with the running total, and runs on one thread below 65,536 cells. A layer that was empty and stays empty is neither cleared nor summed. In the combat benchmark the mean rebuild fell from 0.78–0.82 ms to 0.30–0.37 ms; on the 10 km demo map, with 187 units, from 119 µs to 7.5 µs.
+
 ## Movement
 
 - **Unit types.** A static table gives each type its movement layer (land or air), footprint radius, maximum speed and turn rate. The current types are placeholders: small, medium and large land units, and one aircraft.

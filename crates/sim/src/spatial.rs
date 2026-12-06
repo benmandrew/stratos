@@ -29,6 +29,13 @@ pub const MAX_STEP_M: f32 = 6.0;
 /// Cells per task in the parallel prefix sum.
 const PREFIX_CHUNK: usize = 1 << 14;
 
+/// The longest prefix sum done on one thread. Below this, splitting the
+/// work costs more than it saves.
+const SERIAL_PREFIX_MAX: usize = 1 << 16;
+
+/// Fewest units per task when finding cells.
+const MIN_LEN: usize = 256;
+
 /// One layer's units, sorted by cell.
 #[derive(Clone, Debug, Default)]
 pub struct LayerGrid {
@@ -97,6 +104,7 @@ impl SpatialGrid {
         let (cols, rows, inv) = (self.cols, self.rows, self.inv_cell);
         pos.par_iter()
             .zip(types.par_iter())
+            .with_min_len(MIN_LEN)
             .map(|(p, t)| {
                 let c = ((p.x * inv) as u32).min(cols - 1);
                 let r = ((p.y * inv) as u32).min(rows - 1);
@@ -104,40 +112,44 @@ impl SpatialGrid {
             })
             .collect_into_vec(&mut self.cell_of);
 
+        // Count each cell's units at its own index. A layer that held no
+        // units last tick still has every entry at zero.
         for l in &mut self.layers {
-            l.starts.fill(0);
+            if !l.rows.is_empty() {
+                l.starts.fill(0);
+            }
         }
+        let mut counts = [0usize; 2];
         for &(l, c) in &self.cell_of {
-            self.layers[usize::from(l)].starts[c as usize + 1] += 1;
+            self.layers[usize::from(l)].starts[c as usize] += 1;
+            counts[usize::from(l)] += 1;
         }
-        for l in &mut self.layers {
-            prefix_sum(&mut l.starts);
-            let n = *l.starts.last().expect("end entry") as usize;
+        for (l, &count) in self.layers.iter_mut().zip(&counts) {
+            // Each entry becomes the end of its cell's run, and the end
+            // entry, which counted nothing, the total.
+            if count > 0 {
+                prefix_sum(&mut l.starts);
+            }
+            let n = count;
             l.rows.resize(n, 0);
             l.pos.resize(n, Vec2::ZERO);
             l.radius.resize(n, 0.0);
             l.z.resize(n, 0.0);
             l.owner.resize(n, 0);
         }
-        // Scatter in row order, so each cell lists its units by row. The
-        // cursor for each cell is its start, advanced in place; the starts
-        // are restored by shifting afterwards.
-        for (i, &(l, c)) in self.cell_of.iter().enumerate() {
+        // Scatter in reverse row order, moving each cell's cursor down
+        // from its end. Each cursor ends at its cell's start, and each
+        // cell lists its units by row.
+        for (i, &(l, c)) in self.cell_of.iter().enumerate().rev() {
             let layer = &mut self.layers[usize::from(l)];
             let slot = &mut layer.starts[c as usize];
+            *slot -= 1;
             let at = *slot as usize;
-            *slot += 1;
             layer.rows[at] = i as u32;
             layer.pos[at] = pos[i].xy();
             layer.radius[at] = types[i].def().radius;
             layer.z[at] = pos[i].z;
             layer.owner[at] = owners[i];
-        }
-        for l in &mut self.layers {
-            // Each start now holds the next cell's start; shift back.
-            let n = l.starts.len();
-            l.starts.copy_within(0..n - 1, 1);
-            l.starts[0] = 0;
         }
     }
 
@@ -337,19 +349,40 @@ impl StructureGrid {
     }
 }
 
-/// Turns counts into exclusive prefix sums in place, in parallel chunks.
-fn prefix_sum(v: &mut [u32]) {
-    let sums: Vec<u32> = v
-        .par_chunks_mut(PREFIX_CHUNK)
-        .map(|chunk| {
-            let mut acc = 0u32;
-            for x in chunk.iter_mut() {
+/// Cells per block in [`scan`].
+const SCAN_BLOCK: usize = 16;
+
+/// Turns counts into inclusive prefix sums in place, and returns the
+/// total. Most cells hold no unit, so a block of zero counts is filled
+/// with the running total instead of summed cell by cell.
+fn scan(v: &mut [u32]) -> u32 {
+    let mut acc = 0u32;
+    let (blocks, rest) = v.as_chunks_mut::<SCAN_BLOCK>();
+    for block in blocks {
+        if block.iter().fold(0, |a, &x| a | x) == 0 {
+            block.fill(acc);
+        } else {
+            for x in block.iter_mut() {
                 acc += *x;
                 *x = acc;
             }
-            acc
-        })
-        .collect();
+        }
+    }
+    for x in rest {
+        acc += *x;
+        *x = acc;
+    }
+    acc
+}
+
+/// Turns counts into inclusive prefix sums in place: in parallel chunks
+/// for a long slice, on this thread for a short one.
+fn prefix_sum(v: &mut [u32]) {
+    if v.len() <= SERIAL_PREFIX_MAX {
+        scan(v);
+        return;
+    }
+    let sums: Vec<u32> = v.par_chunks_mut(PREFIX_CHUNK).map(scan).collect();
     let mut offsets = Vec::with_capacity(sums.len());
     let mut acc = 0u32;
     for s in sums {
@@ -448,14 +481,74 @@ mod tests {
 
     #[test]
     fn prefix_sum_matches_serial() {
-        let mut v: Vec<u32> = (0..100_000u32).map(|i| i % 7).collect();
-        let mut expect = v.clone();
-        let mut acc = 0;
-        for x in &mut expect {
-            acc += *x;
-            *x = acc;
+        // Dense and sparse counts, on both sides of the parallel cut-off
+        // and with lengths that are not a whole number of scan blocks.
+        let dense = |i: u32| i % 7;
+        let sparse = |i: u32| u32::from(i % 997 == 3) * (i % 5 + 1);
+        for len in [0, 1, 15, 17, 1_000, SERIAL_PREFIX_MAX as u32 + 9, 100_000] {
+            for count in [&dense as &dyn Fn(u32) -> u32, &sparse] {
+                let mut v: Vec<u32> = (0..len).map(count).collect();
+                let mut expect = v.clone();
+                let mut acc = 0;
+                for x in &mut expect {
+                    acc += *x;
+                    *x = acc;
+                }
+                prefix_sum(&mut v);
+                assert_eq!(v, expect, "length {len}");
+            }
         }
-        prefix_sum(&mut v);
-        assert_eq!(v, expect);
+    }
+
+    /// Every cell lists exactly the units inside it, by row, through a run
+    /// of rebuilds in which each layer fills, empties and fills again.
+    #[test]
+    fn rebuilds_match_a_scan_of_all_units() {
+        let extent = Vec2::new(3000.0, 2000.0);
+        let mut g = SpatialGrid::new(extent);
+        let cells = (g.cols * g.rows) as usize;
+        for round in 0..8u64 {
+            let n = [300, 0, 40, 1, 0, 500, 2, 300][round as usize];
+            let pos: Vec<Vec3> = (0..n)
+                .map(|i| {
+                    let r = crate::rng::rand_u64(7, round as u32, i, 0);
+                    let p = Vec2::new(crate::rng::unit_f32(r), crate::rng::unit_f32(r << 24));
+                    // Some units sit exactly on the far edges.
+                    let p = if i % 50 == 0 { Vec2::new(1.0, 1.0) } else { p };
+                    Vec2::new(p.x * extent.x, p.y * extent.y).extend(0.0)
+                })
+                .collect();
+            // Odd rounds have no aircraft, round 4 no land units.
+            let types: Vec<UnitTypeId> = (0..n)
+                .map(|i| match (round % 2 == 1, round == 4) {
+                    (_, true) => UnitTypeId::LIGHT_BOMBER,
+                    (false, false) if i % 3 == 0 => UnitTypeId::LIGHT_BOMBER,
+                    _ => UnitTypeId::LIGHT_TANK,
+                })
+                .collect();
+            let owners: Vec<u8> = (0..n).map(|i| (i % 4) as u8).collect();
+            g.rebuild(&pos, &types, &owners);
+            for layer in [Layer::Land, Layer::Air] {
+                let mut expect = vec![Vec::new(); cells];
+                for (i, (p, t)) in pos.iter().zip(&types).enumerate() {
+                    if t.def().layer == layer {
+                        let (c, r) = g.col_row(p.xy());
+                        expect[(r * g.cols + c) as usize].push(i as u32);
+                    }
+                }
+                let l = g.layer(layer);
+                assert_eq!(l.starts.len(), cells + 1);
+                assert_eq!(l.starts[cells] as usize, l.rows.len());
+                for (k, want) in expect.iter().enumerate() {
+                    let run = l.starts[k] as usize..l.starts[k + 1] as usize;
+                    assert_eq!(&l.rows[run.clone()], want, "round {round}, cell {k}");
+                    for e in run {
+                        let i = l.rows[e] as usize;
+                        assert_eq!(l.pos[e], pos[i].xy());
+                        assert_eq!(l.owner[e], owners[i]);
+                    }
+                }
+            }
+        }
     }
 }
