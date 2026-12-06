@@ -8,6 +8,7 @@ use sim::PhaseTimings;
 
 use crate::Game;
 use crate::camera::RtsCamera;
+use crate::intel::{Coverage, Viewpoint};
 use crate::overlay::Overlays;
 use crate::select::{Mode, Selection};
 use crate::ui::{BAR_ROW_PX, Control};
@@ -106,7 +107,8 @@ fn spawn_hud(mut commands: Commands, control: Res<Control>, options: Res<crate::
                     "WASD/arrows/edges pan | wheel zoom | left-click/drag select | \
                      right-click: move, attack, reclaim a wreck, repair, rally\n\
                      Q attack-move | R area reclaim | T reclaim patrol | Shift queues | \
-                     Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel",
+                     Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel | \
+                     F5 vision and radar coverage | V viewpoint (spectator)",
                 ),
                 font(12.0),
                 TextColor(Color::srgb(0.65, 0.65, 0.65)),
@@ -148,6 +150,9 @@ fn update_hud(
     virt: Res<Time<Virtual>>,
     speed: Res<Speed>,
     diagnostics: Res<DiagnosticsStore>,
+    viewpoint: Res<Viewpoint>,
+    coverage: Res<Coverage>,
+    control: Res<Control>,
     mut text: Single<&mut Text, With<HudText>>,
     mut players: Query<(&mut Text, &PlayerText), Without<HudText>>,
 ) {
@@ -237,6 +242,17 @@ fn update_hud(
             Some(Mode::PatrolReclaim) => "   RECLAIM PATROL: right-click the far end",
             None => "",
         },
+    );
+    let _ = writeln!(
+        s,
+        "Viewpoint: {}{}   F5 coverage [{}]",
+        viewpoint.label(),
+        if control.player.is_none() {
+            " (V cycles)"
+        } else {
+            ""
+        },
+        if coverage.0 { "on" } else { "off" },
     );
     let _ = write!(s, "Overlays:");
     for ((key, _, label), on) in Overlays::KEYS.iter().zip(overlays.as_array()) {

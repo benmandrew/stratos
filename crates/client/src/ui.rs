@@ -774,6 +774,27 @@ fn update_selection_panel(
     if let Some(w) = def.weapons.first() {
         let _ = writeln!(s, "weapon range {:.0} m, {:.0} dps", w.range, w.dps());
     }
+    if def.radar > 0.0 {
+        let paid = game
+            .sim
+            .economy()
+            .player(structures.owners()[j])
+            .is_some_and(|e| e.upkeep_paid);
+        let _ = writeln!(
+            s,
+            "radar {:.0} m, vision {:.0} m, upkeep {:.0} energy/s{}",
+            def.radar,
+            def.vision,
+            def.energy_upkeep,
+            if build >= 1.0 && !paid {
+                "   DARK: no energy"
+            } else {
+                ""
+            }
+        );
+    } else if def.vision > 0.0 {
+        let _ = writeln!(s, "vision {:.0} m", def.vision);
+    }
 }
 
 /// What the command panel shows; it is rebuilt when this changes.

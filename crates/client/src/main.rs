@@ -9,6 +9,7 @@ mod camera;
 mod demo;
 mod fx;
 mod hud;
+mod intel;
 mod overlay;
 mod select;
 mod terrain;
@@ -80,6 +81,13 @@ pub struct Options {
     pub ghost: Option<sim::StructureTypeId>,
     /// Start with the debug HUD hidden.
     pub no_hud: bool,
+    /// Start with player 1's radar structures selected.
+    pub select_radar: bool,
+    /// Whose intel the spectator demo starts with: `None` for
+    /// all-seeing.
+    pub viewpoint: Option<u8>,
+    /// Start with the coverage map in place of the fog.
+    pub coverage: bool,
 }
 
 /// What a close start looks at.
@@ -94,16 +102,19 @@ pub enum Focus {
 const USAGE: &str = "\
 Usage: client [--play] [--start-tick N] [--zoom strategic|close]
               [--focus base|hotspot] [--distance METRES] [--select METRES]
-              [--select-engineers] [--select-factories] [--ghost TYPE] [--no-hud]
+              [--select-engineers] [--select-factories] [--select-radar]
+              [--ghost TYPE] [--no-hud] [--viewpoint all|1|2] [--coverage]
               [--overlay LIST] [--screenshot PATH]
        client --headless N
 
   --play             Play blue (player 1) against the scripted red player,
-                     with the build menu, factory panel and orders. Without
-                     it both sides are scripted and the viewer spectates.
+                     with the build menu, factory panel and orders, seeing
+                     what blue's intel shows. Without it both sides are
+                     scripted and the viewer spectates.
   --start-tick N     Fast-forward the demo to tick N before showing it
                      (default 10800, 18 minutes of game time; 0 with
-                     --play).
+                     --play). With --play, the script plays blue until
+                     then and the viewer takes over.
   --zoom MODE        Start the camera over the whole map (strategic, the
                      default) or close to the ground over the fighting.
   --focus WHERE      Start close to the ground over blue's base or the
@@ -113,10 +124,16 @@ Usage: client [--play] [--start-tick N] [--zoom strategic|close]
                      the view selected.
   --select-engineers Start with blue's engineers selected.
   --select-factories Start with blue's land factories selected.
+  --select-radar     Start with blue's radar structures selected, showing
+                     their ranges.
   --ghost TYPE       Start placing a structure, such as t1-land-factory or
                      t1-energy-generator, with its ghost at the centre of
                      the view.
   --no-hud           Start with the debug HUD hidden (F4 shows it).
+  --viewpoint WHO    Spectate through player 1's or player 2's intel, or
+                     all-seeing (the default). V cycles them while running.
+  --coverage         Start with the coverage map, vision in green and radar
+                     in blue, in place of the fog. F5 toggles it.
   --overlay LIST     Start with debug overlays on: a comma-separated list
                      of blocked, sectors and flow, or all. F1, F2 and F3
                      toggle them while running.
@@ -149,6 +166,9 @@ impl Options {
             select_factories: false,
             ghost: None,
             no_hud: false,
+            select_radar: false,
+            viewpoint: None,
+            coverage: false,
         };
         let mut explicit_start = false;
         let mut args = std::env::args().skip(1);
@@ -193,6 +213,16 @@ impl Options {
                 "--select-engineers" => o.select_engineers = true,
                 "--no-hud" => o.no_hud = true,
                 "--select-factories" => o.select_factories = true,
+                "--select-radar" => o.select_radar = true,
+                "--coverage" => o.coverage = true,
+                "--viewpoint" => {
+                    o.viewpoint = match value()?.as_str() {
+                        "all" => None,
+                        "1" => Some(0),
+                        "2" => Some(1),
+                        v => return Err(format!("unknown viewpoint: {v}")),
+                    }
+                }
                 "--ghost" => {
                     let v = value()?;
                     o.ghost = Some(
@@ -208,6 +238,9 @@ impl Options {
         }
         if o.play && !explicit_start {
             o.start_tick = 0;
+        }
+        if o.play {
+            o.viewpoint = Some(0);
         }
         Ok(o)
     }
@@ -225,11 +258,11 @@ pub struct Game {
 }
 
 impl Game {
-    fn new(play: bool) -> Self {
+    /// A match with both sides scripted.
+    fn new() -> Self {
         let (map, info) = generate_skirmish_map(SEED, MAP_SAMPLES, demo::PLAYERS);
         let map = Arc::new(map);
-        let mut demo = Demo::new(SEED, map.extent(), &info);
-        demo.scripted[0] = !play;
+        let demo = Demo::new(SEED, map.extent(), &info);
         Self {
             sim: Sim::new_match(SEED, map, Arc::new(info), demo::PLAYERS),
             demo,
@@ -297,7 +330,9 @@ fn main() -> AppExit {
     };
 
     let t = Instant::now();
-    let mut game = Game::new(options.play);
+    // The script plays both sides through any fast-forward; with `--play`
+    // the viewer then takes blue over.
+    let mut game = Game::new();
     println!(
         "map: {MAP_SAMPLES} × {MAP_SAMPLES} samples in {:.2?}",
         t.elapsed()
@@ -318,6 +353,7 @@ fn main() -> AppExit {
     );
     game.recent_ticks.clear();
     game.recent_phases.clear();
+    game.demo.scripted[0] = !options.play;
 
     let mut app = App::new();
     // `--screenshot` renders the camera into an image instead of a window,
@@ -355,6 +391,8 @@ fn main() -> AppExit {
         .insert_resource(ui::Control {
             player: options.play.then_some(0),
         })
+        .insert_resource(intel::Viewpoint(options.viewpoint))
+        .insert_resource(intel::Coverage(options.coverage))
         .add_systems(FixedUpdate, run_tick)
         .add_plugins((
             terrain::TerrainPlugin,
@@ -365,6 +403,7 @@ fn main() -> AppExit {
             hud::HudPlugin,
             fx::FxPlugin,
             ui::UiPlugin,
+            intel::IntelPlugin,
         ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);

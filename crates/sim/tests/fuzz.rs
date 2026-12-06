@@ -8,7 +8,9 @@
 //! and reclaim; factories queue, group, rally, upgrade and cancel, all
 //! with the same kinds of bad input. The economy's invariants (stores in
 //! their caps, progress in range, counts within the caps) are checked
-//! with the rest.
+//! with the rest, as are intel's (grids unchanged since their rebuild,
+//! ghosts only of enemy structures) and the views' (only enemies in
+//! vision, blips only on radar).
 
 use std::sync::Arc;
 
@@ -72,7 +74,7 @@ fn wreck() -> impl Strategy<Value = WreckHandle> {
 
 /// Mostly real structure types, some unknown.
 fn structure_type() -> impl Strategy<Value = StructureTypeId> {
-    prop_oneof![8 => 0u8..19, 1 => any::<u8>()].prop_map(StructureTypeId)
+    prop_oneof![8 => 0u8..22, 1 => any::<u8>()].prop_map(StructureTypeId)
 }
 
 /// Economy and building commands.
@@ -273,6 +275,16 @@ proptest! {
             }
             // A second run of the same log keeps step.
             prop_assert_eq!(hash, b.tick());
+            // Views show only enemies in vision.
+            for p in 0..4u8 {
+                let v = a.view_for(p);
+                for x in v.enemy_units() {
+                    prop_assert!(v.sees(x.pos.xy()));
+                }
+                for b in v.blips() {
+                    prop_assert!(v.radar_covers(b.pos) && !v.sees(b.pos));
+                }
+            }
         }
 
         // Every finite spawn of a known type applies, and every death

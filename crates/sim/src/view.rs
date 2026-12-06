@@ -1,0 +1,309 @@
+//! A per-player view of the match, filtered through that player's intel,
+//! for the client and the AI.
+//!
+//! A [`PlayerView`] hands out copies, never references into the
+//! simulation's storage, so a consumer can read only what the player
+//! knows: its own units and structures in full, enemies in vision with
+//! their identity, enemies on radar as [`Blip`]s with a position only,
+//! and remembered enemy structures as [`Ghost`]s. Enemies the player
+//! has no intel on do not appear at all.
+
+use crate::economy::PlayerEconomy;
+use crate::heightmap::Heightmap;
+use crate::intel::{Ghost, INTEL_CELL_M, flags};
+use crate::map::MapInfo;
+use crate::math::{Vec2, Vec3};
+use crate::sim::Sim;
+use crate::structure_types::{StructureKind, StructureTypeId};
+use crate::structures::{Footprint, StructureHandle};
+use crate::unit_types::UnitTypeId;
+use crate::units::{EntityId, UnitHandle};
+use crate::wrecks::{WreckHandle, WreckSource};
+
+/// A unit the player owns or sees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitInfo {
+    pub handle: UnitHandle,
+    pub id: EntityId,
+    pub owner: u8,
+    pub unit_type: UnitTypeId,
+    pub pos: Vec3,
+    /// Position at the start of the last tick, for interpolation.
+    pub prev_pos: Vec3,
+    pub heading: f32,
+    pub health: f32,
+}
+
+/// A structure the player owns or sees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StructureInfo {
+    pub handle: StructureHandle,
+    pub id: EntityId,
+    pub owner: u8,
+    pub stype: StructureTypeId,
+    pub footprint: Footprint,
+    /// Ground height under the structure.
+    pub z: f32,
+    pub health: f32,
+    /// Build progress, 0 to 1.
+    pub build: f32,
+}
+
+/// An enemy on radar but out of vision: where it is, nothing more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blip {
+    pub pos: Vec2,
+    /// Position at the start of the last tick, for interpolation.
+    pub prev_pos: Vec2,
+}
+
+/// A wreck in vision.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WreckInfo {
+    pub handle: WreckHandle,
+    pub id: EntityId,
+    pub pos: Vec3,
+    pub heading: f32,
+    pub source: WreckSource,
+    pub mass: f32,
+}
+
+/// A player's visibility grid, read-only.
+#[derive(Clone, Copy, Debug)]
+pub struct IntelMap<'a> {
+    cols: u32,
+    rows: u32,
+    cells: Option<&'a [u8]>,
+}
+
+impl IntelMap<'_> {
+    pub fn cols(&self) -> u32 {
+        self.cols
+    }
+
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    /// Side of a cell, in metres.
+    pub fn cell_m(&self) -> f32 {
+        INTEL_CELL_M
+    }
+
+    /// The [`flags`] of cell (`x`, `y`), row 0 to the south; zero outside
+    /// the grid.
+    pub fn at(&self, x: u32, y: u32) -> u8 {
+        match self.cells {
+            Some(c) if x < self.cols && y < self.rows => c[(y * self.cols + x) as usize],
+            _ => 0,
+        }
+    }
+}
+
+/// What one player knows of the match. See the module documentation.
+#[derive(Clone, Copy)]
+pub struct PlayerView<'a> {
+    sim: &'a Sim,
+    player: u8,
+}
+
+impl Sim {
+    /// The match as `player` knows it.
+    pub fn view_for(&self, player: u8) -> PlayerView<'_> {
+        PlayerView { sim: self, player }
+    }
+}
+
+impl<'a> PlayerView<'a> {
+    pub fn player(&self) -> u8 {
+        self.player
+    }
+
+    /// The next tick to run.
+    pub fn tick(&self) -> u32 {
+        self.sim.current_tick()
+    }
+
+    pub fn heightmap(&self) -> &'a Heightmap {
+        self.sim.heightmap()
+    }
+
+    /// Start positions and deposits, which every player knows.
+    pub fn map_info(&self) -> &'a MapInfo {
+        self.sim.map_info()
+    }
+
+    /// The player's own economy.
+    pub fn economy(&self) -> Option<&'a PlayerEconomy> {
+        self.sim.economy().player(self.player)
+    }
+
+    pub fn intel(&self) -> IntelMap<'a> {
+        let i = &self.sim.intel;
+        IntelMap {
+            cols: i.cols(),
+            rows: i.rows(),
+            cells: i.cells(self.player),
+        }
+    }
+
+    /// Whether the player sees a point.
+    pub fn sees(&self, p: Vec2) -> bool {
+        self.sim.intel.flags(self.player, p) & flags::VISION != 0
+    }
+
+    /// Whether the player's radar covers a point.
+    pub fn radar_covers(&self, p: Vec2) -> bool {
+        self.sim.intel.flags(self.player, p) & flags::RADAR != 0
+    }
+
+    fn unit(&self, i: usize) -> UnitInfo {
+        let u = &self.sim.units;
+        UnitInfo {
+            handle: u.handle_at(i),
+            id: u.id[i],
+            owner: u.owner[i],
+            unit_type: u.unit_type[i],
+            pos: u.pos[i],
+            prev_pos: u.prev_pos[i],
+            heading: u.heading[i],
+            health: u.health[i],
+        }
+    }
+
+    fn structure(&self, j: usize) -> StructureInfo {
+        let s = &self.sim.structures;
+        StructureInfo {
+            handle: s.handle_at(j),
+            id: s.id[j],
+            owner: s.owner[j],
+            stype: s.stype[j],
+            footprint: s.footprint[j],
+            z: s.z[j],
+            health: s.health[j],
+            build: s.build[j],
+        }
+    }
+
+    /// The intel flags over unit row `i`.
+    fn unit_flags(&self, i: usize) -> u8 {
+        let u = &self.sim.units;
+        self.sim.intel.flags(self.player, u.pos[i].xy())
+    }
+
+    /// The intel flags over structure row `j`.
+    fn structure_flags(&self, j: usize) -> u8 {
+        let s = &self.sim.structures;
+        self.sim.intel.footprint_flags(self.player, s.footprint[j])
+    }
+
+    /// The player's units, in storage order.
+    pub fn own_units(&self) -> impl Iterator<Item = UnitInfo> + '_ {
+        let u = &self.sim.units;
+        (0..u.len())
+            .filter(move |&i| u.owner[i] == self.player)
+            .map(move |i| self.unit(i))
+    }
+
+    /// Enemy units in vision, in storage order.
+    pub fn enemy_units(&self) -> impl Iterator<Item = UnitInfo> + '_ {
+        let u = &self.sim.units;
+        (0..u.len())
+            .filter(move |&i| u.owner[i] != self.player && self.unit_flags(i) & flags::VISION != 0)
+            .map(move |i| self.unit(i))
+    }
+
+    /// Own units and enemy units in vision, in storage order.
+    pub fn units(&self) -> impl Iterator<Item = UnitInfo> + '_ {
+        let u = &self.sim.units;
+        (0..u.len())
+            .filter(move |&i| u.owner[i] == self.player || self.unit_flags(i) & flags::VISION != 0)
+            .map(move |i| self.unit(i))
+    }
+
+    /// The player's structures, sites included, in storage order. Debug
+    /// blocks are left out.
+    pub fn own_structures(&self) -> impl Iterator<Item = StructureInfo> + '_ {
+        let s = &self.sim.structures;
+        (0..s.len())
+            .filter(move |&j| {
+                s.owner[j] == self.player && s.stype[j].def().kind != StructureKind::Block
+            })
+            .map(move |j| self.structure(j))
+    }
+
+    /// Enemy structures in vision, in storage order.
+    pub fn enemy_structures(&self) -> impl Iterator<Item = StructureInfo> + '_ {
+        let s = &self.sim.structures;
+        (0..s.len())
+            .filter(move |&j| {
+                s.owner[j] != self.player
+                    && s.stype[j] != StructureTypeId::BLOCK
+                    && self.structure_flags(j) & flags::VISION != 0
+            })
+            .map(move |j| self.structure(j))
+    }
+
+    /// Own structures and enemy structures in vision, in storage order.
+    pub fn structures(&self) -> impl Iterator<Item = StructureInfo> + '_ {
+        self.own_structures().chain(self.enemy_structures())
+    }
+
+    /// Enemy units on radar and out of vision, then enemy structures the
+    /// same, unless the player remembers them as ghosts.
+    pub fn blips(&self) -> Vec<Blip> {
+        let u = &self.sim.units;
+        let s = &self.sim.structures;
+        let radar_only = |f: u8| f & flags::RADAR != 0 && f & flags::VISION == 0;
+        let mut out: Vec<Blip> = (0..u.len())
+            .filter(|&i| u.owner[i] != self.player && radar_only(self.unit_flags(i)))
+            .map(|i| Blip {
+                pos: u.pos[i].xy(),
+                prev_pos: u.prev_pos[i].xy(),
+            })
+            .collect();
+        let ghosts = self.sim.intel.ghosts(self.player);
+        out.extend(
+            (0..s.len())
+                .filter(|&j| {
+                    s.owner[j] != self.player
+                        && s.stype[j] != StructureTypeId::BLOCK
+                        && radar_only(self.structure_flags(j))
+                        && ghosts.binary_search_by_key(&s.id[j], |g| g.id).is_err()
+                })
+                .map(|j| {
+                    let c = s.footprint[j].centre();
+                    Blip {
+                        pos: c,
+                        prev_pos: c,
+                    }
+                }),
+        );
+        out
+    }
+
+    /// Remembered enemy structures out of vision now, as last seen. Some
+    /// may since have been destroyed.
+    pub fn ghosts(&self) -> impl Iterator<Item = &'a Ghost> + '_ {
+        let intel = &self.sim.intel;
+        intel
+            .ghosts(self.player)
+            .iter()
+            .filter(move |g| intel.footprint_flags(self.player, g.footprint) & flags::VISION == 0)
+    }
+
+    /// Wrecks in vision.
+    pub fn wrecks(&self) -> impl Iterator<Item = WreckInfo> + '_ {
+        let w = self.sim.wrecks();
+        (0..w.len())
+            .filter(move |&k| self.sees(w.positions()[k].xy()))
+            .map(move |k| WreckInfo {
+                handle: w.handle_at(k),
+                id: w.ids()[k],
+                pos: w.positions()[k],
+                heading: w.headings()[k],
+                source: w.sources()[k],
+                mass: w.mass()[k],
+            })
+    }
+}

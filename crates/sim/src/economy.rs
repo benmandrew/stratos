@@ -13,7 +13,11 @@
 //! The phase runs serially, in a fixed order:
 //!
 //! 1. Income: the base income plus complete producers that are not
-//!    upgrading, and the caps from complete storage structures.
+//!    upgrading, and the caps from complete storage structures. Then
+//!    upkeep: complete radar draws energy before any consumer. A player
+//!    who cannot pay it all pays nothing, and their radar goes dark until
+//!    they have [`UPKEEP_RESTART_SECS`] of upkeep in store, so a stalled
+//!    radar does not flicker.
 //! 2. Reclaim: engineers take mass from wrecks, as extra income.
 //! 3. Factory work: pending upgrades start, and idle factories take items
 //!    from their groups' queues.
@@ -48,6 +52,9 @@ pub const BASE_ENERGY_STORAGE: f32 = 5_000.0;
 /// Income every player has without producers, per second.
 pub const BASE_MASS_INCOME: f32 = 1.0;
 pub const BASE_ENERGY_INCOME: f32 = 20.0;
+/// Once upkeep goes unpaid, it starts again only when the energy store
+/// holds this many seconds of it.
+pub const UPKEEP_RESTART_SECS: f32 = 5.0;
 
 /// Mass per second a T1 engineer reclaims; others scale with build rate.
 pub const RECLAIM_RATE: f32 = 5.0;
@@ -78,6 +85,12 @@ pub struct PlayerEconomy {
     pub energy_expense: f32,
     /// The efficiency every consumer ran at in the last tick, 0 to 1.
     pub efficiency: f32,
+    /// Energy per second complete structures need to run, such as radar.
+    /// Included in demand, and in expense while paid.
+    pub energy_upkeep: f32,
+    /// Whether the last tick's upkeep was paid. Radar works only while it
+    /// is. See [`UPKEEP_RESTART_SECS`].
+    pub upkeep_paid: bool,
     /// Live units, and live structures including sites.
     pub units: u32,
     pub structures: u32,
@@ -97,6 +110,8 @@ impl PlayerEconomy {
         mass_expense: 0.0,
         energy_expense: 0.0,
         efficiency: 1.0,
+        energy_upkeep: 0.0,
+        upkeep_paid: true,
         units: 0,
         structures: 0,
     };
@@ -118,8 +133,9 @@ impl PlayerEconomy {
         h.write_f32x2(self.mass_income, self.energy_income);
         h.write_f32x2(self.mass_demand, self.energy_demand);
         h.write_f32x2(self.mass_expense, self.energy_expense);
-        h.write_f32(self.efficiency);
+        h.write_f32x2(self.efficiency, self.energy_upkeep);
         h.write_u32x2(self.units, self.structures);
+        h.write_u8(u8::from(self.upkeep_paid));
     }
 }
 
@@ -166,6 +182,7 @@ impl Economy {
                 return Err(format!("player {k} efficiency {}", p.efficiency));
             }
             let rates = [
+                p.energy_upkeep,
                 p.mass_income,
                 p.energy_income,
                 p.mass_demand,
@@ -217,6 +234,7 @@ impl Sim {
         let mut energy_in = [BASE_ENERGY_INCOME; MAX_PLAYERS];
         let mut mass_cap = [BASE_MASS_STORAGE; MAX_PLAYERS];
         let mut energy_cap = [BASE_ENERGY_STORAGE; MAX_PLAYERS];
+        let mut upkeep = [0.0f32; MAX_PLAYERS];
         let s = &self.structures;
         for j in 0..s.len() {
             let p = usize::from(s.owner[j]);
@@ -226,6 +244,7 @@ impl Sim {
             let t = s.stype[j].def();
             mass_cap[p] += t.mass_storage;
             energy_cap[p] += t.energy_storage;
+            upkeep[p] += t.energy_upkeep;
             if s.upgrade[j].is_none() {
                 mass_in[p] += t.mass_income;
                 energy_in[p] += t.energy_income;
@@ -408,7 +427,17 @@ impl Sim {
         for p in 0..n_players {
             let pe = &mut self.economy.players[p];
             let have_m = pe.mass + mass_in[p] * dt;
-            let have_e = pe.energy + energy_in[p] * dt;
+            let mut have_e = pe.energy + energy_in[p] * dt;
+            // Upkeep comes first, all or nothing.
+            let due = upkeep[p] * dt;
+            let need = if pe.upkeep_paid {
+                due
+            } else {
+                upkeep[p] * UPKEEP_RESTART_SECS
+            };
+            pe.upkeep_paid = have_e >= need.max(due);
+            let paid = if pe.upkeep_paid { due } else { 0.0 };
+            have_e -= paid;
             let em = if mass_want[p] > have_m {
                 have_m / mass_want[p]
             } else {
@@ -430,9 +459,10 @@ impl Sim {
             pe.mass_income = mass_in[p];
             pe.energy_income = energy_in[p];
             pe.mass_demand = mass_want[p] / dt;
-            pe.energy_demand = energy_want[p] / dt;
+            pe.energy_demand = energy_want[p] / dt + upkeep[p];
             pe.mass_expense = spent_m / dt;
-            pe.energy_expense = spent_e / dt;
+            pe.energy_expense = (spent_e + paid) / dt;
+            pe.energy_upkeep = upkeep[p];
             pe.efficiency = e;
         }
 

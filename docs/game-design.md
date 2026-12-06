@@ -58,6 +58,9 @@ Design calls Claude made while the user was away, for review.
 - **Repair.** Engineers repair units and structures, at a resource cost proportional to the health restored.
 - **Structures.** Mass extractor, energy generator (T1, T2, T3), mass storage, energy storage, land factory, air factory, point defence (T1, T2) and anti-air turret (T1, T2). Engineers build structures up to their own tier.
 - **Structure cap.** Structures do not count toward the 2,000-unit cap; each player may have up to 1,000 structures.
+- **Vision and radar.** Every unit and structure has a vision radius, most a little beyond their direct-fire range. Scouts and air scouts see far, and the land scout carries a small radar. T1, T2 and T3 radar structures give increasing radar range at an energy upkeep.
+- **Radar fire.** Artillery and missiles firing at radar-only targets use 3× their normal spread.
+- **Remembered structures.** An enemy structure once seen stays on the player's map as a ghost with its last-known type, position and health, until vision shows it changed or gone.
 - **No line of sight.** Units fire at targets behind terrain, and the terrain absorbs the shot.
 - **Unit stats.** Every unit's health, speed, costs, build time and weapons are provisional values chosen to fit the tier-efficiency and match-length decisions. They are listed in [units.md](units.md).
 

@@ -58,9 +58,9 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M6: Intel
 
-- [ ] Visibility grids per player, with vision and radar.
-- [ ] Targeting rules for direct fire and for artillery and missiles.
-- [ ] Fog of war and radar blips in the client.
+- [x] Visibility grids per player, with vision and radar.
+- [x] Targeting rules for direct fire and for artillery and missiles.
+- [x] Fog of war and radar blips in the client.
 
 ## M7: Commanders and strategic weapons
 
@@ -87,3 +87,4 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.
 - **M4.** Units overlap heavily in dense groups, because separation steering is too weak in crowds. Interceptor cannons use linear lead only and miss turning aircraft. Effects are gizmo lines. All three are left for a polish pass after M9.
 - **M5.** Provisional balance gives far more energy than mass: in the demo, energy sits full at 21,000 while mass stalls. The scripted demo grows armies of only 100 to 175 units by 20 minutes, so the 18-minute default start shows little fighting. Idle engineers are sometimes left idle, idle units can block moving units, and wreck searches are linear scans. These go to the polish pass after M9.
+- **M6.** Players cannot order an attack on a blip, because a blip has no key that hides the enemy's identity. When a Direct weapon's target leaves vision, the shot it fires then gets the radar spread. The fog has blocky 40 m edges. In the demo, blue's mass stalls, so by 18 minutes it has only T1 radar coverage. The HUD's player counts include hidden enemies, but `--play` hides that part of the HUD. Selection rings stay drawn on selected units that go out of view. These go to the polish pass after M9.

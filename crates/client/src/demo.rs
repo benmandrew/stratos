@@ -15,8 +15,9 @@
 //!   generators while projected energy income trails projected mass
 //!   income, extractors on free deposits within a radius that grows with
 //!   game time, more factories on a timetable, storage when a store is
-//!   nearly full, and turrets in front of the base. Spare engineers
-//!   reclaim the wrecks round the rally point.
+//!   nearly full, radar of each tier as it unlocks, and turrets in front
+//!   of the base. Spare engineers reclaim the wrecks round the rally
+//!   point.
 //! - Land factories share one group and air factories another. Each
 //!   group's queue is kept topped up from a mix that follows the group's
 //!   highest tier, with engineers added until the player has enough of
@@ -30,7 +31,9 @@
 //!   base.
 //!
 //! Players listed as not scripted (`--play`) get no commands from the
-//! driver.
+//! driver. The driver reads the whole state, not its players' views, so
+//! it knows where the enemy base is without scouting; its orders still go
+//! through the simulation's checks.
 
 use std::collections::BTreeMap;
 
@@ -68,7 +71,7 @@ const LAND_MIX: [&[(U, u32)]; 3] = [
     ],
 ];
 const AIR_MIX: [&[(U, u32)]; 3] = [
-    &[(U::INTERCEPTOR, 3), (U::LIGHT_BOMBER, 2)],
+    &[(U::INTERCEPTOR, 3), (U::LIGHT_BOMBER, 2), (U::AIR_SCOUT, 1)],
     &[(U::GUNSHIP, 3)],
     &[
         (U::AIR_SUPERIORITY, 2),
@@ -107,8 +110,11 @@ const LAND_FACTORIES: [(usize, u32); 6] = [
 const AIR_FACTORIES: [(usize, u32); 4] = [(1, 3_000), (2, 6_000), (3, 8_400), (4, 9_600)];
 /// More land factories are built while mass piles up, up to this many.
 const MAX_LAND_FACTORIES: usize = 12;
-/// Turrets wanted from each tick on: (type, count, tick).
-const DEFENCES: [(S, usize, u32); 4] = [
+/// Radar and turrets wanted from each tick on: (type, count, tick).
+const DEFENCES: [(S, usize, u32); 7] = [
+    (S::RADAR_T1, 1, 1_200),
+    (S::RADAR_T2, 1, 5_400),
+    (S::RADAR_T3, 1, 8_400),
     (S::POINT_DEFENCE_T1, 2, 3_600),
     (S::ANTI_AIR_T1, 2, 3_600),
     (S::POINT_DEFENCE_T2, 2, 6_600),

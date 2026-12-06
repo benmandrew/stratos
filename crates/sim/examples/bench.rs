@@ -83,13 +83,13 @@ const BASE_MIX: [S; 16] = [
     S::MASS_STORAGE,
     S::ENERGY_STORAGE,
     S::POINT_DEFENCE_T2,
-    S::ENERGY_GENERATOR_T1,
+    S::RADAR_T1,
     S::ANTI_AIR_T2,
     S::LAND_FACTORY_T2,
     S::ENERGY_GENERATOR_T3,
     S::POINT_DEFENCE_T1,
     S::AIR_FACTORY_T1,
-    S::ANTI_AIR_T1,
+    S::RADAR_T2,
     S::LAND_FACTORY_T3,
 ];
 
@@ -268,6 +268,18 @@ fn main() {
         let mean = all.clone().sum::<Duration>() / steady.len() as u32;
         let worst = all.max().unwrap();
         println!("{name:<14} {mean:<10.3?} {worst:.3?}");
+    }
+    // The intel phase works only on rebuild ticks.
+    let rebuilds: Vec<Duration> = (1..phases.len())
+        .filter(|&k| (k as u32).is_multiple_of(sim::INTEL_PERIOD))
+        .map(|k| phases[k].intel)
+        .collect();
+    if let Some(&worst) = rebuilds.iter().max() {
+        let mean = rebuilds.iter().sum::<Duration>() / rebuilds.len() as u32;
+        println!(
+            "intel rebuilds {mean:<10.3?} {worst:.3?} (every {} ticks)",
+            sim::INTEL_PERIOD
+        );
     }
     println!("final hash     {hash:016x}");
 }

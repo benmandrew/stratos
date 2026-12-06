@@ -42,6 +42,9 @@ pub enum StructureKind {
     AirFactory,
     /// A defensive turret, with weapons.
     Turret,
+    /// Radar: shows enemies as blips over a wide area, at an energy
+    /// upkeep.
+    Radar,
 }
 
 impl StructureKind {
@@ -92,6 +95,14 @@ pub struct StructureType {
     pub mass_storage: f32,
     pub energy_storage: f32,
     pub weapons: &'static [Weapon],
+    /// Radius in which the structure gives its owner vision, in metres.
+    /// Sites under construction see too.
+    pub vision: f32,
+    /// Radius of radar while complete and powered, in metres.
+    pub radar: f32,
+    /// Energy per second the structure draws while complete. Without it,
+    /// the owner's radar goes dark.
+    pub energy_upkeep: f32,
 }
 
 impl StructureType {
@@ -136,6 +147,9 @@ impl StructureTypeId {
     pub const POINT_DEFENCE_T2: Self = Self(16);
     pub const ANTI_AIR_T1: Self = Self(17);
     pub const ANTI_AIR_T2: Self = Self(18);
+    pub const RADAR_T1: Self = Self(19);
+    pub const RADAR_T2: Self = Self(20);
+    pub const RADAR_T3: Self = Self(21);
 
     /// The type's stats, or `None` if the ID names no type.
     pub fn get(self) -> Option<&'static StructureType> {
@@ -243,11 +257,14 @@ const fn structure(name: &'static str, kind: StructureKind, tier: u8) -> Structu
         mass_storage: 0.0,
         energy_storage: 0.0,
         weapons: &[],
+        vision: 120.0,
+        radar: 0.0,
+        energy_upkeep: 0.0,
     }
 }
 
 /// The roster, indexed by [`StructureTypeId`].
-pub const STRUCTURE_TYPES: [StructureType; 19] = [
+pub const STRUCTURE_TYPES: [StructureType; 22] = [
     // Debug obstacle; any size, from debug commands only.
     StructureType {
         tier: 0,
@@ -258,6 +275,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 0.0,
         work: 0.0,
         buildable: false,
+        vision: 0.0,
         ..structure("block", StructureKind::Block, 0)
     },
     // ---- Mass extractors: only on deposits, upgraded in place ----
@@ -270,6 +288,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         work: 10.0,
         mass_income: 2.0,
         upgrade_to: Some(StructureTypeId::MASS_EXTRACTOR_T2),
+        vision: 120.0,
         ..structure("T1 mass extractor", StructureKind::MassExtractor, 1)
     },
     // Triples output; the upgrade pays back in about 2.5 minutes.
@@ -283,6 +302,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         mass_income: 6.0,
         buildable: false,
         upgrade_to: Some(StructureTypeId::MASS_EXTRACTOR_T3),
+        vision: 140.0,
         ..structure("T2 mass extractor", StructureKind::MassExtractor, 2)
     },
     // The late-game backbone; the upgrade pays back in about 3 minutes.
@@ -295,6 +315,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         upgrade_secs: 120.0,
         mass_income: 18.0,
         buildable: false,
+        vision: 160.0,
         ..structure("T3 mass extractor", StructureKind::MassExtractor, 3)
     },
     // ---- Energy generators: anywhere; each tier is its own structure ----
@@ -306,6 +327,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 750.0,
         work: 12.0,
         energy_income: 20.0,
+        vision: 120.0,
         ..structure("T1 energy generator", StructureKind::EnergyGenerator, 1)
     },
     // About 20% cheaper per energy/s than T1, for mid-game factories.
@@ -317,6 +339,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 4_000.0,
         work: 60.0,
         energy_income: 150.0,
+        vision: 150.0,
         ..structure("T2 energy generator", StructureKind::EnergyGenerator, 2)
     },
     // Feeds T3 factories and upgrades; a prime target for raids.
@@ -328,6 +351,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 16_000.0,
         work: 240.0,
         energy_income: 750.0,
+        vision: 180.0,
         ..structure("T3 energy generator", StructureKind::EnergyGenerator, 3)
     },
     // ---- Storage ----
@@ -339,6 +363,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 600.0,
         work: 15.0,
         mass_storage: 1_000.0,
+        vision: 100.0,
         ..structure("mass storage", StructureKind::MassStorage, 1)
     },
     // Banks energy, so brief stalls do not stop every factory.
@@ -349,6 +374,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 900.0,
         work: 15.0,
         energy_storage: 8_000.0,
+        vision: 100.0,
         ..structure("energy storage", StructureKind::EnergyStorage, 1)
     },
     // ---- Land factories: T1 built, T2 and T3 by upgrade ----
@@ -361,6 +387,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 1_800.0,
         work: 60.0,
         upgrade_to: Some(StructureTypeId::LAND_FACTORY_T2),
+        vision: 200.0,
         ..structure("T1 land factory", StructureKind::LandFactory, 1)
     },
     // Unlocks T2 land units and builds T1 units 1.5 times as fast.
@@ -374,6 +401,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         upgrade_secs: 90.0,
         buildable: false,
         upgrade_to: Some(StructureTypeId::LAND_FACTORY_T3),
+        vision: 200.0,
         ..structure("T2 land factory", StructureKind::LandFactory, 2)
     },
     // Unlocks T3 land units.
@@ -386,6 +414,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         work: 0.0,
         upgrade_secs: 180.0,
         buildable: false,
+        vision: 200.0,
         ..structure("T3 land factory", StructureKind::LandFactory, 3)
     },
     // ---- Air factories: T1 built, T2 and T3 by upgrade ----
@@ -398,6 +427,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 2_400.0,
         work: 60.0,
         upgrade_to: Some(StructureTypeId::AIR_FACTORY_T2),
+        vision: 200.0,
         ..structure("T1 air factory", StructureKind::AirFactory, 1)
     },
     // Unlocks gunships and transports.
@@ -411,6 +441,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         upgrade_secs: 90.0,
         buildable: false,
         upgrade_to: Some(StructureTypeId::AIR_FACTORY_T3),
+        vision: 200.0,
         ..structure("T2 air factory", StructureKind::AirFactory, 2)
     },
     // Unlocks fighters, strategic bombers and heavy gunships.
@@ -423,6 +454,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         work: 0.0,
         upgrade_secs: 180.0,
         buildable: false,
+        vision: 200.0,
         ..structure("T3 air factory", StructureKind::AirFactory, 3)
     },
     // ---- Defences ----
@@ -434,6 +466,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 900.0,
         work: 25.0,
         weapons: &[PD_CANNON],
+        vision: 210.0,
         ..structure("T1 point defence", StructureKind::Turret, 1)
     },
     // Holds off T2 armies: outranges the main battle tank.
@@ -445,6 +478,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 4_000.0,
         work: 80.0,
         weapons: &[PD_HEAVY_CANNON],
+        vision: 270.0,
         ..structure("T2 point defence", StructureKind::Turret, 2)
     },
     // Cheap base cover against light bombers and gunships.
@@ -455,6 +489,7 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 700.0,
         work: 20.0,
         weapons: &[AA_TURRET_GUN],
+        vision: 300.0,
         ..structure("T1 anti-air turret", StructureKind::Turret, 1)
     },
     // Long-range missiles against T2 and T3 aircraft.
@@ -466,7 +501,46 @@ pub const STRUCTURE_TYPES: [StructureType; 19] = [
         energy: 3_000.0,
         work: 60.0,
         weapons: &[SAM_TURRET],
+        vision: 480.0,
         ..structure("T2 anti-air turret", StructureKind::Turret, 2)
+    },
+    // ---- Radar: each tier its own structure, like generators ----
+    // Early warning round the base; cheap to run.
+    StructureType {
+        health: 300.0,
+        height: 14.0,
+        mass: 60.0,
+        energy: 500.0,
+        work: 15.0,
+        vision: 200.0,
+        radar: 1_500.0,
+        energy_upkeep: 10.0,
+        ..structure("T1 radar", StructureKind::Radar, 1)
+    },
+    // Covers the approaches, and gives artillery targets past vision.
+    StructureType {
+        health: 900.0,
+        height: 20.0,
+        mass: 200.0,
+        energy: 2_400.0,
+        work: 40.0,
+        vision: 250.0,
+        radar: 3_000.0,
+        energy_upkeep: 50.0,
+        ..structure("T2 radar", StructureKind::Radar, 2)
+    },
+    // Sees much of a 20 km map; its upkeep needs a T3 economy.
+    StructureType {
+        cells: 3,
+        health: 1_800.0,
+        height: 28.0,
+        mass: 750.0,
+        energy: 12_000.0,
+        work: 120.0,
+        vision: 300.0,
+        radar: 6_000.0,
+        energy_upkeep: 200.0,
+        ..structure("T3 radar", StructureKind::Radar, 3)
     },
 ];
 
@@ -525,6 +599,36 @@ mod tests {
         assert_eq!(tiers(StructureKind::LandFactory), [1, 2, 3]);
         assert_eq!(tiers(StructureKind::AirFactory), [1, 2, 3]);
         assert_eq!(tiers(StructureKind::Turret), [1, 1, 2, 2]);
+        assert_eq!(tiers(StructureKind::Radar), [1, 2, 3]);
+        // Radar reaches further, and costs more to run, by tier. Each tier
+        // is built, not upgraded.
+        let radars = [
+            StructureTypeId::RADAR_T1,
+            StructureTypeId::RADAR_T2,
+            StructureTypeId::RADAR_T3,
+        ];
+        for w in radars.windows(2) {
+            let (a, b) = (w[0].def(), w[1].def());
+            assert!(b.radar > a.radar && b.energy_upkeep > a.energy_upkeep);
+        }
+        for t in &STRUCTURE_TYPES {
+            assert_eq!(t.kind == StructureKind::Radar, t.radar > 0.0, "{}", t.name);
+            assert_eq!(t.radar > 0.0, t.energy_upkeep > 0.0, "{}", t.name);
+            if t.kind == StructureKind::Radar {
+                assert!(t.buildable && t.upgrade_to.is_none());
+                assert!(t.radar > 4.0 * t.vision);
+            }
+            // Turrets see past their reach, except for missiles, which
+            // also fire on radar.
+            for w in t.weapons {
+                if !w.fires_on_radar() {
+                    assert!(t.vision >= w.range + 20.0, "{}", t.name);
+                }
+            }
+            if t.kind != StructureKind::Block {
+                assert!(t.vision > 0.0, "{}", t.name);
+            }
+        }
         // Generators are separate structures, not upgrades.
         for t in &STRUCTURE_TYPES {
             if t.kind == StructureKind::EnergyGenerator {

@@ -1,13 +1,16 @@
 //! Combat effects, drawn with gizmos: projectiles as short tracers, beams,
 //! a flash where each blast or instant hit lands, and health bars over
 //! damaged and selected units. All of them are close-view only: at
-//! strategic zoom they would be smaller than a pixel.
+//! strategic zoom they would be smaller than a pixel. Through a player's
+//! eyes, only effects in that player's vision show, and the player's own
+//! shots.
 
 use bevy::gizmos::config::{GizmoConfig, GizmoLineConfig};
 use bevy::prelude::*;
 use sim::WeaponKind;
 
 use crate::camera::RtsCamera;
+use crate::intel::Viewpoint;
 use crate::select::Selection;
 use crate::view::{PLAYER_COLOURS, drawn_position};
 use crate::{Game, to_world};
@@ -73,7 +76,12 @@ struct Flashes {
 }
 
 /// After each tick, records its impacts.
-fn collect_flashes(game: Res<Game>, time: Res<Time<Real>>, mut flashes: ResMut<Flashes>) {
+fn collect_flashes(
+    game: Res<Game>,
+    time: Res<Time<Real>>,
+    viewpoint: Res<Viewpoint>,
+    mut flashes: ResMut<Flashes>,
+) {
     let tick = game.sim.current_tick();
     if flashes.synced_tick == Some(tick) {
         return;
@@ -82,7 +90,9 @@ fn collect_flashes(game: Res<Game>, time: Res<Time<Real>>, mut flashes: ResMut<F
     let now = time.elapsed_secs();
     flashes.list.retain(|f| now - f.2 < FLASH_SECS);
     for i in game.sim.impacts() {
-        flashes.list.push((to_world(i.pos), i.radius, now));
+        if viewpoint.sees(&game.sim, i.pos.xy()) {
+            flashes.list.push((to_world(i.pos), i.radius, now));
+        }
     }
     let excess = flashes.list.len().saturating_sub(MAX_FLASHES);
     flashes.list.drain(..excess);
@@ -100,6 +110,7 @@ fn draw_projectiles(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
     mut gizmos: Gizmos<FxGizmos>,
 ) {
     if rts.is_strategic() {
@@ -108,6 +119,10 @@ fn draw_projectiles(
     let f = fixed.overstep_fraction().clamp(0.0, 1.0);
     let p = game.sim.projectiles();
     for k in 0..p.len() {
+        let own = viewpoint.0 == Some(p.owners()[k]);
+        if !own && !viewpoint.sees(&game.sim, p.positions()[k].xy()) {
+            continue;
+        }
         let a = to_world(p.prev_positions()[k]);
         let b = to_world(p.positions()[k]);
         let at = a.lerp(b, f);
@@ -138,11 +153,22 @@ fn draw_projectiles(
 }
 
 /// Beams fired this tick, from the muzzle to what they hit.
-fn draw_beams(game: Res<Game>, rts: Res<RtsCamera>, mut gizmos: Gizmos<FxGizmos>) {
+fn draw_beams(
+    game: Res<Game>,
+    rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
+    mut gizmos: Gizmos<FxGizmos>,
+) {
     if rts.is_strategic() {
         return;
     }
     for b in game.sim.beams() {
+        let seen = viewpoint.0 == Some(b.owner)
+            || viewpoint.sees(&game.sim, b.from.xy())
+            || viewpoint.sees(&game.sim, b.to.xy());
+        if !seen {
+            continue;
+        }
         let colour = PLAYER_COLOURS[usize::from(b.owner).min(PLAYER_COLOURS.len() - 1)]
             .mix(&Color::srgb(0.6, 1.0, 1.0), 0.7);
         gizmos.line(to_world(b.from), to_world(b.to), colour);
@@ -192,6 +218,7 @@ fn draw_health_bars(
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
     selection: Res<Selection>,
+    viewpoint: Res<Viewpoint>,
     camera: Single<&Transform, With<Camera>>,
     mut gizmos: Gizmos<BarGizmos>,
 ) {
@@ -206,6 +233,9 @@ fn draw_health_bars(
         let t = units.types()[i].def();
         let health = units.health()[i];
         if health >= t.health && !selection.ids.contains(&units.ids()[i].0) {
+            continue;
+        }
+        if !viewpoint.shows_unit(&game.sim, i) {
             continue;
         }
         let p = drawn_position(&game, &fixed, i);

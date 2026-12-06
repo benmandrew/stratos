@@ -5,12 +5,17 @@
 //! screen size: diamonds for land units, triangles for aircraft.
 //! Structures are shapes over their footprints, one per type, tinted by
 //! kind: cylinders for extractors (green) and generators (yellow), low
-//! boxes for storage, large boxes for factories and cones for turrets.
-//! Unfinished sites are translucent and grow with their build progress.
-//! At strategic zoom structures are square icons. Wrecks are dark copies
-//! of the unit or structure meshes, left where they died; they are hidden
-//! at strategic zoom. Deposits are green rings on the ground, and working
-//! engineers have a line to what they work on.
+//! boxes for storage, large boxes for factories, cones for turrets and
+//! masts with a dish for radar. Unfinished sites are translucent and grow
+//! with their build progress. At strategic zoom structures are square
+//! icons. Wrecks are dark copies of the unit or structure meshes, left
+//! where they died; they are hidden at strategic zoom. Deposits are green
+//! rings on the ground, and working engineers have a line to what they
+//! work on.
+//!
+//! Everything is drawn as the [`Viewpoint`] knows it: enemy units and
+//! wrecks only in vision, and enemy structures out of vision as faded
+//! ghosts of what was last seen there.
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
@@ -22,6 +27,7 @@ use sim::{
 
 use crate::camera::{RtsCamera, metres_per_px};
 use crate::demo::PLAYERS;
+use crate::intel::Viewpoint;
 use crate::{Game, to_world};
 
 /// Icon size on screen for a medium unit, in logical pixels.
@@ -81,11 +87,14 @@ struct UnitAssets {
     structure_materials: [[Handle<StandardMaterial>; KINDS]; PLAYERS],
     /// Unfinished sites, by owner.
     site_materials: [Handle<StandardMaterial>; PLAYERS],
+    /// Remembered enemy structures, by owner, as meshes and as icons.
+    ghost_materials: [Handle<StandardMaterial>; PLAYERS],
+    icon_ghost_materials: [Handle<StandardMaterial>; PLAYERS],
     wreck_material: Handle<StandardMaterial>,
 }
 
 /// Structure kinds, for materials.
-const KINDS: usize = 8;
+const KINDS: usize = 9;
 
 fn kind_index(k: StructureKind) -> usize {
     match k {
@@ -97,6 +106,7 @@ fn kind_index(k: StructureKind) -> usize {
         StructureKind::LandFactory => 5,
         StructureKind::AirFactory => 6,
         StructureKind::Turret => 7,
+        StructureKind::Radar => 8,
     }
 }
 
@@ -112,6 +122,7 @@ fn kind_accent(k: StructureKind) -> (Color, f32) {
         StructureKind::LandFactory => (grey, 0.5),
         StructureKind::AirFactory => (Color::srgb(0.75, 0.8, 0.9), 0.5),
         StructureKind::Turret => (Color::srgb(0.15, 0.15, 0.15), 0.35),
+        StructureKind::Radar => (Color::srgb(0.9, 0.92, 1.0), 0.55),
     }
 }
 
@@ -139,6 +150,21 @@ fn structure_mesh(t: &sim::StructureType) -> Mesh {
             radius: 0.45 * s,
             height: 1.0,
         }),
+        StructureKind::Radar => {
+            // A mast with a tilted dish at the top.
+            let mut mast = Mesh::from(Cylinder {
+                radius: 0.08 * s,
+                half_height: 0.5,
+            });
+            let dish = Mesh::from(Cylinder {
+                radius: 0.4 * s,
+                half_height: 0.04,
+            })
+            .rotated_by(Quat::from_rotation_x(0.6))
+            .translated_by(Vec3::Y * 0.42);
+            mast.merge(&dish).expect("same attributes");
+            mast
+        }
     }
     .translated_by(up)
 }
@@ -146,7 +172,9 @@ fn structure_mesh(t: &sim::StructureType) -> Mesh {
 /// The mapping from simulation units to Bevy entities.
 #[derive(Resource, Default)]
 pub struct UnitViews {
-    by_id: HashMap<u64, (Entity, u32)>,
+    /// Entity, the tick it was last seen in the simulation, and whether
+    /// the viewpoint shows it.
+    by_id: HashMap<u64, (Entity, u32, bool)>,
     /// The Bevy entity for each dense row, as of `synced_tick`.
     pub rows: Vec<Entity>,
     synced_tick: Option<u32>,
@@ -204,7 +232,14 @@ fn load_assets(
         StructureKind::LandFactory,
         StructureKind::AirFactory,
         StructureKind::Turret,
+        StructureKind::Radar,
     ];
+    let faded = |c: Color| StandardMaterial {
+        base_color: c.mix(&Color::srgb(0.5, 0.5, 0.5), 0.5).with_alpha(0.3),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    };
     commands.insert_resource(UnitAssets {
         meshes: UNIT_TYPES.each_ref().map(|t| meshes.add(unit_mesh(t))),
         icons: [
@@ -229,6 +264,13 @@ fn load_assets(
                 alpha_mode: AlphaMode::Blend,
                 unlit: true,
                 ..default()
+            })
+        }),
+        ghost_materials: PLAYER_COLOURS.map(|c| materials.add(faded(c))),
+        icon_ghost_materials: PLAYER_COLOURS.map(|c| {
+            materials.add(StandardMaterial {
+                base_color: c.mix(&Color::srgb(0.5, 0.5, 0.5), 0.4).with_alpha(0.45),
+                ..faded(c)
             })
         }),
         wreck_material: materials.add(StandardMaterial {
@@ -261,20 +303,21 @@ fn looks(
 }
 
 /// After each tick, spawns entities for new units and despawns those of
-/// units that are gone. Also swaps meshes for icons when the zoom crosses
-/// the strategic threshold.
+/// units that are gone, and hides those the viewpoint does not see. Also
+/// swaps meshes for icons when the zoom crosses the strategic threshold.
 fn sync_units(
     mut commands: Commands,
     game: Res<Game>,
     mut views: ResMut<UnitViews>,
     assets: Res<UnitAssets>,
     rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
 ) {
     let strategic = rts.is_strategic();
     let units = game.sim.units();
     let tick = game.sim.current_tick();
     let views = &mut *views;
-    if views.synced_tick != Some(tick) {
+    if views.synced_tick != Some(tick) || viewpoint.is_changed() {
         views.synced_tick = Some(tick);
         views.rows.clear();
         views.counts = [0; PLAYERS];
@@ -286,20 +329,31 @@ fn sync_units(
             if t.def().layer == Layer::Air {
                 views.aircraft[owner] += 1;
             }
+            let shown = viewpoint.shows_unit(&game.sim, i);
+            let visibility = if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
             let entry = views.by_id.entry(id.0).or_insert_with(|| {
                 let e = commands
                     .spawn((
                         UnitView,
                         looks(&assets, views.strategic, owner, t),
                         Transform::from_translation(to_world(units.positions()[i])),
+                        visibility,
                     ))
                     .id();
-                (e, tick)
+                (e, tick, shown)
             });
             entry.1 = tick;
+            if entry.2 != shown {
+                entry.2 = shown;
+                commands.entity(entry.0).insert(visibility);
+            }
             views.rows.push(entry.0);
         }
-        views.by_id.retain(|_, &mut (e, seen)| {
+        views.by_id.retain(|_, &mut (e, seen, _)| {
             if seen != tick {
                 commands.entity(e).despawn();
             }
@@ -361,6 +415,7 @@ fn draw_altitude(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
     mut gizmos: Gizmos,
 ) {
     if rts.is_strategic() {
@@ -369,7 +424,7 @@ fn draw_altitude(
     let units = game.sim.units();
     let map = game.sim.heightmap();
     for i in 0..units.len() {
-        if units.types()[i].def().layer != Layer::Air {
+        if units.types()[i].def().layer != Layer::Air || !viewpoint.shows_unit(&game.sim, i) {
             continue;
         }
         let p = drawn_position(&game, &fixed, i);
@@ -386,12 +441,14 @@ struct StructureView {
     stype: StructureTypeId,
     /// Build progress as drawn, in steps of [`SITE_STEPS`].
     step: u32,
+    ghost: bool,
 }
 
 /// Sites are redrawn when their progress crosses one of this many steps.
 const SITE_STEPS: f32 = 50.0;
 
-/// The mapping from simulation structures to Bevy entities.
+/// The mapping from simulation structures, and remembered ones, to Bevy
+/// entities.
 #[derive(Resource, Default)]
 pub struct StructureViews {
     by_id: HashMap<u64, StructureView>,
@@ -407,10 +464,53 @@ struct StructureBox {
     size: f32,
 }
 
+/// A structure as the viewpoint knows it: as it is, or as a ghost of how
+/// it was last seen.
+struct Known {
+    id: u64,
+    owner: u8,
+    stype: StructureTypeId,
+    footprint: sim::Footprint,
+    /// Ground height under it.
+    z: f32,
+    build: f32,
+    ghost: bool,
+}
+
+/// The structures the viewpoint knows: own ones, debug blocks and others
+/// in vision as they are, then remembered ones out of vision.
+fn known_structures(game: &Game, viewpoint: Viewpoint) -> Vec<Known> {
+    let s = game.sim.structures();
+    let mut out: Vec<Known> = (0..s.len())
+        .filter(|&j| viewpoint.shows_structure(&game.sim, j))
+        .map(|j| Known {
+            id: s.ids()[j].0,
+            owner: s.owners()[j],
+            stype: s.types()[j],
+            footprint: s.footprints()[j],
+            z: s.heights()[j],
+            build: s.build_progress()[j],
+            ghost: false,
+        })
+        .collect();
+    if let Some(me) = viewpoint.0 {
+        out.extend(game.sim.view_for(me).ghosts().map(|g| Known {
+            id: g.id.0,
+            owner: g.owner,
+            stype: g.stype,
+            footprint: g.footprint,
+            z: g.z,
+            build: g.build,
+            ghost: true,
+        }));
+    }
+    out
+}
+
 /// Bottom and top of a structure's box: from just below the lowest
 /// ground under its footprint to its height above the highest.
-fn structure_span(s: &sim::Structures, map: &sim::Heightmap, j: usize) -> (f32, f32) {
-    let (lo, hi) = s.footprints()[j].bounds();
+fn structure_span(k: &Known, map: &sim::Heightmap) -> (f32, f32) {
+    let (lo, hi) = k.footprint.bounds();
     let corners = [
         lo,
         hi,
@@ -421,43 +521,44 @@ fn structure_span(s: &sim::Structures, map: &sim::Heightmap, j: usize) -> (f32, 
         .iter()
         .map(|&c| map.sample(c))
         .fold(f32::INFINITY, f32::min);
-    let def = s.types()[j].def();
+    let def = k.stype.def();
     let height = if def.kind == StructureKind::Block {
         STRUCTURE_HEIGHT_M
     } else {
         def.height
     };
-    (low - 2.0, s.heights()[j] + height)
+    (low - 2.0, k.z + height)
 }
 
 /// The transform, mesh and material of a structure as it stands: a site
-/// is translucent and grows with its build progress.
+/// is translucent and grows with its build progress, and a ghost is
+/// faded.
 fn structure_looks(
     assets: &UnitAssets,
-    s: &sim::Structures,
+    k: &Known,
     map: &sim::Heightmap,
-    j: usize,
 ) -> (
     Transform,
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
     StructureBox,
 ) {
-    let t = s.types()[j];
-    let (lo, hi) = s.footprints()[j].bounds();
+    let t = k.stype;
+    let (lo, hi) = k.footprint.bounds();
     let centre = (lo + hi) * 0.5;
     let size = hi - lo;
-    let (bottom, top) = structure_span(s, map, j);
-    let owner = usize::from(s.owners()[j]).min(PLAYERS - 1);
-    let build = s.build_progress()[j];
-    let complete = build >= 1.0;
-    let grown = if complete { 1.0 } else { build.max(0.08) };
+    let (bottom, top) = structure_span(k, map);
+    let owner = usize::from(k.owner).min(PLAYERS - 1);
+    let complete = k.build >= 1.0;
+    let grown = if complete { 1.0 } else { k.build.max(0.08) };
     let scale = if t.def().kind == StructureKind::Block {
         Vec3::new(size.x, top - bottom, size.y)
     } else {
         Vec3::new(1.0, (top - bottom) * grown, 1.0)
     };
-    let material = if complete {
+    let material = if k.ghost {
+        assets.ghost_materials[owner].clone()
+    } else if complete {
         assets.structure_materials[owner][kind_index(t.def().kind)].clone()
     } else {
         assets.site_materials[owner].clone()
@@ -474,50 +575,54 @@ fn structure_looks(
     )
 }
 
-/// After each tick, adds boxes for new structures, redraws those that
-/// grew or were upgraded, and removes those of structures that are gone.
-/// At strategic zoom every structure is a square icon instead.
+/// After each tick, adds boxes for newly known structures, redraws those
+/// that grew, were upgraded or became ghosts, and removes those no longer
+/// known. At strategic zoom every structure is a square icon instead.
 fn sync_structures(
     mut commands: Commands,
     game: Res<Game>,
     mut views: ResMut<StructureViews>,
     assets: Res<UnitAssets>,
     rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
 ) {
     let strategic = rts.is_strategic();
     let tick = game.sim.current_tick();
     let views = &mut *views;
     let switched = views.strategic != strategic;
     views.strategic = strategic;
-    if views.synced_tick == Some(tick) && !switched {
+    if views.synced_tick == Some(tick) && !switched && !viewpoint.is_changed() {
         return;
     }
     views.synced_tick = Some(tick);
-    let s = game.sim.structures();
     let map = game.sim.heightmap();
-    for j in 0..s.len() {
-        let id = s.ids()[j].0;
-        let stype = s.types()[j];
-        let step = (s.build_progress()[j] * SITE_STEPS) as u32;
-        let owner = usize::from(s.owners()[j]).min(PLAYERS - 1);
+    for k in known_structures(&game, *viewpoint) {
+        let step = (k.build * SITE_STEPS) as u32;
+        let owner = usize::from(k.owner).min(PLAYERS - 1);
         let looks = |commands: &mut Commands, e: Entity| {
-            let (transform, mesh, material, sbox) = structure_looks(&assets, s, map, j);
+            let (transform, mesh, material, sbox) = structure_looks(&assets, &k, map);
             if strategic {
+                let icon = if k.ghost {
+                    &assets.icon_ghost_materials[owner]
+                } else {
+                    &assets.icon_materials[owner]
+                };
                 commands.entity(e).insert((
                     sbox,
                     Mesh3d(assets.icons[2].clone()),
-                    MeshMaterial3d(assets.icon_materials[owner].clone()),
+                    MeshMaterial3d(icon.clone()),
                 ));
             } else {
                 commands.entity(e).insert((transform, mesh, material, sbox));
             }
         };
-        match views.by_id.get_mut(&id) {
+        match views.by_id.get_mut(&k.id) {
             Some(v) => {
                 v.seen = tick;
-                if switched || v.stype != stype || v.step != step {
-                    v.stype = stype;
+                if switched || v.stype != k.stype || v.step != step || v.ghost != k.ghost {
+                    v.stype = k.stype;
                     v.step = step;
+                    v.ghost = k.ghost;
                     looks(&mut commands, v.entity);
                 }
             }
@@ -525,12 +630,13 @@ fn sync_structures(
                 let entity = commands.spawn(Transform::default()).id();
                 looks(&mut commands, entity);
                 views.by_id.insert(
-                    id,
+                    k.id,
                     StructureView {
                         entity,
                         seen: tick,
-                        stype,
+                        stype: k.stype,
                         step,
+                        ghost: k.ghost,
                     },
                 );
             }
@@ -603,6 +709,7 @@ fn draw_engineer_work(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
     mut gizmos: Gizmos,
 ) {
     if rts.is_strategic() {
@@ -612,6 +719,9 @@ fn draw_engineer_work(
     let s = game.sim.structures();
     let w = game.sim.wrecks();
     for i in 0..units.len() {
+        if !viewpoint.shows_unit(&game.sim, i) {
+            continue;
+        }
         let target = match units.work()[i].active {
             sim::Active::None => continue,
             sim::Active::Build(h) | sim::Active::Repair(sim::Target::Structure(h)) => s
@@ -635,42 +745,44 @@ fn draw_engineer_work(
 /// The mapping from simulation wrecks to Bevy entities.
 #[derive(Resource, Default)]
 struct WreckViews {
-    by_id: HashMap<u64, (Entity, u32)>,
+    /// Entity, the tick it was last seen, and whether it is drawn.
+    by_id: HashMap<u64, (Entity, u32, bool)>,
     synced_tick: Option<u32>,
     strategic: bool,
 }
 
 /// After each tick, adds a dark copy of the mesh for each new wreck,
 /// tilted and sunk a little into the ground, and removes those of wrecks
-/// that are gone. Wrecks are hidden at strategic zoom.
+/// that are gone. Wrecks are hidden at strategic zoom, and out of the
+/// viewpoint's vision.
 fn sync_wrecks(
     mut commands: Commands,
     game: Res<Game>,
     mut views: ResMut<WreckViews>,
     assets: Res<UnitAssets>,
     rts: Res<RtsCamera>,
+    viewpoint: Res<Viewpoint>,
 ) {
     let strategic = rts.is_strategic();
-    let visibility = if strategic {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
-    };
     let views = &mut *views;
-    if views.strategic != strategic {
-        views.strategic = strategic;
-        for &(e, _) in views.by_id.values() {
-            commands.entity(e).insert(visibility);
-        }
-    }
+    let switched = views.strategic != strategic;
+    views.strategic = strategic;
     let tick = game.sim.current_tick();
-    if views.synced_tick == Some(tick) {
+    if views.synced_tick == Some(tick) && !switched && !viewpoint.is_changed() {
         return;
     }
     views.synced_tick = Some(tick);
+    let visibility = |shown: bool| {
+        if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
     let w = game.sim.wrecks();
     for i in 0..w.len() {
         let id = w.ids()[i].0;
+        let shown = !strategic && viewpoint.sees(&game.sim, w.positions()[i].xy());
         let entry = views.by_id.entry(id).or_insert_with(|| {
             // A fixed tilt per wreck, from its ID.
             let tilt = ((id % 7) as f32 - 3.0) * 0.05;
@@ -695,14 +807,18 @@ fn sync_wrecks(
                     Mesh3d(mesh),
                     MeshMaterial3d(assets.wreck_material.clone()),
                     transform,
-                    visibility,
+                    visibility(shown),
                 ))
                 .id();
-            (e, tick)
+            (e, tick, shown)
         });
         entry.1 = tick;
+        if entry.2 != shown {
+            entry.2 = shown;
+            commands.entity(entry.0).insert(visibility(shown));
+        }
     }
-    views.by_id.retain(|_, &mut (e, seen)| {
+    views.by_id.retain(|_, &mut (e, seen, _)| {
         if seen != tick {
             commands.entity(e).despawn();
         }

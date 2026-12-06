@@ -4,8 +4,11 @@
 //! Both passes run in parallel over units, then over turrets. Each
 //! shooter writes only its own combat row. Shots, hits and damage go out
 //! as events, numbered per shooter, for phase 6 to apply in sorted order.
-//! Every unit and structure is visible to every player until intel lands
-//! in M6.
+//!
+//! Shooters see through their owner's intel. Direct fire, instant hits
+//! and bombs need a target in vision; artillery and missiles also take
+//! targets seen only on radar, with [`RADAR_SPREAD`] times their spread.
+//! A weapon drops a target its owner can no longer detect well enough.
 //!
 //! Targets are units or structures. A structure is a box over its
 //! footprint; shots hit the box, and ranges are measured to its nearest
@@ -17,6 +20,7 @@ use rayon::prelude::*;
 
 use crate::events::{Event, EventKind, NewProjectile};
 use crate::heightmap::Heightmap;
+use crate::intel::{Intel, RADAR_SPREAD, flags};
 use crate::math::{Vec2, Vec3};
 use crate::projectiles::{WeaponRef, WeaponSource};
 use crate::rng::{rand_u64, stream, unit_f32};
@@ -175,6 +179,7 @@ pub(crate) struct World<'a> {
     pub owner: &'a [u8],
     pub slots: &'a SlotTable,
     pub st: StructView<'a>,
+    pub intel: &'a Intel,
 }
 
 impl World<'_> {
@@ -232,6 +237,14 @@ impl World<'_> {
         match r {
             Row::Unit(j) => Target::Unit(handle_of_row(self.slot, self.slots, j)),
             Row::Structure(j) => Target::Structure(self.st.handle(j)),
+        }
+    }
+
+    /// What player `mine` has over a target: [`flags`] bits.
+    pub fn detection(&self, r: Row, mine: u8) -> u8 {
+        match r {
+            Row::Unit(j) => self.intel.flags(mine, self.pos[j].xy()),
+            Row::Structure(j) => self.intel.footprint_flags(mine, self.st.footprint[j]),
         }
     }
 
@@ -607,6 +620,7 @@ impl Sim {
             owner,
             slots,
             st: struct_view!(s, &self.structure_grid),
+            intel: &self.intel,
         };
         let order = &*order;
         combat
@@ -647,6 +661,7 @@ impl Sim {
             owner: &u.owner,
             slots: &u.slots,
             st: struct_view!(s, &self.structure_grid),
+            intel: &self.intel,
         };
         let build = &s.build;
         s.combat
@@ -694,6 +709,7 @@ impl Sim {
             owner,
             slots,
             st: struct_view!(s, &self.structure_grid),
+            intel: &self.intel,
         };
         let out = combat
             .par_iter_mut()
@@ -729,6 +745,7 @@ impl Sim {
             owner: &u.owner,
             slots: &u.slots,
             st: struct_view!(s, &self.structure_grid),
+            intel: &self.intel,
         };
         let build = &s.build;
         let turrets = s
@@ -782,6 +799,7 @@ fn acquire(
         world.row_owner(r) != mine
             && w.targets.hits(world.row_layer(r))
             && in_band(w, world.dist2(r, me))
+            && engages(w, world.detection(r, mine))
     };
     let mut engaged = false;
     for (w, ws) in weapons.iter().zip(&mut c.weapons) {
@@ -809,9 +827,16 @@ fn acquire(
     c.engaged = engaged;
 }
 
+/// Whether `w` may fire at a target its owner has `detected` ([`flags`]):
+/// in vision, or on radar for artillery and missiles.
+pub fn engages(w: &Weapon, detected: u8) -> bool {
+    detected & flags::VISION != 0 || (w.fires_on_radar() && detected & flags::RADAR != 0)
+}
+
 /// The best target `w` can hit from `me` for player `mine`: the nearest
-/// enemy unit or armed structure, by distance and then entity ID; if
-/// there is none in range, the nearest other enemy structure.
+/// enemy unit or armed structure it may engage, by distance and then
+/// entity ID; if there is none in range, the nearest other enemy
+/// structure.
 fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Target> {
     let grid = world.grid;
     let mut best: Option<(f32, EntityId, u32)> = None;
@@ -838,7 +863,7 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
                 };
             let d = Vec3::new(g.pos[e].x, g.pos[e].y, z) - me;
             let d2 = d.length_squared();
-            if d2 > r2 || d2 < min2 {
+            if d2 > r2 || d2 < min2 || !engages(w, world.intel.flags(mine, g.pos[e])) {
                 return bound;
             }
             let key = (d2, world.id[row as usize]);
@@ -861,6 +886,9 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
         }
         let d2 = world.st.dist2(j, me);
         if d2 > r2 || d2 < min2 {
+            return;
+        }
+        if !engages(w, world.intel.footprint_flags(mine, world.st.footprint[j])) {
             return;
         }
         let key = (u8::from(!world.st.armed(j)), d2, world.st.id[j]);
@@ -915,6 +943,12 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
         }
         let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
         let aim = world.aim(r);
+        // Targets seen only on radar get a wider spread.
+        let spread = if world.detection(r, mine) & flags::VISION != 0 {
+            w.spread
+        } else {
+            w.spread * RADAR_SPREAD
+        };
         let new = |origin: Vec3, vel: Vec3, target: Option<Target>| NewProjectile {
             owner: mine,
             weapon: WeaponRef {
@@ -930,7 +964,7 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
                 let v = world.row_velocity(r);
                 let at = intercept_time(me, aim, v, w.speed).map_or(aim, |s| aim + v * s);
                 let vel = (at - me).normalize_or_zero() * w.speed;
-                Some(new(me, apply_spread(vel, w.spread, rnd), None))
+                Some(new(me, apply_spread(vel, spread, rnd), None))
             }
             WeaponKind::Ballistic => {
                 let v = world.row_velocity(r);
@@ -943,7 +977,7 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
                         at = aim + Vec3::new(v.x, v.y, 0.0) * time;
                     }
                 }
-                vel.map(|(vel, _)| new(me, apply_spread(vel, w.spread, rnd), None))
+                vel.map(|(vel, _)| new(me, apply_spread(vel, spread, rnd), None))
             }
             WeaponKind::Homing { .. } => {
                 let to = (aim - me).normalize_or_zero();
@@ -952,7 +986,7 @@ fn fire(world: &World, seed: u64, tick: u32, sh: &Shooter, c: &mut Combat, out: 
                     Layer::Air => 0.0,
                 };
                 let dir = (to + Vec3::new(0.0, 0.0, loft)).normalize_or_zero() * w.speed;
-                Some(new(me, apply_spread(dir, w.spread, rnd), Some(h)))
+                Some(new(me, apply_spread(dir, spread, rnd), Some(h)))
             }
             WeaponKind::Bomb => {
                 let vel = sh.vel;

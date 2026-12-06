@@ -317,6 +317,7 @@ impl Sim {
             owner,
             slots,
             st: StructView::of(&self.structures, &self.structure_grid),
+            intel: &self.intel,
         };
         let extent = self.heightmap.extent();
         let p = &mut self.projectiles;

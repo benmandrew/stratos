@@ -12,6 +12,10 @@
 //! - Mobile anti-air cannot hit ground units.
 //! - Artillery and missiles outrange direct fire; the sniper has long
 //!   range and slow, heavy shots.
+//! - Every type sees a little beyond its direct-fire range. Artillery and
+//!   missiles see less than they reach, so they rely on others' vision or
+//!   radar. Scouts and air scouts see furthest, and the land scout
+//!   carries a small radar.
 //!
 //! The commander comes in M7, outside the roster.
 
@@ -93,6 +97,13 @@ pub struct Weapon {
 }
 
 impl Weapon {
+    /// Whether the weapon may fire at a target its owner sees only on
+    /// radar: artillery and missiles. Direct fire, instant hits and bombs
+    /// need vision.
+    pub fn fires_on_radar(&self) -> bool {
+        matches!(self.kind, WeaponKind::Ballistic | WeaponKind::Homing { .. })
+    }
+
     /// The reload time in whole ticks, at least one.
     pub fn reload_ticks(&self) -> u16 {
         ((self.reload * TICK_RATE_HZ as f32 + 0.5) as u16).max(1)
@@ -137,6 +148,11 @@ pub struct UnitType {
     /// Build rate of an engineer, in T1-engineer units: the T1 engineer
     /// has 1. Zero for every other type.
     pub build_rate: f32,
+    /// Radius in which the unit gives its owner vision, in metres.
+    pub vision: f32,
+    /// Radius in which the unit gives its owner radar, in metres; zero for
+    /// most types.
+    pub radar: f32,
 }
 
 impl UnitType {
@@ -424,6 +440,8 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         build_time: 10.0,
         weapons: &[],
         build_rate: 0.0,
+        vision: 150.0,
+        radar: 0.0,
     }
 }
 
@@ -439,6 +457,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 250.0,
         build_time: 8.0,
         build_rate: 1.0,
+        vision: 160.0,
         ..unit("T1 engineer", 1, Layer::Land)
     },
     // Fast and fragile: finds the enemy, picks off engineers.
@@ -450,6 +469,8 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 80.0,
         build_time: 4.0,
         weapons: &[SCOUT_GUN],
+        vision: 450.0,
+        radar: 700.0,
         ..unit("scout", 1, Layer::Land)
     },
     // The cheap direct-fire line unit, and later a raider.
@@ -461,6 +482,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 300.0,
         build_time: 10.0,
         weapons: &[LIGHT_CANNON],
+        vision: 180.0,
         ..unit("light tank", 1, Layer::Land)
     },
     // Outranges direct fire; weak up close, with a minimum range.
@@ -472,6 +494,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 450.0,
         build_time: 14.0,
         weapons: &[LIGHT_HOWITZER],
+        vision: 160.0,
         ..unit("light artillery", 1, Layer::Land)
     },
     // Cheap anti-air, useful all game; cannot hit ground units.
@@ -483,6 +506,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 350.0,
         build_time: 10.0,
         weapons: &[AA_AUTOCANNON],
+        vision: 260.0,
         ..unit("mobile anti-air", 1, Layer::Land)
     },
     // ---- T1 air ----
@@ -496,6 +520,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         mass: 30.0,
         energy: 600.0,
         build_time: 6.0,
+        vision: 700.0,
         ..unit("air scout", 1, Layer::Air)
     },
     // Hunts aircraft; cannot hit ground units.
@@ -509,6 +534,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 1_200.0,
         build_time: 12.0,
         weapons: &[INTERCEPTOR_GUNS],
+        vision: 300.0,
         ..unit("interceptor", 1, Layer::Air)
     },
     // Raids clumps and engineers in passes.
@@ -522,6 +548,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 2_000.0,
         build_time: 18.0,
         weapons: &[LIGHT_BOMB],
+        vision: 400.0,
         ..unit("light bomber", 1, Layer::Air)
     },
     // ---- T2 land ----
@@ -533,6 +560,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 900.0,
         build_time: 20.0,
         build_rate: 2.5,
+        vision: 180.0,
         ..unit("T2 engineer", 2, Layer::Land)
     },
     // The T2 line unit.
@@ -545,6 +573,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 1_000.0,
         build_time: 30.0,
         weapons: &[MBT_CANNON],
+        vision: 220.0,
         ..unit("main battle tank", 2, Layer::Land)
     },
     // Slow homing missiles from beyond direct-fire range.
@@ -557,6 +586,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 800.0,
         build_time: 25.0,
         weapons: &[TACTICAL_MISSILE],
+        vision: 200.0,
         ..unit("mobile missile launcher", 2, Layer::Land)
     },
     // Area anti-air; cannot hit ground units.
@@ -569,6 +599,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 700.0,
         build_time: 22.0,
         weapons: &[FLAK],
+        vision: 320.0,
         ..unit("mobile flak", 2, Layer::Land)
     },
     // ---- T2 air ----
@@ -583,6 +614,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 3_500.0,
         build_time: 35.0,
         weapons: &[PULSE_LASER],
+        vision: 240.0,
         ..unit("gunship", 2, Layer::Air)
     },
     // Carries land units; unarmed. Ferry routes come later.
@@ -595,6 +627,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         mass: 180.0,
         energy: 2_500.0,
         build_time: 30.0,
+        vision: 240.0,
         ..unit("transport", 2, Layer::Air)
     },
     // ---- T3 land ----
@@ -607,6 +640,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 3_000.0,
         build_time: 45.0,
         build_rate: 6.0,
+        vision: 200.0,
         ..unit("T3 engineer", 3, Layer::Land)
     },
     // The T3 line unit: a siege cannon and a sustained beam.
@@ -619,6 +653,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 4_000.0,
         build_time: 80.0,
         weapons: &[WALKER_CANNON, WALKER_BEAM],
+        vision: 260.0,
         ..unit("assault walker", 3, Layer::Land)
     },
     // Breaks up clumps and lines from very long range.
@@ -631,6 +666,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 2_000.0,
         build_time: 60.0,
         weapons: &[HEAVY_HOWITZER],
+        vision: 200.0,
         ..unit("mobile heavy artillery", 3, Layer::Land)
     },
     // Long-range homing anti-air; cannot hit ground units.
@@ -643,6 +679,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 1_800.0,
         build_time: 45.0,
         weapons: &[AA_MISSILE],
+        vision: 420.0,
         ..unit("heavy anti-air", 3, Layer::Land)
     },
     // Long range, slow heavy shots; fragile up close.
@@ -655,6 +692,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 1_800.0,
         build_time: 50.0,
         weapons: &[SNIPER_RIFLE],
+        vision: 640.0,
         ..unit("sniper", 3, Layer::Land)
     },
     // ---- T3 air ----
@@ -669,6 +707,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 4_000.0,
         build_time: 40.0,
         weapons: &[ASF_MISSILE],
+        vision: 400.0,
         ..unit("air-superiority fighter", 3, Layer::Air)
     },
     // Heavy area bombs in slow passes.
@@ -682,6 +721,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 12_000.0,
         build_time: 90.0,
         weapons: &[HEAVY_BOMB],
+        vision: 450.0,
         ..unit("strategic bomber", 3, Layer::Air)
     },
     // A flying fortress with a sustained beam.
@@ -695,6 +735,7 @@ pub const UNIT_TYPES: [UnitType; 22] = [
         energy: 10_000.0,
         build_time: 90.0,
         weapons: &[GUNSHIP_BEAM],
+        vision: 280.0,
         ..unit("heavy gunship", 3, Layer::Air)
     },
 ];
@@ -777,6 +818,50 @@ mod tests {
         }
         let sniper = &UnitTypeId::SNIPER.def().weapons[0];
         assert!(sniper.range > 2.0 * direct && sniper.reload >= 5.0);
+    }
+
+    #[test]
+    fn vision_fits_the_weapons() {
+        for t in &UNIT_TYPES {
+            assert!(t.vision > 0.0 && t.radar >= 0.0, "{}", t.name);
+            for w in t.weapons {
+                if matches!(w.kind, WeaponKind::Direct | WeaponKind::Instant { .. }) {
+                    // A little beyond direct-fire range, so targets at the
+                    // edge of range are seen.
+                    assert!(t.vision >= w.range + 20.0, "{}", t.name);
+                    // Only scouts see far beyond their guns.
+                    if t.name != "scout" {
+                        assert!(t.vision <= 2.0 * w.range.max(160.0), "{}", t.name);
+                    }
+                }
+                if w.fires_on_radar() && w.targets.hits(Layer::Land) {
+                    assert!(t.vision < w.range, "{} relies on others", t.name);
+                }
+            }
+        }
+        let widest = |layer| {
+            UNIT_TYPES
+                .iter()
+                .filter(|t| t.layer == layer)
+                .max_by(|a, b| a.vision.total_cmp(&b.vision))
+                .map(|t| t.name)
+        };
+        assert_eq!(widest(Layer::Air), Some("air scout"));
+        let scout = UnitTypeId::SCOUT.def();
+        let snipers = UnitTypeId::SNIPER.def().vision;
+        assert!(
+            UNIT_TYPES
+                .iter()
+                .filter(|t| t.layer == Layer::Land && t.name != "sniper")
+                .all(|t| t.vision <= scout.vision)
+        );
+        assert!(snipers > scout.vision);
+        assert!(scout.radar > scout.vision);
+        assert_eq!(
+            UNIT_TYPES.iter().filter(|t| t.radar > 0.0).count(),
+            1,
+            "only the land scout carries radar"
+        );
     }
 
     #[test]

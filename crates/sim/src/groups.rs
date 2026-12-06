@@ -27,6 +27,8 @@ pub struct Route {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     pub id: u32,
+    /// The player whose units these are.
+    pub owner: u8,
     pub layer: Layer,
     /// The ordered point, clamped to the map.
     pub goal: Vec2,
@@ -66,6 +68,7 @@ impl Groups {
     /// Adds a group with the next ID, which sorts after every other.
     pub(crate) fn push(
         &mut self,
+        owner: u8,
         layer: Layer,
         goal: Vec2,
         heading: f32,
@@ -76,6 +79,7 @@ impl Groups {
         self.next_id += 1;
         self.list.push(Group {
             id,
+            owner,
             layer,
             goal,
             heading,
@@ -90,7 +94,7 @@ impl Groups {
         h.write_u32(self.next_id);
         h.write_u64(self.list.len() as u64);
         for g in &self.list {
-            h.write_u32x2(g.id, g.layer as u32);
+            h.write_u32x2(g.id, g.layer as u32 | u32::from(g.owner) << 8);
             h.write_f32x2(g.goal.x, g.goal.y);
             h.write_f32x2(g.heading, g.speed);
             write_target(h, g.attack);

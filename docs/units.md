@@ -51,3 +51,15 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 - Repair heals 50 health/s per unit of build rate, at half the proportional build cost.
 - A new construction site starts at 10% health. Turrets fire only when complete.
 - Extractors snap to a deposit within 40 m. Engineers build from 15 m away.
+
+## Vision and radar
+
+Vision radius in metres. Units: T1 engineer 160, scout 450 (radar 700), light tank 180, light artillery 160, mobile anti-air 260, air scout 700, interceptor 300, light bomber 400. T2 engineer 180, main battle tank 220, missile launcher 200, flak 320, gunship 240, transport 240. T3 engineer 200, assault walker 260, heavy artillery 200, heavy anti-air 420, sniper 640, air-superiority fighter 400, strategic bomber 450, heavy gunship 280.
+
+Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100, factories 200, point defence 210 / 270, anti-air 300 / 480.
+
+| Radar | Health | Mass | Energy | Vision | Radar | Upkeep |
+|---|---|---|---|---|---|---|
+| T1 | 300 | 60 | 500 | 200 m | 1,500 m | 10 energy/s |
+| T2 | 900 | 200 | 2,400 | 250 m | 3,000 m | 50 energy/s |
+| T3 | 1,800 | 750 | 12,000 | 300 m | 6,000 m | 200 energy/s |

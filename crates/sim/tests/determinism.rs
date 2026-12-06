@@ -1,7 +1,8 @@
 //! The same seed and command log must give the same per-tick hashes, on
 //! repeated runs and on any `rayon` thread count, with pathfinding,
 //! structures, aircraft, full combat and the economy in play: engineers
-//! build, repair and reclaim, factories produce, repeat and upgrade.
+//! build, repair and reclaim, factories produce, repeat and upgrade, and
+//! radar and scouts feed every player's intel.
 
 use std::sync::Arc;
 
@@ -176,6 +177,19 @@ fn economy_log(seed: u64, push: &mut impl FnMut(u32, u8, CommandKind)) {
                 pos: b,
             },
         );
+        // Intel: a radar, a scout and an air scout.
+        push(
+            3,
+            p,
+            CommandKind::DebugStructure {
+                structure_type: StructureTypeId::RADAR_T2,
+                pos: snap(b + Vec2::new(-150.0, -360.0)),
+            },
+        );
+        for unit_type in [UnitTypeId::SCOUT, UnitTypeId::AIR_SCOUT] {
+            let pos = b + Vec2::new(0.0, -200.0);
+            push(3, p, CommandKind::DebugSpawn { pos, unit_type });
+        }
         push(
             150,
             p,
@@ -327,7 +341,7 @@ fn run(seed: u64) -> Vec<u64> {
     assert!(stats.died > u64::from(PLAYERS) * 50 + 100, "{stats:?}");
     assert_eq!(
         stats.spawned,
-        u64::from(PLAYERS) * (u64::from(UNITS_PER_PLAYER) + 50 + 3) + stats.produced
+        u64::from(PLAYERS) * (u64::from(UNITS_PER_PLAYER) + 50 + 5) + stats.produced
     );
     assert!(stats.produced > 0, "{stats:?}");
     assert!(stats.shots > 1_000, "{stats:?}");
@@ -344,6 +358,11 @@ fn run(seed: u64) -> Vec<u64> {
         .filter(|&p| sim.economy().player(p).unwrap().mass_income > 1.0)
         .count();
     assert!(earning > 0, "no extractor was built");
+    // Radar runs, and players remember structures they have seen.
+    let intel = sim.intel();
+    assert!((0..PLAYERS).any(|p| sim.economy().player(p).unwrap().energy_upkeep > 0.0));
+    assert!((0..PLAYERS).any(|p| !intel.ghosts(p).is_empty()));
+    assert!((0..PLAYERS).any(|p| !sim.view_for(p).blips().is_empty()));
     hashes
 }
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use sim::heightmap::METRES_PER_UNIT;
 use sim::{
-    Command, CommandKind, Heightmap, Order, Sim, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId,
-    Vec2, WreckSource,
+    Command, CommandKind, Heightmap, INTEL_PERIOD, Order, Sim, TICK_RATE_HZ, Target, UnitHandle,
+    UnitTypeId, Vec2, WreckSource,
 };
 
 /// 1 km square, 10 m between samples.
@@ -75,6 +75,13 @@ impl Scene {
             .unwrap();
     }
 
+    fn run_ticks(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.sim.tick();
+            self.sim.check_invariants().unwrap();
+        }
+    }
+
     fn run_secs(&mut self, secs: u32) {
         for _ in 0..secs * TICK_RATE_HZ {
             self.sim.tick();
@@ -101,12 +108,13 @@ fn p(x: f32, y: f32) -> Vec2 {
 }
 
 /// Shells from a light artillery piece land on a stationary target 300 m
-/// away.
+/// away, which an engineer spots for it.
 #[test]
 fn ballistic_arc_hits_a_stationary_target() {
     let mut s = Scene::flat(&[
         (0, UnitTypeId::LIGHT_ARTILLERY, p(200.0, 500.0)),
         (1, UnitTypeId::ENGINEER_T3, p(500.0, 500.0)),
+        (0, UnitTypeId::ENGINEER_T1, p(500.0, 380.0)),
     ]);
     s.run_secs(40);
     let stats = s.sim.stats();
@@ -259,16 +267,20 @@ fn anti_air_ignores_ground_units() {
     assert_eq!(s.health(2), 0.0, "the aircraft was shot down");
 }
 
-/// An attack order sends a unit into range of its target, which it kills;
-/// the unit then goes idle.
+/// An attack order sends a unit into range of its target, which a scout
+/// spots, and the unit kills it; the unit then goes idle.
 #[test]
 fn attack_order_closes_and_kills() {
     let mut s = Scene::flat(&[
         (0, UnitTypeId::LIGHT_TANK, p(200.0, 500.0)),
         (1, UnitTypeId::ENGINEER_T1, p(600.0, 500.0)),
-        (1, UnitTypeId::ENGINEER_T1, p(200.0, 400.0)),
+        // In sight of the tank and, on its way, in range.
+        (1, UnitTypeId::ENGINEER_T1, p(330.0, 420.0)),
+        (0, UnitTypeId::SCOUT, p(200.0, 600.0)),
     ]);
+    // Until the first intel rebuild, the target is unknown.
     let (tank, target) = (s.handles[0], s.handles[1]);
+    s.run_ticks(INTEL_PERIOD);
     s.command(
         0,
         CommandKind::Attack {

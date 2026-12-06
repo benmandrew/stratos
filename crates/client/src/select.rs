@@ -5,12 +5,14 @@
 //!
 //! A left-click selects the unit nearest the cursor, or else the
 //! structure under it; a drag selects the units in the box, or else the
-//! structures. Shift adds to the selection.
+//! structures. Shift adds to the selection. Only what the viewpoint
+//! shows can be picked.
 //!
 //! A right-click with units selected gives the order that fits what is
 //! under the cursor: a wreck is reclaimed by the engineers; an unfinished
 //! or damaged own structure is built or repaired by them; an enemy unit or
-//! structure is attacked; the ground is a move. Q (or Ctrl held) makes the
+//! structure is attacked, and so is a remembered enemy structure (a
+//! ghost); the ground is a move. Q (or Ctrl held) makes the
 //! next order an attack-move, R an area reclaim round the point and T a
 //! patrol that reclaims on the way. Shift queues engineer jobs. With only
 //! structures selected, a right-click sets the factories' rally point.
@@ -22,6 +24,7 @@ use bevy::window::PrimaryWindow;
 use sim::{Command, CommandKind, Target};
 
 use crate::camera::{RtsCamera, ground_at};
+use crate::intel::Viewpoint;
 use crate::ui::{Control, Placing, UiInput, UiPointer};
 use crate::view::{ICON_PX, PLAYER_COLOURS, drawn_position};
 use crate::{Game, Options, to_world};
@@ -138,9 +141,9 @@ fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     config.line.width = 1.5;
 }
 
-/// `--select`, `--select-engineers` and `--select-factories`: selects
-/// every unit near the starting camera focus, blue's engineers, or blue's
-/// land factories.
+/// `--select`, `--select-engineers`, `--select-factories` and
+/// `--select-radar`: selects every unit near the starting camera focus,
+/// blue's engineers, blue's land factories, or blue's radar.
 fn preselect(
     mut selection: ResMut<Selection>,
     options: Res<Options>,
@@ -162,32 +165,33 @@ fn preselect(
             }
         }
     }
-    if options.select_factories {
-        let s = game.sim.structures();
-        for j in 0..s.len() {
-            let kind = s.types()[j].def().kind;
-            if s.owners()[j] == 0 && kind == sim::StructureKind::LandFactory {
-                selection.structures.insert(s.ids()[j].0);
-            }
+    let s = game.sim.structures();
+    for j in 0..s.len() {
+        let kind = s.types()[j].def().kind;
+        let pick = (options.select_factories && kind == sim::StructureKind::LandFactory)
+            || (options.select_radar && kind == sim::StructureKind::Radar);
+        if s.owners()[j] == 0 && pick {
+            selection.structures.insert(s.ids()[j].0);
         }
     }
 }
 
 /// The structure under a viewport point: the one whose footprint holds the
 /// ground point there, or else the one whose top is nearest on screen.
+/// `allowed` filters structure rows.
 fn structure_at(
     game: &Game,
     cam: &Camera,
     transform: &Transform,
     cursor: Vec2,
-    allowed: impl Fn(u8) -> bool,
+    allowed: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let s = game.sim.structures();
     let ground = ground_at(cam, transform, cursor, game.sim.heightmap());
     let global = GlobalTransform::from(*transform);
     let mut best: Option<(f32, usize)> = None;
     for j in 0..s.len() {
-        if !allowed(s.owners()[j]) || s.types()[j].def().kind == sim::StructureKind::Block {
+        if !allowed(j) || s.types()[j].def().kind == sim::StructureKind::Block {
             continue;
         }
         let d = if ground.is_some_and(|g| s.footprints()[j].distance(g) <= 0.0) {
@@ -220,6 +224,7 @@ fn select_units(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     control: Res<Control>,
+    viewpoint: Res<Viewpoint>,
     pointer: Res<UiPointer>,
     placing: Res<Placing>,
     mut select_box: Single<(&mut Node, &mut Visibility), With<SelectBox>>,
@@ -262,9 +267,11 @@ fn select_units(
     if !shift {
         selection.clear();
     }
-    let allowed = |owner: u8| control.player.is_none_or(|p| p == owner);
     let units = game.sim.units();
     let s = game.sim.structures();
+    let mine = |owner: u8| control.player.is_none_or(|p| p == owner);
+    let unit_ok = |i: usize| mine(units.owners()[i]) && viewpoint.shows_unit(&game.sim, i);
+    let structure_ok = |j: usize| mine(s.owners()[j]) && viewpoint.shows_structure(&game.sim, j);
     let screen = |i: usize| {
         cam.world_to_viewport(*global, drawn_position(&game, &fixed, i))
             .ok()
@@ -272,16 +279,14 @@ fn select_units(
     if dragging {
         let before = selection.ids.len();
         for i in 0..units.len() {
-            if allowed(units.owners()[i])
-                && screen(i).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())
-            {
+            if unit_ok(i) && screen(i).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all()) {
                 selection.ids.insert(units.ids()[i].0);
             }
         }
         if selection.ids.len() == before {
             for j in 0..s.len() {
                 let at = cam.world_to_viewport(*global, to_world(s.aim_point(j)));
-                if allowed(s.owners()[j])
+                if structure_ok(j)
                     && s.types()[j].def().kind != sim::StructureKind::Block
                     && at.is_ok_and(|p| p.cmpge(lo).all() && p.cmple(hi).all())
                 {
@@ -291,13 +296,13 @@ fn select_units(
         }
     } else {
         let nearest = (0..units.len())
-            .filter(|&i| allowed(units.owners()[i]))
+            .filter(|&i| unit_ok(i))
             .filter_map(|i| Some((i, screen(i)?.distance(end))))
             .filter(|&(_, d)| d <= CLICK_PX)
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, _)) = nearest {
             selection.ids.insert(units.ids()[i].0);
-        } else if let Some(j) = structure_at(&game, cam, transform, end, allowed) {
+        } else if let Some(j) = structure_at(&game, cam, transform, end, structure_ok) {
             selection.structures.insert(s.ids()[j].0);
         }
     }
@@ -326,6 +331,8 @@ fn arm_modes(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) 
 enum Under {
     Unit(usize),
     Structure(usize),
+    /// A remembered enemy structure out of vision.
+    Ghost(sim::StructureHandle, u8),
     Wreck(usize),
     Ground,
 }
@@ -344,6 +351,7 @@ fn order_units(
     fixed: Res<Time<Fixed>>,
     rts: Res<RtsCamera>,
     pointer: Res<UiPointer>,
+    viewpoint: Res<Viewpoint>,
     mut game: ResMut<Game>,
 ) {
     if !mouse.just_pressed(MouseButton::Right) || selection.is_empty() {
@@ -393,6 +401,7 @@ fn order_units(
             .filter(|&d| d <= CLICK_PX)
     };
     let nearest_unit = (0..units.len())
+        .filter(|&i| viewpoint.shows_unit(&game.sim, i))
         .filter_map(|i| {
             let s = cam
                 .world_to_viewport(*global, drawn_position(&game, &fixed, i))
@@ -407,14 +416,26 @@ fn order_units(
         None
     } else {
         (0..w.len())
+            .filter(|&k| viewpoint.sees(&game.sim, w.positions()[k].xy()))
             .filter_map(|k| Some((k, on_screen(w.positions()[k])?)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(k, _)| k)
     };
+    let ghost = viewpoint.0.zip(ground).and_then(|(me, g)| {
+        game.sim
+            .view_for(me)
+            .ghosts()
+            .find(|gh| gh.footprint.distance(g) <= 0.0)
+            .map(|gh| Under::Ghost(gh.structure, gh.owner))
+    });
     let under = if let Some(i) = nearest_unit {
         Under::Unit(i)
-    } else if let Some(j) = structure_at(&game, cam, transform, cursor, |_| true) {
+    } else if let Some(j) = structure_at(&game, cam, transform, cursor, |j| {
+        viewpoint.shows_structure(&game.sim, j)
+    }) {
         Under::Structure(j)
+    } else if let Some(gh) = ghost {
+        gh
     } else if let Some(k) = nearest_wreck {
         Under::Wreck(k)
     } else {
@@ -429,7 +450,7 @@ fn order_units(
     let point = match under {
         Under::Unit(i) => Some(units.positions()[i].xy()),
         Under::Wreck(k) => Some(w.positions()[k].xy()),
-        Under::Structure(_) | Under::Ground => ground,
+        Under::Structure(_) | Under::Ghost(..) | Under::Ground => ground,
     };
     let Some(point) = point else {
         return;
@@ -511,6 +532,10 @@ fn order_units(
             (_, Under::Structure(j)) if s.owners()[j] != player => CommandKind::Attack {
                 units: movers,
                 target: Target::Structure(s.handle_at(j)),
+            },
+            (_, Under::Ghost(h, owner)) if owner != player => CommandKind::Attack {
+                units: movers,
+                target: Target::Structure(h),
             },
             _ => CommandKind::Move {
                 units: movers,

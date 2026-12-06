@@ -14,6 +14,7 @@ use crate::factories::{FactoryGroups, MAX_QUEUE};
 use crate::groups::{Groups, formation};
 use crate::hash::StateHasher;
 use crate::heightmap::{Heightmap, METRES_PER_UNIT};
+use crate::intel::{INTEL_PERIOD, Intel};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
 use crate::movement::{AIR_GAP_M, CRUISE_ALTITUDE_M, FlowCache, LAND_GAP_M, Scratch};
@@ -90,6 +91,9 @@ pub struct PhaseTimings {
     pub flow: Duration,
     /// Phase 2: rebuilding the spatial grid.
     pub spatial: Duration,
+    /// Phase 2: rebuilding the visibility grids and ghosts, every
+    /// [`INTEL_PERIOD`] ticks.
+    pub intel: Duration,
     /// Phase 2: checking and acquiring targets.
     pub targeting: Duration,
     /// Phase 2: engineers' jobs.
@@ -110,10 +114,11 @@ pub struct PhaseTimings {
 }
 
 impl PhaseTimings {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
     pub const NAMES: [&'static str; Self::COUNT] = [
         "commands",
         "spatial",
+        "intel",
         "engineers",
         "paths",
         "flow",
@@ -130,6 +135,7 @@ impl PhaseTimings {
         [
             self.commands,
             self.spatial,
+            self.intel,
             self.engineers,
             self.paths,
             self.flow,
@@ -163,6 +169,8 @@ pub struct Sim {
     pub(crate) wrecks: Wrecks,
     pub(crate) economy: Economy,
     pub(crate) factory_groups: FactoryGroups,
+    /// Visibility grids and remembered structures, per player.
+    pub(crate) intel: Intel,
     /// Start positions and deposits: fixed for the match.
     pub(crate) map_info: Arc<MapInfo>,
     log: CommandLog,
@@ -199,6 +207,7 @@ impl Sim {
         let nav = NavGrid::new(&heightmap);
         let spatial = SpatialGrid::new(heightmap.extent());
         let structure_grid = StructureGrid::new(heightmap.extent());
+        let intel = Intel::new(heightmap.extent());
         Self {
             seed,
             tick: 0,
@@ -210,6 +219,7 @@ impl Sim {
             wrecks: Wrecks::new(),
             economy: Economy::default(),
             factory_groups: FactoryGroups::default(),
+            intel,
             map_info,
             log: CommandLog::new(),
             events: EventQueue::new(),
@@ -305,6 +315,12 @@ impl Sim {
         &self.projectiles
     }
 
+    /// Every player's intel. For a player's own view, use
+    /// [`Sim::view_for`].
+    pub fn intel(&self) -> &Intel {
+        &self.intel
+    }
+
     pub fn wrecks(&self) -> &Wrecks {
         &self.wrecks
     }
@@ -367,6 +383,10 @@ impl Sim {
         // positions at the start of the tick, for targeting and movement.
         self.rebuild_spatial();
         timings.spatial = lap();
+        if self.tick.is_multiple_of(INTEL_PERIOD) {
+            self.update_intel();
+        }
+        timings.intel = lap();
         self.engineer_logic();
         timings.engineers = lap();
         self.follow_attack_targets();
@@ -432,13 +452,25 @@ impl Sim {
                         let Some(j) = self.units.dense_index(h) else {
                             return;
                         };
-                        (self.units.owner[j], self.units.pos[j].xy())
+                        // Only a unit the player detects can be ordered on.
+                        let p = self.units.pos[j].xy();
+                        if self.intel.flags(player, p) == 0 {
+                            return;
+                        }
+                        (self.units.owner[j], p)
                     }
                     Target::Structure(h) => {
                         let Some(j) = self.structures.dense_index(h) else {
                             return;
                         };
                         if !self.structures.stype[j].def().targetable() {
+                            return;
+                        }
+                        // A structure the player detects, or remembers.
+                        let fp = self.structures.footprint[j];
+                        let known = self.intel.footprint_flags(player, fp) != 0
+                            || self.intel.remembers(player, self.structures.id[j]);
+                        if !known {
                             return;
                         }
                         (
@@ -957,7 +989,8 @@ impl Sim {
         };
         let members: Vec<(Vec2, u64)> = rows.iter().map(|&i| (u.pos[i].xy(), u.id[i].0)).collect();
         let slots = formation(goal, heading, 2.0 * radius + gap, &members);
-        let group = self.groups.push(layer, goal, heading, speed, attack);
+        let owner = u.owner[rows[0]];
+        let group = self.groups.push(owner, layer, goal, heading, speed, attack);
         for (&i, &slot) in rows.iter().zip(&slots) {
             let mut slot = self.heightmap.clamp(slot);
             let mut flags = 0;
@@ -1307,7 +1340,8 @@ impl Sim {
     }
 
     /// Phase 2: an attack group's goal follows its target unit when the
-    /// unit has moved away from it, and its members replan.
+    /// unit has moved away from it and the group's owner still detects it,
+    /// and its members replan.
     fn follow_attack_targets(&mut self) {
         let tick = self.tick;
         let mut moved: Vec<(u32, Vec2)> = Vec::new();
@@ -1323,6 +1357,9 @@ impl Sim {
                 continue;
             }
             let p = self.units.pos[j].xy();
+            if self.intel.flags(g.owner, p) == 0 {
+                continue;
+            }
             if (p - g.goal).length_squared() > ATTACK_FOLLOW_M * ATTACK_FOLLOW_M {
                 g.goal = p;
                 g.routes.clear();
@@ -1576,6 +1613,7 @@ impl Sim {
         self.wrecks.hash_into(&mut h);
         self.economy.hash_into(&mut h);
         self.factory_groups.hash_into(&mut h);
+        self.intel.hash_into(&mut h);
         h.finish()
     }
 
@@ -1593,6 +1631,7 @@ impl Sim {
         self.wrecks.check_invariants()?;
         self.economy.check_invariants()?;
         self.factory_groups.check_invariants()?;
+        self.intel.check_invariants()?;
         self.check_combat()?;
         self.check_economy()?;
         let extent = self.heightmap.extent();

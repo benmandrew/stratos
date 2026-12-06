@@ -92,7 +92,12 @@ Wrecks have their own dense storage and need no per-tick update. Each wreck hold
 
 ## Intel
 
-Each player has its own visibility grid with 40 m cells. A 40 km map gives 1,000 × 1,000 cells, 1 MB per player at one byte per cell, and 8 MB for 8 players. Each cell holds two flags: vision and radar. Every 5 ticks each grid is cleared, and every unit stamps its vision and radar circles into its owner's grid. The grids update in parallel, one player per task, so no two tasks write to the same grid. Target acquisition reads the attacker's owner's grid. Direct-fire weapons need the vision flag; artillery and missile weapons accept the radar flag, and aim with extra spread when the target lacks vision.
+- **Grids.** Each player has its own visibility grid with 40 m cells and two flags per cell: vision and radar. A 40 km map gives 1,000 × 1,000 cells, 1 MB per player. Grids are allocated only for players that need one.
+- **Rebuild.** Every 5 ticks, in an intel phase after the spatial grid. Each player is one parallel task, split into 64-row strips. Each circle is stamped from a stencil of row runs, centred on the centre of its source's cell, so intel is accurate to about 28 m. Only the widest circle per cell is stamped. The phase averages 118 µs and its rebuild ticks 0.6 ms at 16,000 units.
+- **Targeting.** Target acquisition reads the attacker's owner's grid. Direct-fire, instant-hit and bomb weapons need vision; artillery and homing weapons accept radar, with 3× spread on radar-only targets. Attack orders need detection, or a ghost for structures.
+- **Ghosts.** Remembered enemy structures are game state. The state hash covers them and a digest of each grid.
+- **View API.** `Sim::view_for(player)` returns copies only: own units and structures, enemies in vision, blips with position only, ghosts out of vision, and wrecks in vision. A property test checks that no hidden enemy data leaks through it. The client and the M8 AI read the game through this view.
+- **Radar upkeep.** All or nothing: a radar without energy goes dark, and restarts once storage holds 5 s of its upkeep.
 
 ## Defeat
 
