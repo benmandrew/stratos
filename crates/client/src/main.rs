@@ -29,7 +29,7 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-use bevy::window::{ExitCondition, WindowResolution};
+use bevy::window::{ExitCondition, WindowCloseRequested, WindowResolution};
 use bevy::winit::WinitPlugin;
 use sim::{
     Controller, Divergence, MapSpec, PhaseTimings, Playback, Recorder, Replay, SaveInfo, Sim,
@@ -976,6 +976,10 @@ fn main() -> AppExit {
                 resolution: WindowResolution::new(VIEW_SIZE.x, VIEW_SIZE.y),
                 ..default()
             }),
+            // `exit_on_close` ends the app instead. Bevy's own handler
+            // despawns the window first, and winit then reports its
+            // destruction for a window Bevy no longer knows, with a warning.
+            close_when_requested: false,
             ..default()
         })
     };
@@ -995,7 +999,7 @@ fn main() -> AppExit {
         .insert_resource(intel::Coverage(options.coverage))
         .add_systems(FixedUpdate, run_tick)
         .add_systems(Update, save_keys)
-        .add_systems(Last, write_replay_on_exit)
+        .add_systems(Last, (exit_on_close, write_replay_on_exit).chain())
         .add_plugins((
             terrain::TerrainPlugin,
             camera::CameraPlugin,
@@ -1104,6 +1108,16 @@ fn save_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) {
     };
     println!("{notice}");
     game.notice = Some((notice, Instant::now()));
+}
+
+/// Exits the app when the window's close button is pressed.
+fn exit_on_close(
+    mut closed: MessageReader<WindowCloseRequested>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if closed.read().count() > 0 {
+        exit.write(AppExit::Success);
+    }
 }
 
 /// Writes the replay being recorded when the app exits.
