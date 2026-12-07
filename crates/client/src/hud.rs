@@ -127,7 +127,7 @@ fn spawn_hud(
                      Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel | \
                      F5 vision and radar coverage | V viewpoint (spectator) | ? all keys\n\
                      F6 save | F9 load | replays: [ and ] seek 30 s, Home restarts, \
-                     End skips to the end",
+                     End skips to the end | M sound | PageUp/PageDown volume",
                 ),
                 font(12.0),
                 TextColor(Color::srgb(0.65, 0.65, 0.65)),

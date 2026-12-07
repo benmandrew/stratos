@@ -67,7 +67,7 @@ Orders     right-click: move, attack, reclaim, repair, or a factory rally point
            Delete or Backspace cancel unfinished sites
 Game       Space pause   +/- speed   . one tick while paused   F6 save   F9 load
            F1-F3 debug overlays   F4 debug HUD   F5 coverage   V viewpoint (spectator)
-           ? this help";
+           M sound on and off   PageUp/PageDown volume   ? this help";
 
 pub struct ControlsPlugin;
 

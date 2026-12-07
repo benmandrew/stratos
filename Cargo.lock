@@ -2246,6 +2246,7 @@ dependencies = [
  "ai",
  "bevy",
  "bytemuck",
+ "cpal",
  "libm",
  "rayon",
  "sim",

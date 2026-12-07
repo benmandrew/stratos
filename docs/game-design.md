@@ -45,6 +45,7 @@ The user makes the game-design decisions recorded here.
 
 - **Art style.** Clean sci-fi: simple low-poly models with hard edges, textured with panel lines, vents and light wear. Hulls are muted metal greys; the team colour is on trim, stripes and lights. Every unit and structure type has a distinct silhouette. Terrain blends grass, rock, dirt and snow by slope and height.
 - **Animation.** Turrets turn to face their target. Walker legs and tank tracks do not animate.
+- **Sound.** Procedurally generated sounds for shots, explosions, alerts and order acknowledgements.
 - **Strategic icons.** As in Supreme Commander: the outer shape gives the general type, black markings inside give the exact type, and every icon has a black outline.
 - **Line of fire.** Direct-fire and instant-hit weapons need a clear line through the terrain to pick, keep or fire at a target. Artillery, missiles and bombs fire over terrain.
 - **Falling aircraft.** An aircraft that dies falls in an arc and leaves its wreck where it lands.
@@ -94,6 +95,7 @@ Design calls Claude made while the user was away, for review.
 - **Alerts.** Three kinds: the commander, any other structure (the base) and an extractor. Each kind alerts at most once per 8 s of game time. Losing other units raises none, since armies fight all the time.
 - **Order markers.** A ring that shrinks onto the point over 0.9 s: green for a move, amber for an attack-move, red with a cross for an attack, cyan for a build, teal for a repair, orange for a reclaim and white for a rally point. An alert pulses red for 3 s where the hit was.
 - **Range rings.** Selected units and structures show a ring for each weapon's range, red for weapons that hit the ground and blue for anti-air, and a fainter ring for a minimum range. Units massed together share rings. Bombers get none.
+- **Sound mix.** Each weapon kind has its own shot sound (light and heavy cannon, anti-air, artillery, long-range gun, missile, bomb, beam). Blasts have three sizes, and unit deaths, structure deaths and shield hits have sounds of their own. Combat sounds are heard only where the viewpoint sees, or from the player's own shots, fade with distance from the camera, pan left and right, and are quieter and fewer at strategic zoom. Orders are acknowledged with a short chime for move, attack or build, finished structures, upgrades and new units chime, and under-attack alerts sound an alarm. M turns sound off and on, and PageUp and PageDown change the master volume, 70% at start.
 
 ## Open
 

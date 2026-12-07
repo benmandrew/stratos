@@ -54,5 +54,7 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | F4 | Debug HUD |
 | F5 | Coverage map in place of the fog |
 | V | Next viewpoint (spectator) |
+| M | Sound off and on |
+| PageUp, PageDown | Master volume up or down by 10% |
 | ? | Key help |
 | [ and ], Home, End | In a replay: seek 30 s, restart, skip to the end |

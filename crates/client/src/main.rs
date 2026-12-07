@@ -10,6 +10,7 @@
 // Linked only for its dependency features; see crates/workspace-hack.
 use workspace_hack as _;
 
+mod audio;
 mod battle;
 mod camera;
 mod controls;
@@ -148,6 +149,13 @@ pub struct Options {
     /// Keep showing a marker of each order kind and an alert round the
     /// centre of the view.
     pub show_markers: bool,
+    /// Where sound goes. Offscreen runs use a null sink instead of the
+    /// device.
+    pub sound: audio::Sink,
+    /// Start with sound off.
+    pub mute: bool,
+    /// Master volume, 0 to 1.
+    pub volume: f32,
 }
 
 /// A skirmish's setup.
@@ -202,6 +210,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
        client --headless N [--record PATH] [--save PATH]
        client --battle | --gallery units|structures|instanced [view options]
               [--frame-bench N | --frame-bench-live N]
+       Sound, with any of the above: [--mute | --no-audio] [--volume PCT]
 
   --skirmish         Play blue (player 1) against AI players on a generated
                      map, from the start of the match. Without it the
@@ -291,7 +300,13 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      strategic threshold N times, and print the slowest
                      frame after each switch. Fails if a pipeline compiles
                      on a switch. After --frame-bench-live, the simulation
-                     keeps running.";
+                     keeps running.
+  --mute             Start with sound off. M turns it on and off while
+                     running, and PageUp and PageDown change the volume.
+  --no-audio         Open no sound device and mix no sound. Offscreen runs
+                     (--screenshot, --frame-bench) never open a device:
+                     they mix into a null sink.
+  --volume PCT       Master volume, 0 to 100 (default 70).";
 
 /// A structure type by its name in lower case with dashes, such as
 /// `t1-land-factory`.
@@ -307,6 +322,11 @@ impl Options {
     }
 
     fn from_args() -> Result<Self, String> {
+        Self::from_args_iter(std::env::args().skip(1))
+    }
+
+    /// Options from command-line arguments, without the program name.
+    fn from_args_iter<S: Into<String>>(args: impl IntoIterator<Item = S>) -> Result<Self, String> {
         let mut o = Self {
             start_tick: DEFAULT_START_TICK,
             screenshot: None,
@@ -337,6 +357,9 @@ impl Options {
             show_keys: false,
             tooltip: None,
             show_markers: false,
+            sound: audio::Sink::Device,
+            mute: false,
+            volume: 0.7,
         };
         let mut no_record = false;
         let mut skirmish = false;
@@ -347,7 +370,7 @@ impl Options {
         let mut seed = SEED;
         let mut explicit_start = false;
         let mut explicit_distance = false;
-        let mut args = std::env::args().skip(1);
+        let mut args = args.into_iter().map(Into::into);
         while let Some(a) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{a} needs a value"));
             match a.as_str() {
@@ -470,6 +493,17 @@ impl Options {
                     let n: u32 = v.parse().map_err(|_| format!("bad switch count: {v}"))?;
                     o.zoom_bench = Some(n);
                     o.frame_bench = Some(n * frame_bench::SWITCH_EVERY as u32);
+                }
+                "--mute" => o.mute = true,
+                "--no-audio" => o.sound = audio::Sink::Off,
+                "--volume" => {
+                    let v = value()?;
+                    let pct: f32 = v
+                        .parse()
+                        .ok()
+                        .filter(|p| (0.0..=100.0).contains(p))
+                        .ok_or_else(|| format!("bad volume: {v}; use 0 to 100"))?;
+                    o.volume = pct / 100.0;
                 }
                 "-h" | "--help" => {
                     println!("{USAGE}");
@@ -1253,6 +1287,7 @@ fn main() -> AppExit {
             feedback::FeedbackPlugin,
             controls::ControlsPlugin,
             markers::MarkersPlugin,
+            audio::SoundPlugin,
         ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);
