@@ -19,6 +19,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::Game;
 use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches};
+use crate::intel::FogMaterial;
 use crate::models::ModelAssets;
 use crate::models::material::TeamMaterial;
 
@@ -55,6 +56,7 @@ impl Plugin for WarmUpPlugin {
 pub enum WarmMaterial {
     Standard(Handle<StandardMaterial>),
     Team(Handle<TeamMaterial>),
+    Fog(Handle<FogMaterial>),
 }
 
 impl From<Handle<StandardMaterial>> for WarmMaterial {
@@ -66,6 +68,12 @@ impl From<Handle<StandardMaterial>> for WarmMaterial {
 impl From<Handle<TeamMaterial>> for WarmMaterial {
     fn from(h: Handle<TeamMaterial>) -> Self {
         Self::Team(h)
+    }
+}
+
+impl From<Handle<FogMaterial>> for WarmMaterial {
+    fn from(h: Handle<FogMaterial>) -> Self {
+        Self::Fog(h)
     }
 }
 
@@ -122,6 +130,7 @@ fn start(
         match material {
             WarmMaterial::Standard(m) => e.insert(MeshMaterial3d(m.clone())),
             WarmMaterial::Team(m) => e.insert(MeshMaterial3d(m.clone())),
+            WarmMaterial::Fog(m) => e.insert(MeshMaterial3d(m.clone())),
         };
         warm.entities.push(e.id());
     }

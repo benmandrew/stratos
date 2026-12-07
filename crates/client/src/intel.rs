@@ -7,19 +7,25 @@
 //! only in vision, enemy structures out of vision as faded ghosts, and
 //! enemies on radar only as amber blips that carry no type or owner.
 //!
-//! The fog is a texture over the terrain with one texel per visibility
-//! cell: clear in vision, a light tint where only radar reaches, dark
-//! elsewhere. F5 switches it to a coverage map, which colours vision
-//! green and radar blue. Selected radar structures show their radar range
-//! as a ring, and their vision range as a fainter one.
+//! The fog is a layer over the terrain, clear in vision, a light tint
+//! where only radar reaches, and dark elsewhere. Its mask has one texel
+//! per visibility cell, blurred on the CPU, and its shader smooths it
+//! further, so the 40 m steps between cells show as round, soft edges
+//! (see `intel/fog.wesl`). F5 switches it to a coverage map, which
+//! colours vision green and radar blue. Selected radar structures show
+//! their radar range as a ring, and their vision range as a fainter one.
 
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::image::ImageSampler;
-use bevy::math::Affine2;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat,
+};
+use bevy::shader::ShaderRef;
+use sim::IntelMap;
 use sim::intel::flags;
 use sim::{INTEL_CELL_M, INTEL_PERIOD, Sim, StructureKind};
 
@@ -37,15 +43,18 @@ pub struct IntelPlugin;
 
 impl Plugin for IntelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_fog_layer).add_systems(
-            Update,
-            (
-                (cycle_viewpoint, toggle_coverage, update_fog_layer).chain(),
-                draw_blips,
-                draw_radar_rings,
-            )
-                .in_set(crate::link::UsesGame),
-        );
+        embedded_asset!(app, "intel/fog.wesl");
+        app.add_plugins(MaterialPlugin::<FogMaterial>::default())
+            .add_systems(Startup, spawn_fog_layer)
+            .add_systems(
+                Update,
+                (
+                    (cycle_viewpoint, toggle_coverage, update_fog_layer).chain(),
+                    draw_blips,
+                    draw_radar_rings,
+                )
+                    .in_set(crate::link::UsesGame),
+            );
     }
 }
 
@@ -113,11 +122,47 @@ fn toggle_coverage(keys: Res<ButtonInput<KeyCode>>, mut coverage: ResMut<Coverag
     }
 }
 
+pub type FogMaterial = ExtendedMaterial<StandardMaterial, FogExt>;
+
+/// The fog shader's parameters; `intel/fog.wesl` documents each field.
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct FogParams {
+    pub vision: Vec4,
+    pub radar: Vec4,
+    pub dark: Vec4,
+    pub grid: Vec4,
+    pub edge: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
+pub struct FogExt {
+    #[uniform(100)]
+    pub params: FogParams,
+    #[texture(101)]
+    #[sampler(102)]
+    pub mask: Handle<Image>,
+}
+
+impl MaterialExtension for FogExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://client/intel/fog.wesl".into()
+    }
+}
+
+/// The smoothed mask turns from fog to clear between these values. The
+/// middle, 0.5, keeps a straight edge on the cell boundary.
+const FOG_EDGE: (f32, f32) = (0.3, 0.7);
+
 #[derive(Component)]
 struct FogLayer {
     image: Handle<Image>,
-    /// What the texture shows: viewpoint, coverage, and the rebuild.
-    drawn: Option<(Option<u8>, bool, u32)>,
+    material: Handle<FogMaterial>,
+    /// What the mask shows: viewpoint and rebuild.
+    drawn: Option<(u8, u32)>,
+    /// Whether the material's colours are the coverage map's.
+    coverage: Option<bool>,
+    /// Buffers for [`fill_mask`].
+    scratch: Vec<u32>,
 }
 
 /// A copy of the terrain mesh, lifted slightly, textured with the
@@ -126,8 +171,9 @@ fn spawn_fog_layer(
     mut commands: Commands,
     game: Res<Game>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<FogMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut warm: ResMut<crate::warm_up::WarmUp>,
 ) {
     let intel = game.sim.intel();
     let mut image = Image::new_fill(
@@ -137,57 +183,153 @@ fn spawn_fog_layer(
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        &[0, 0, 0, 0],
-        TextureFormat::Rgba8UnormSrgb,
+        &[0, 0],
+        TextureFormat::Rg8Unorm,
         RenderAssetUsages::default(),
     );
-    // Soft edges between cells.
+    // The shader's B-spline is built from bilinear taps.
     image.sampler = ImageSampler::linear();
     let image = images.add(image);
     // The grid may reach past the map's far edges.
     let extent = game.sim.heightmap().extent();
-    let scale = Vec2::new(
-        extent.x / (intel.cols() as f32 * INTEL_CELL_M),
-        extent.y / (intel.rows() as f32 * INTEL_CELL_M),
-    );
-    let mesh = terrain_mesh(game.sim.heightmap(), STRIDE).translated_by(Vec3::Y * 1.0);
-    commands.spawn((
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(materials.add(StandardMaterial {
+    let cols = intel.cols() as f32;
+    let rows = intel.rows() as f32;
+    let (vision, radar, dark) = fog_colours(false);
+    let material = materials.add(FogMaterial {
+        base: StandardMaterial {
             base_color: Color::WHITE,
-            base_color_texture: Some(image.clone()),
             alpha_mode: AlphaMode::Blend,
             unlit: true,
             depth_bias: 5.0,
-            uv_transform: Affine2::from_scale(scale),
             ..default()
-        })),
-        FogLayer { image, drawn: None },
+        },
+        extension: FogExt {
+            params: FogParams {
+                vision,
+                radar,
+                dark,
+                grid: Vec4::new(
+                    extent.x / (cols * INTEL_CELL_M),
+                    extent.y / (rows * INTEL_CELL_M),
+                    cols,
+                    rows,
+                ),
+                edge: Vec4::new(FOG_EDGE.0, FOG_EDGE.1, 0.0, 0.0),
+            },
+            mask: image.clone(),
+        },
+    });
+    let mesh = meshes.add(terrain_mesh(game.sim.heightmap(), STRIDE).translated_by(Vec3::Y * 1.0));
+    warm.add(&mesh, material.clone());
+    commands.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(material.clone()),
+        FogLayer {
+            image,
+            material,
+            drawn: None,
+            coverage: Some(false),
+            scratch: Vec::new(),
+        },
         Visibility::Hidden,
     ));
 }
 
-/// The texel for a cell's flags, as sRGB with alpha.
-fn fog_colour(f: u8, coverage: bool) -> [u8; 4] {
-    let vision = f & flags::VISION != 0;
-    let radar = f & flags::RADAR != 0;
-    match (coverage, vision, radar) {
-        (false, true, _) => [0, 0, 0, 0],
-        (false, false, true) => [25, 75, 200, 125],
-        (false, false, false) => [0, 0, 0, 215],
-        (true, true, _) => [70, 255, 120, 60],
-        (true, false, true) => [70, 140, 255, 110],
-        (true, false, false) => [4, 5, 9, 190],
+/// Premultiplied linear colours in vision, on radar only, and with
+/// neither, for the fog or the coverage map.
+fn fog_colours(coverage: bool) -> (Vec4, Vec4, Vec4) {
+    let c = |r: u8, g: u8, b: u8, a: u8| {
+        let l = Color::srgba_u8(r, g, b, a).to_linear();
+        Vec4::new(
+            l.red * l.alpha,
+            l.green * l.alpha,
+            l.blue * l.alpha,
+            l.alpha,
+        )
+    };
+    if coverage {
+        (c(70, 255, 120, 60), c(70, 140, 255, 110), c(4, 5, 9, 190))
+    } else {
+        (c(0, 0, 0, 0), c(25, 75, 200, 125), c(0, 0, 0, 215))
     }
 }
 
-/// Redraws the fog after each rebuild of the viewpoint's grid, or when
-/// the viewpoint or mode changes. Hidden for the all-seeing view.
+/// Binomial weights of the mask's blur along each axis, summing to 16.
+const BLUR: [u32; 5] = [1, 4, 6, 4, 1];
+
+/// Fills `out`, two bytes per cell, with the grid's vision and radar
+/// masks, each blurred by a 5 × 5 binomial kernel. Both masks are summed
+/// at once, vision in the low 16 bits of a word and radar in the high,
+/// since neither sum exceeds 256. `scratch` keeps its buffers between
+/// calls.
+fn fill_mask(grid: IntelMap, out: &mut [u8], scratch: &mut Vec<u32>) {
+    let (cols, rows) = (grid.cols(), grid.rows());
+    fill_mask_from(cols, rows, |x, y| grid.at(x, y), out, scratch);
+}
+
+/// [`fill_mask`] for a `cols` × `rows` grid whose flags `at` gives.
+fn fill_mask_from(
+    cols: u32,
+    rows: u32,
+    at: impl Fn(u32, u32) -> u8,
+    out: &mut [u8],
+    scratch: &mut Vec<u32>,
+) {
+    let (cols, rows) = (cols as usize, rows as usize);
+    let n = cols * rows;
+    if n == 0 || cols < BLUR.len() {
+        out.fill(0);
+        return;
+    }
+    scratch.clear();
+    scratch.resize(2 * n, 0);
+    let (cells, across) = scratch.split_at_mut(n);
+    for (y, row) in cells.chunks_exact_mut(cols).enumerate() {
+        for (x, c) in row.iter_mut().enumerate() {
+            let f = at(x as u32, y as u32);
+            *c = u32::from(f & flags::VISION != 0) | u32::from(f & flags::RADAR != 0) << 16;
+        }
+    }
+    // Along each row; cells past the ends repeat the end cell.
+    let r = BLUR.len() / 2;
+    let edge = |row: &[u32], x: usize| -> u32 {
+        (0..BLUR.len())
+            .map(|k| BLUR[k] * row[(x + k).saturating_sub(r).min(cols - 1)])
+            .sum()
+    };
+    for (src, dst) in cells.chunks_exact(cols).zip(across.chunks_exact_mut(cols)) {
+        for x in (0..r).chain(cols - r..cols) {
+            dst[x] = edge(src, x);
+        }
+        for (d, w) in dst[r..cols - r].iter_mut().zip(src.windows(BLUR.len())) {
+            *d = w[0] + 4 * w[1] + 6 * w[2] + 4 * w[3] + w[4];
+        }
+    }
+    // Down each column, likewise, and scaled from 0..=256 to 0..=255.
+    let scale = |s: u32| ((s * 255 + 128) >> 8) as u8;
+    for (y, texels) in out.chunks_exact_mut(2 * cols).enumerate() {
+        let row = |k: usize| {
+            let yy = (y + k).saturating_sub(r).min(rows - 1);
+            &across[yy * cols..(yy + 1) * cols]
+        };
+        let (a, b, c, d, e) = (row(0), row(1), row(2), row(3), row(4));
+        for (x, t) in texels.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let s = a[x] + 4 * b[x] + 6 * c[x] + 4 * d[x] + e[x];
+            t[0] = scale(s & 0xffff);
+            t[1] = scale(s >> 16);
+        }
+    }
+}
+
+/// Redraws the fog's mask after each rebuild of the viewpoint's grid, or
+/// when the viewpoint changes, and its colours when the mode changes.
+/// Hidden for the all-seeing view.
 fn update_fog_layer(
     game: Res<Game>,
     viewpoint: Res<Viewpoint>,
     coverage: Res<Coverage>,
     mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<FogMaterial>>,
     mut layer: Single<(&mut FogLayer, &mut Visibility)>,
 ) {
     let (layer, visibility) = &mut *layer;
@@ -196,10 +338,18 @@ fn update_fog_layer(
         return;
     };
     **visibility = Visibility::Visible;
+    if layer.coverage != Some(coverage.0)
+        && let Some(mut m) = materials.get_mut(&layer.material)
+    {
+        layer.coverage = Some(coverage.0);
+        let (vision, radar, dark) = fog_colours(coverage.0);
+        let p = &mut m.extension.params;
+        (p.vision, p.radar, p.dark) = (vision, radar, dark);
+    }
     // The grid in use was rebuilt on the last tick that is a multiple of
     // the period.
     let rebuild = game.sim.current_tick().saturating_sub(1) / INTEL_PERIOD;
-    let key = Some((viewpoint.0, coverage.0, rebuild));
+    let key = Some((me, rebuild));
     if layer.drawn == key {
         return;
     }
@@ -210,12 +360,7 @@ fn update_fog_layer(
     let Some(data) = image.data.as_mut() else {
         return;
     };
-    let grid = game.sim.view_for(me).intel();
-    let cols = grid.cols();
-    for (k, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let k = k as u32;
-        *px = fog_colour(grid.at(k % cols, k / cols), coverage.0);
-    }
+    fill_mask(game.sim.view_for(me).intel(), data, &mut layer.scratch);
 }
 
 /// Each blip of the viewpoint as an amber ring with a dot, of constant
@@ -289,5 +434,38 @@ fn draw_radar_rings(
                 colour.with_alpha(0.4),
             )
             .resolution(48);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Vision west of column 10, radar everywhere.
+    fn half(x: u32, _: u32) -> u8 {
+        flags::RADAR | if x < 10 { flags::VISION } else { 0 }
+    }
+
+    #[test]
+    fn the_mask_blurs_across_an_edge() {
+        let (cols, rows) = (20, 12);
+        let mut out = vec![0u8; 2 * cols * rows];
+        fill_mask_from(cols as u32, rows as u32, half, &mut out, &mut Vec::new());
+        for y in 0..rows {
+            let vision: Vec<u8> = (0..cols).map(|x| out[2 * (y * cols + x)]).collect();
+            assert_eq!(vision[..8], [255; 8], "full well inside vision");
+            assert_eq!(vision[12..], [0; 8], "none well outside");
+            assert!(vision.windows(2).all(|w| w[0] >= w[1]), "{vision:?}");
+            // Symmetric about the edge, which stays on the cell boundary.
+            assert_eq!(u32::from(vision[9]) + u32::from(vision[10]), 255);
+            assert!((0..cols).all(|x| out[2 * (y * cols + x) + 1] == 255));
+        }
+    }
+
+    #[test]
+    fn a_tiny_grid_is_empty() {
+        let mut out = vec![9u8; 2 * 3 * 3];
+        fill_mask_from(3, 3, half, &mut out, &mut Vec::new());
+        assert!(out.iter().all(|&b| b == 0));
     }
 }
