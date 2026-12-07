@@ -136,7 +136,7 @@ impl Sim {
     }
 
     /// The player's units among `units`, as sorted, distinct rows.
-    fn own_rows_of(&self, player: u8, units: &[UnitHandle]) -> Vec<usize> {
+    pub(crate) fn own_rows_of(&self, player: u8, units: &[UnitHandle]) -> Vec<usize> {
         let mut rows: Vec<usize> = units
             .iter()
             .filter_map(|&h| self.units.dense_index(h))
@@ -186,12 +186,18 @@ impl Sim {
     /// after other waypoints makes the last of them the loop's start;
     /// moves after a patrol are ignored.
     fn append(&mut self, id: u32, wp: Waypoint) {
+        // A transport's flight to a carry job takes no waypoints.
+        if self.transports.list.iter().any(|e| e.group == id) {
+            return;
+        }
         let Some(g) = self.groups.get_mut(id) else {
             return;
         };
         if g.plan.len() >= MAX_WAYPOINTS {
             return;
         }
+        // Units waiting to board go on instead.
+        g.board = None;
         // An order from the player ends return fire.
         g.reply = None;
         if g.loop_start != NO_LOOP {

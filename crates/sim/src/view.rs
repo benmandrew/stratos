@@ -25,7 +25,7 @@ use crate::economy::PlayerEconomy;
 use crate::engineers::{Active, Job};
 use crate::factories::FactoryGroup;
 use crate::falls::Fall;
-use crate::groups::{Group, NO_LOOP, Waypoint};
+use crate::groups::{Board, Group, NO_LOOP, Waypoint};
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, INTEL_CELL_M, flags};
 use crate::map::MapInfo;
@@ -34,6 +34,7 @@ use crate::rng::{rand_u64, stream};
 use crate::sim::Sim;
 use crate::structure_types::{StructureKind, StructureTypeId};
 use crate::structures::{Factory, Footprint, ShieldState, StructureHandle};
+use crate::transports::{CarryJob, Passenger};
 use crate::unit_types::UnitTypeId;
 use crate::units::{EntityId, Order, Target, UnitHandle};
 use crate::wrecks::{WreckHandle, WreckSource};
@@ -92,6 +93,13 @@ pub struct OwnUnitInfo {
     /// Where the shot that hit the unit came from, while it answers it.
     /// The shooter shows in `order` once the player detects it.
     pub return_fire: Option<Vec2>,
+    /// A transport's passengers, in order of boarding; empty for other
+    /// units.
+    pub cargo: Vec<Passenger>,
+    /// A transport's carry jobs, the current one first.
+    pub carry_jobs: Vec<CarryJob>,
+    /// What a land unit waits to board, if anything.
+    pub board: Option<Board>,
 }
 
 /// One of the player's own structures, with the production state that
@@ -278,6 +286,11 @@ impl<'a> PlayerView<'a> {
             .map(move |i| {
                 let group = self.sim.groups.get(u.mv[i].group);
                 let (plan, loop_back) = group.map_or((Vec::new(), None), plan_of);
+                let carried = u.unit_type[i]
+                    .def()
+                    .is_transport()
+                    .then(|| self.sim.transports.get(u.id[i]))
+                    .flatten();
                 OwnUnitInfo {
                     info: self.unit(i),
                     move_target: u.target[i],
@@ -288,6 +301,9 @@ impl<'a> PlayerView<'a> {
                     plan,
                     loop_back,
                     return_fire: group.and_then(|g| g.reply).map(|r| r.hit.from),
+                    cargo: carried.map_or_else(Vec::new, |e| e.cargo.clone()),
+                    carry_jobs: carried.map_or_else(Vec::new, |e| e.jobs.clone()),
+                    board: group.and_then(|g| g.board),
                 }
             })
     }

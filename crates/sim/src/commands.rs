@@ -194,6 +194,40 @@ pub enum CommandKind {
     /// upgrade, else drop the unit its factory is building. The resources
     /// spent come back, up to the caps.
     Cancel { structures: Vec<StructureHandle> },
+    /// Land units board one of the player's transports. Units that
+    /// cannot board (aircraft, the commander, units too large) are
+    /// skipped, and units beyond the transport's free slots are left out,
+    /// in row order. The rest walk together to their centre and wait; the
+    /// transport flies there, sets down and takes them on. With `queue`
+    /// the load goes after the transport's other jobs, otherwise instead
+    /// of them. See [`transports`](crate::transports).
+    Load {
+        units: Vec<UnitHandle>,
+        transport: UnitHandle,
+        queue: bool,
+    },
+    /// Transports set down near `pos` and put their passengers down round
+    /// it, on ground each can reach from there. Without `queue`,
+    /// transports with no passengers ignore it.
+    Unload {
+        transports: Vec<UnitHandle>,
+        pos: Vec2,
+        queue: bool,
+    },
+    /// Transports ferry units sent to them from `pickup` to `dropoff`
+    /// without end, in place of their other jobs.
+    Ferry {
+        transports: Vec<UnitHandle>,
+        pickup: Vec2,
+        dropoff: Vec2,
+    },
+    /// Land units go to the pick-up point of a transport's ferry route
+    /// and wait there to board it, or any of the player's transports
+    /// ferrying from there. Ignored if the transport has no ferry route.
+    SendToFerry {
+        units: Vec<UnitHandle>,
+        transport: UnitHandle,
+    },
     /// Debug: place a finished structure of a type for the player, centred
     /// on `pos`, with the same checks as [`Build`](Self::Build) but no
     /// engineer, cost or tier.

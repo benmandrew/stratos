@@ -4,17 +4,23 @@
 //! (slot index, generation) pairs, and resolve only while the slot's
 //! generation matches and the slot is live. Freed slots are reused
 //! last-in first-out, with a bumped generation.
+//!
+//! A slot can also be *parked*: its row is gone, but the slot keeps its
+//! generation and stays off the free list, so its handle resolves again
+//! once it is unparked. Units carried by a transport are parked.
 
 use crate::hash::StateHasher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Slot {
     pub(crate) generation: u32,
-    /// Dense row, or [`FREE`].
+    /// Dense row, [`FREE`] or [`PARKED`].
     pub(crate) dense: u32,
 }
 
 pub(crate) const FREE: u32 = u32::MAX;
+/// The dense row of a parked slot.
+pub(crate) const PARKED: u32 = u32::MAX - 1;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SlotTable {
@@ -27,7 +33,7 @@ impl SlotTable {
     /// The dense row of a live handle.
     pub fn resolve(&self, index: u32, generation: u32) -> Option<usize> {
         let slot = self.slots.get(index as usize)?;
-        (slot.generation == generation && slot.dense != FREE).then_some(slot.dense as usize)
+        (slot.generation == generation && slot.dense < PARKED).then_some(slot.dense as usize)
     }
 
     pub fn generation(&self, index: u32) -> u32 {
@@ -37,7 +43,7 @@ impl SlotTable {
     /// Takes a slot for a new row and returns (index, generation).
     pub fn insert(&mut self, dense: usize) -> (u32, u32) {
         let dense = u32::try_from(dense).expect("row count fits in u32");
-        assert!(dense != FREE, "row count fits in u32");
+        assert!(dense < PARKED, "row count fits in u32");
         let index = match self.free.pop() {
             Some(index) => {
                 self.slots[index as usize].dense = dense;
@@ -68,6 +74,32 @@ impl SlotTable {
         self.slots[index as usize].dense = dense as u32;
     }
 
+    /// Parks a live slot: its row is about to go, but its handle stays
+    /// reserved, unresolved, for [`unpark`](Self::unpark).
+    pub fn park(&mut self, index: u32) {
+        self.slots[index as usize].dense = PARKED;
+    }
+
+    /// Whether a handle names a parked slot.
+    pub fn is_parked(&self, index: u32, generation: u32) -> bool {
+        self.slots
+            .get(index as usize)
+            .is_some_and(|s| s.generation == generation && s.dense == PARKED)
+    }
+
+    /// Points a parked slot at a new row.
+    pub fn unpark(&mut self, index: u32, dense: usize) {
+        let dense = u32::try_from(dense).expect("row count fits in u32");
+        assert!(dense < PARKED, "row count fits in u32");
+        debug_assert_eq!(self.slots[index as usize].dense, PARKED);
+        self.slots[index as usize].dense = dense;
+    }
+
+    /// The number of parked slots.
+    pub fn parked(&self) -> usize {
+        self.slots.iter().filter(|s| s.dense == PARKED).count()
+    }
+
     /// Writes the slot table, then the free list.
     pub fn hash_into(&self, h: &mut StateHasher) {
         h.write_column(&self.slots, |h, s| h.write_u32x2(s.generation, s.dense));
@@ -84,8 +116,13 @@ impl SlotTable {
             }
         }
         let mut live = 0;
+        let mut parked = 0;
         for (s, slot) in self.slots.iter().enumerate() {
             if slot.dense == FREE {
+                continue;
+            }
+            if slot.dense == PARKED {
+                parked += 1;
                 continue;
             }
             live += 1;
@@ -108,9 +145,9 @@ impl SlotTable {
                 return Err(format!("free slot {f} is live or listed twice"));
             }
         }
-        if self.free.len() + n != self.slots.len() {
+        if self.free.len() + n + parked != self.slots.len() {
             return Err(format!(
-                "{} free + {n} live != {} slots",
+                "{} free + {n} live + {parked} parked != {} slots",
                 self.free.len(),
                 self.slots.len()
             ));

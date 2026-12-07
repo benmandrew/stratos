@@ -33,6 +33,7 @@ mod slots;
 pub mod spatial;
 pub mod structure_types;
 pub mod structures;
+pub mod transports;
 pub mod unit_types;
 pub mod units;
 pub mod view;
@@ -49,7 +50,7 @@ pub use economy::{Economy, MAX_PLAYERS, PlayerEconomy, UNIT_CAP};
 pub use engineers::{Active, Job, Work};
 pub use factories::{FactoryGroup, FactoryGroups};
 pub use falls::Fall;
-pub use groups::{Group, Groups, Waypoint, WaypointKind};
+pub use groups::{Board, Group, Groups, Waypoint, WaypointKind};
 pub use heightmap::Heightmap;
 pub use intel::{Ghost, INTEL_CELL_M, INTEL_PERIOD, Intel, RADAR_SPREAD};
 pub use map::{MapInfo, generate_skirmish_map};
@@ -69,6 +70,7 @@ pub use structure_types::{
     STRUCTURE_CAP, STRUCTURE_TYPES, ShieldStats, StructureKind, StructureType, StructureTypeId,
 };
 pub use structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
+pub use transports::{CarryJob, Passenger, Transport, Transports};
 pub use unit_types::{Layer, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind};
 pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
 pub use view::{

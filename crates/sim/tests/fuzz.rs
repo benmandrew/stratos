@@ -145,6 +145,30 @@ fn economy_kind() -> impl Strategy<Value = CommandKind> {
     ]
 }
 
+/// Mostly the opening's units, each player's transport among them.
+fn transport() -> impl Strategy<Value = UnitHandle> {
+    prop_oneof![
+        3 => (0u32..16).prop_map(|index| UnitHandle { index, generation: 0 }),
+        1 => handle(),
+    ]
+}
+
+/// Loading, unloading and ferry orders.
+fn carry_kind() -> impl Strategy<Value = CommandKind> {
+    prop_oneof![
+        3 => (units(), transport(), any::<bool>()).prop_map(|(units, transport, queue)| {
+            CommandKind::Load { units, transport, queue }
+        }),
+        2 => (prop::collection::vec(transport(), 0..3), target(), any::<bool>())
+            .prop_map(|(transports, pos, queue)| CommandKind::Unload { transports, pos, queue }),
+        1 => (prop::collection::vec(transport(), 0..3), target(), target()).prop_map(
+            |(transports, pickup, dropoff)| CommandKind::Ferry { transports, pickup, dropoff }
+        ),
+        2 => (units(), transport())
+            .prop_map(|(units, transport)| CommandKind::SendToFerry { units, transport }),
+    ]
+}
+
 fn kind() -> impl Strategy<Value = CommandKind> {
     prop_oneof![
         3 => (point(), 0u8..25).prop_map(|(pos, t)| CommandKind::DebugSpawn {
@@ -188,6 +212,7 @@ fn kind() -> impl Strategy<Value = CommandKind> {
         1 => prop::collection::vec(structure_handle(), 0..3)
             .prop_map(|structures| CommandKind::DebugRemoveStructure { structures }),
         8 => economy_kind(),
+        5 => carry_kind(),
     ]
 }
 
@@ -225,9 +250,9 @@ fn walls() -> Vec<Command> {
     .collect()
 }
 
-/// Each of players 0 to 3 starts with two engineers and a commander (unit
-/// slots 0 to 11) and a land factory (structure slots 0 to 3), so random
-/// handles often name them.
+/// Each of players 0 to 3 starts with two engineers, a commander and a
+/// transport (unit slots 0 to 15) and a land factory (structure slots 0
+/// to 3), so random handles often name them.
 fn opening() -> Vec<Command> {
     let mut out = Vec::new();
     for p in 0..4u8 {
@@ -247,6 +272,10 @@ fn opening() -> Vec<Command> {
             CommandKind::DebugSpawn {
                 pos: base + Vec2::new(0.0, -20.0),
                 unit_type: UnitTypeId::COMMANDER,
+            },
+            CommandKind::DebugSpawn {
+                pos: base + Vec2::new(20.0, 20.0),
+                unit_type: UnitTypeId::TRANSPORT,
             },
             CommandKind::DebugStructure {
                 structure_type: StructureTypeId::LAND_FACTORY_T1,
@@ -350,7 +379,8 @@ proptest! {
             stats.wrecks_created + a.falls().len() as u64,
             stats.died + stats.structures_destroyed
         );
-        prop_assert_eq!(a.units().len() as u64, stats.spawned - stats.died);
+        let carried = a.transports().passengers() as u64;
+        prop_assert_eq!(a.units().len() as u64 + carried, stats.spawned - stats.died);
         prop_assert!(stats.structures_placed >= 4, "the box was placed");
         // No player holds more than its stores allow, and nothing is
         // negative.

@@ -13,6 +13,7 @@ use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
 use crate::slots::SlotTable;
 use crate::structures::StructureHandle;
+use crate::transports::Passenger;
 use crate::unit_types::{MAX_WEAPONS, UnitTypeId};
 
 /// A stable entity ID, never reused within a match. Used as a sort key.
@@ -154,6 +155,10 @@ pub mod move_flags {
     /// group, for the group's next waypoint or for what it guards. Its
     /// target is `None`, so it counts as standing still.
     pub const WAITING: u8 = 8;
+    /// The aircraft sets down at its slot and hovers there, a transport
+    /// loading or unloading. It does not arrive, so it stays in its
+    /// group, and keeps its target while it is down.
+    pub const LAND: u8 = 16;
 }
 
 /// Structure-of-arrays unit storage.
@@ -283,6 +288,12 @@ impl Units {
     /// freed slot, if any.
     pub(crate) fn insert(&mut self, u: NewUnit) -> UnitHandle {
         let (index, generation) = self.slots.insert(self.len());
+        self.push_row(index, u);
+        UnitHandle { index, generation }
+    }
+
+    /// Appends the columns of a new row whose slot is `index`.
+    fn push_row(&mut self, index: u32, u: NewUnit) {
         self.id.push(u.id);
         self.slot.push(index);
         self.pos.push(u.pos);
@@ -298,7 +309,54 @@ impl Units {
         self.order.push(Order::Move);
         self.combat.push(Combat::default());
         self.work.push(Work::default());
-        UnitHandle { index, generation }
+    }
+
+    /// Takes a unit off the map into a transport: removes its row but
+    /// parks its slot, so its handle stops resolving until
+    /// [`unpark`](Self::unpark) brings it back. Its orders, jobs and
+    /// weapon state are dropped. Returns `None` for a handle that does not
+    /// resolve.
+    pub(crate) fn park(&mut self, h: UnitHandle) -> Option<Passenger> {
+        let i = self.dense_index(h)?;
+        let p = Passenger {
+            id: self.id[i],
+            handle: h,
+            unit_type: self.unit_type[i],
+            health: self.health[i],
+        };
+        self.slots.park(h.index);
+        self.remove_row(i);
+        Some(p)
+    }
+
+    /// Puts a carried unit back on the map at `pos`, facing `heading`,
+    /// idle, under its old handle and ID.
+    pub(crate) fn unpark(&mut self, p: &Passenger, owner: u8, pos: Vec3, heading: f32) {
+        let i = self.len();
+        self.slots.unpark(p.handle.index, i);
+        self.push_row(
+            p.handle.index,
+            NewUnit {
+                id: p.id,
+                owner,
+                unit_type: p.unit_type,
+                pos,
+                heading,
+            },
+        );
+        self.health[i] = p.health;
+    }
+
+    /// Frees the parked slot of a carried unit that died.
+    pub(crate) fn free_parked(&mut self, h: UnitHandle) {
+        if self.slots.is_parked(h.index, h.generation) {
+            self.slots.remove(h.index);
+        }
+    }
+
+    /// Whether a handle names a unit carried by a transport.
+    pub fn is_parked(&self, h: UnitHandle) -> bool {
+        self.slots.is_parked(h.index, h.generation)
     }
 
     /// Drops unit `i`'s move order, so it stands where it is: no target,
@@ -319,6 +377,12 @@ impl Units {
             return false;
         };
         self.slots.remove(h.index);
+        self.remove_row(i);
+        true
+    }
+
+    /// Swap-removes row `i`'s columns. Its slot was freed or parked.
+    fn remove_row(&mut self, i: usize) {
         self.id.swap_remove(i);
         self.slot.swap_remove(i);
         self.pos.swap_remove(i);
@@ -338,7 +402,6 @@ impl Units {
             // The former last row now sits at `i`.
             self.slots.repoint(self.slot[i], i);
         }
-        true
     }
 
     /// Writes each column in chunks, then the slot table and free list.

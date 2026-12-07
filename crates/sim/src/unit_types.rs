@@ -183,9 +183,42 @@ pub struct UnitType {
     /// Storage the unit adds to its owner's caps while alive.
     pub mass_storage: f32,
     pub energy_storage: f32,
+    /// Transport slots: how much land cargo the unit carries. Zero for
+    /// every type but the transport. See [`UnitType::cargo_slots`].
+    pub capacity: u8,
 }
 
+/// Land units with a footprint radius up to this, in metres, take one
+/// transport slot; up to [`MEDIUM_CARGO_M`], two; up to
+/// [`LARGE_CARGO_M`], four. Larger ones do not fit.
+pub const SMALL_CARGO_M: f32 = 5.0;
+pub const MEDIUM_CARGO_M: f32 = 8.0;
+pub const LARGE_CARGO_M: f32 = 10.0;
+
 impl UnitType {
+    /// Transport slots the unit takes, by footprint radius: 1, 2 or 4.
+    /// Zero for units that cannot board: aircraft, the commander, which
+    /// factories cannot build, and land units too large for a transport,
+    /// such as the assault walker.
+    pub fn cargo_slots(&self) -> u8 {
+        if self.layer != Layer::Land || !self.buildable {
+            0
+        } else if self.radius <= SMALL_CARGO_M {
+            1
+        } else if self.radius <= MEDIUM_CARGO_M {
+            2
+        } else if self.radius <= LARGE_CARGO_M {
+            4
+        } else {
+            0
+        }
+    }
+
+    /// Whether the type carries land units.
+    pub fn is_transport(&self) -> bool {
+        self.capacity > 0
+    }
+
     /// Whether the type builds, repairs and reclaims.
     pub fn is_engineer(&self) -> bool {
         self.build_rate > 0.0
@@ -497,6 +530,7 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         energy_income: 0.0,
         mass_storage: 0.0,
         energy_storage: 0.0,
+        capacity: 0,
     }
 }
 
@@ -684,8 +718,10 @@ pub const UNIT_TYPES: [UnitType; 23] = [
         vision: 240.0,
         ..unit("gunship", 2, Layer::Air)
     },
-    // Carries land units; unarmed. Ferry routes come later.
+    // Carries land units; unarmed. Eight slots: eight T1 units, four
+    // medium units or two heavy artillery.
     UnitType {
+        capacity: 8,
         radius: 10.0,
         max_speed: 25.0,
         turn_rate: 0.8,

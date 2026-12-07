@@ -40,7 +40,8 @@ use crate::events::{Event, EventKind, EventQueue, NewProjectile, ShotFrom};
 use crate::factories::{FactoryGroup, FactoryGroups};
 use crate::falls::Fall;
 use crate::groups::{
-    Group, Groups, Hit, MAX_WAYPOINTS, NO_LOOP, NOT_ARRIVED, Reply, Route, Waypoint, WaypointKind,
+    Board, Group, Groups, Hit, MAX_WAYPOINTS, NO_LOOP, NOT_ARRIVED, Reply, Route, Waypoint,
+    WaypointKind,
 };
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
@@ -52,6 +53,7 @@ use crate::sim::{MAX_AREA_RADIUS_M, Sim, Stats};
 use crate::slots::{Slot, SlotTable};
 use crate::structure_types::{STRUCTURE_TYPES, StructureType, StructureTypeId};
 use crate::structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
+use crate::transports::{CarryJob, Passenger, Transport, Transports};
 use crate::unit_types::{Layer, UNIT_TYPES, UnitType, UnitTypeId};
 use crate::units::{
     Combat, EntityId, MoveState, NO_ROUTE, Order, Target, UnitHandle, Units, WeaponState,
@@ -64,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 4;
+pub const SAVE_VERSION: u32 = 5;
 
 /// Magic, version, balance fingerprint and body length.
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
@@ -363,6 +365,7 @@ impl Sim {
         self.projectiles.put(&mut w);
         self.wrecks.put(&mut w);
         self.falls.put(&mut w);
+        self.transports.put(&mut w);
         self.economy.put(&mut w);
         self.factory_groups.put(&mut w);
         self.intel.put(&mut w);
@@ -433,6 +436,7 @@ impl Sim {
         sim.projectiles = Projectiles::get(&mut r)?;
         sim.wrecks = Wrecks::get(&mut r)?;
         sim.falls = Vec::get(&mut r)?;
+        sim.transports = <Transports as Persist>::get(&mut r)?;
         sim.economy = Economy::get(&mut r)?;
         sim.factory_groups = <FactoryGroups as Persist>::get(&mut r)?;
         sim.intel = Intel::get(&mut r)?;
@@ -496,11 +500,16 @@ impl Sim {
         let known = move_flags::NEED_ROUTE
             | move_flags::DIRECT
             | move_flags::CHECK_LINE
-            | move_flags::WAITING;
+            | move_flags::WAITING
+            | move_flags::LAND;
         for (i, m) in u.mv.iter().enumerate() {
             let air = u.unit_type[i].def().layer == Layer::Air;
-            let air_flags = m.flags & !move_flags::WAITING;
-            if m.flags & !known != 0 || (air && (air_flags != 0 || m.route != NO_ROUTE)) {
+            let air_flags = m.flags & !(move_flags::WAITING | move_flags::LAND);
+            let lands = m.flags & move_flags::LAND != 0;
+            if m.flags & !known != 0
+                || (air && (air_flags != 0 || m.route != NO_ROUTE))
+                || (!air && lands)
+            {
                 return Err(format!("row {i} has move state {m:?}"));
             }
         }
@@ -527,7 +536,13 @@ impl Sim {
             u.id.iter()
                 .chain(&self.structures.id)
                 .chain(&self.wrecks.id)
-                .chain(self.falls.iter().map(|f| &f.id));
+                .chain(self.falls.iter().map(|f| &f.id))
+                .chain(
+                    self.transports
+                        .list
+                        .iter()
+                        .flat_map(|e| e.cargo.iter().map(|p| &p.id)),
+                );
         if ids
             .chain(&self.projectiles.id)
             .any(|id| id.0 >= self.next_entity_id)
@@ -584,7 +599,15 @@ impl Sim {
             return Err("groups are not sorted by issued ID".into());
         }
         for g in &gs.list {
-            if !player(g.owner) || !in_map(g.goal) || !g.heading.is_finite() || !g.speed.is_finite()
+            let board = match g.board {
+                Some(Board::Ferry(p)) => in_map(p),
+                _ => true,
+            };
+            if !player(g.owner)
+                || !in_map(g.goal)
+                || !g.heading.is_finite()
+                || !g.speed.is_finite()
+                || !board
             {
                 return Err(format!("group {} is not valid", g.id));
             }
@@ -941,8 +964,34 @@ persist_struct!(Group {
     guard,
     hit,
     reply,
+    board,
+});
+persist_enum!(Board {
+    0 => Transport { 0: a },
+    1 => Ferry { 0: a },
 });
 persist_struct!(Groups { list, next_id });
+persist_struct!(Passenger {
+    id,
+    handle,
+    unit_type,
+    health
+});
+persist_enum!(CarryJob {
+    0 => Load { at: a, group: b },
+    1 => Unload { at: a },
+    2 => Ferry { pickup: a, dropoff: b, offset: c, outbound: d },
+});
+persist_struct!(Transport {
+    id,
+    unit,
+    owner,
+    cargo,
+    jobs,
+    group,
+    since
+});
+persist_struct!(Transports { list });
 
 persist_enum!(WeaponSource {
     0 => Unit { 0: a },
@@ -1127,6 +1176,10 @@ persist_enum!(CommandKind {
     23 => AttackBlip { units: a, blip: b },
     24 => Waypoint { units: a, target: b, kind: c, queue: d, facing: e },
     25 => Guard { units: a, target: b },
+    26 => Load { units: a, transport: b, queue: c },
+    27 => Unload { transports: a, pos: b, queue: c },
+    28 => Ferry { transports: a, pickup: b, dropoff: c },
+    29 => SendToFerry { units: a, transport: b },
 });
 persist_struct!(Command {
     tick,
@@ -1283,6 +1336,86 @@ mod tests {
             sim.tick();
         }
         sim
+    }
+
+    /// A transport loading four tanks to fly them off, and another
+    /// ferrying three, on a flat map, after `ticks` ticks.
+    fn transport_match(ticks: u32) -> Sim {
+        let mut sim = Sim::new(9, Arc::new(Heightmap::flat(201, 201)));
+        let mut seq = 0;
+        let mut push = |sim: &mut Sim, kind: CommandKind| {
+            seq += 1;
+            let tick = sim.current_tick();
+            sim.insert_command(Command {
+                tick,
+                player: 0,
+                seq,
+                kind,
+            })
+            .unwrap();
+        };
+        let h = |index: u32| UnitHandle {
+            index,
+            generation: 0,
+        };
+        for k in 0..9 {
+            let unit_type = if k == 0 || k == 5 {
+                UnitTypeId::TRANSPORT
+            } else {
+                UnitTypeId::LIGHT_TANK
+            };
+            let pos = Vec2::new(300.0 + 40.0 * k as f32, 600.0 + 100.0 * (k / 5) as f32);
+            push(&mut sim, CommandKind::DebugSpawn { pos, unit_type });
+        }
+        sim.tick();
+        let kinds = [
+            CommandKind::Load {
+                units: (1..5).map(h).collect(),
+                transport: h(0),
+                queue: false,
+            },
+            CommandKind::Unload {
+                transports: vec![h(0)],
+                pos: Vec2::new(1600.0, 1500.0),
+                queue: true,
+            },
+            CommandKind::Ferry {
+                transports: vec![h(5)],
+                pickup: Vec2::new(500.0, 900.0),
+                dropoff: Vec2::new(1500.0, 300.0),
+            },
+            CommandKind::SendToFerry {
+                units: (6..9).map(h).collect(),
+                transport: h(5),
+            },
+        ];
+        for kind in kinds {
+            push(&mut sim, kind);
+        }
+        for _ in 1..ticks {
+            sim.tick();
+        }
+        sim
+    }
+
+    #[test]
+    fn transports_round_trip_mid_flight() {
+        let mut a = transport_match(0);
+        let mut saved = 0;
+        for t in [30, 150, 300, 450, 600] {
+            while a.current_tick() < t {
+                a.tick();
+            }
+            saved += usize::from(a.transports().passengers() > 0);
+            let bytes = a.save(&SaveInfo::default());
+            let (mut b, _) = Sim::load(&bytes, Some(&a)).unwrap();
+            assert!(b.save(&SaveInfo::default()) == bytes);
+            let mut c = a.clone();
+            for _ in 0..50 {
+                assert_eq!(c.tick(), b.tick());
+            }
+        }
+        assert!(saved >= 2, "too few saves with passengers aboard");
     }
 
     fn reframe(body: &[u8]) -> Vec<u8> {
@@ -1465,6 +1598,13 @@ mod tests {
             }
             files.push(eco.save(info));
         }
+        let mut carry = transport_match(0);
+        for t in [60, 200, 400] {
+            while carry.current_tick() < t {
+                carry.tick();
+            }
+            files.push(carry.save(info));
+        }
         (sim, files)
     }
 
@@ -1633,6 +1773,25 @@ mod tests {
             CommandKind::Guard {
                 units: u.clone(),
                 target: Target::Unit(u[0]),
+            },
+            CommandKind::Load {
+                units: u.clone(),
+                transport: u[0],
+                queue: true,
+            },
+            CommandKind::Unload {
+                transports: u.clone(),
+                pos: p,
+                queue: false,
+            },
+            CommandKind::Ferry {
+                transports: u.clone(),
+                pickup: p,
+                dropoff: Vec2::new(f32::NAN, 3.0),
+            },
+            CommandKind::SendToFerry {
+                units: u.clone(),
+                transport: u[0],
             },
             CommandKind::DebugRemoveStructure { structures: s },
         ];

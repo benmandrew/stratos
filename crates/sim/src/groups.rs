@@ -8,13 +8,14 @@
 //!
 //! A group also holds what its members do next, so they keep together
 //! through it: the waypoints of a move, attack-move or patrol plan, the
-//! unit or structure it guards, or the attacker it answers.
+//! unit or structure it guards, the attacker it answers, or the
+//! transport or ferry its members wait to board.
 
 use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::nav::{FlowTarget, Path};
 use crate::unit_types::Layer;
-use crate::units::{Order, Target, write_target};
+use crate::units::{Order, Target, UnitHandle, write_target};
 
 /// Most waypoints a plan holds; later ones are refused.
 pub const MAX_WAYPOINTS: usize = 32;
@@ -77,6 +78,19 @@ pub struct Reply {
     pub until: u32,
 }
 
+/// What a group of land units waits for at its goal: a transport to
+/// take them on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Board {
+    /// The transport that loads them, under a
+    /// [`Load`](crate::CommandKind::Load) order.
+    Transport(UnitHandle),
+    /// Any of the owner's transports ferrying from this pick-up point,
+    /// or one within [`FERRY_MATCH_M`](crate::transports::FERRY_MATCH_M)
+    /// of it.
+    Ferry(Vec2),
+}
+
 /// Planned route shared by the group's members of one clearance class that
 /// start in one sector region.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +138,9 @@ pub struct Group {
     pub hit: Option<Hit>,
     /// For return fire, the hit the members answer.
     pub reply: Option<Reply>,
+    /// For units sent to a transport or a ferry, what they wait to
+    /// board. Members wait at their slots.
+    pub board: Option<Board>,
 }
 
 impl Group {
@@ -135,7 +152,7 @@ impl Group {
     /// Whether members that reach their slots stay in the group and wait:
     /// for the next waypoint, or by what they guard.
     pub fn keeps_members(&self) -> bool {
-        self.has_next() || self.guard.is_some()
+        self.has_next() || self.guard.is_some() || self.board.is_some()
     }
 
     /// The waypoints still to come, from the current one, and then, for a
@@ -201,6 +218,7 @@ impl Groups {
             guard: None,
             hit: None,
             reply: None,
+            board: None,
         });
         id
     }
@@ -237,6 +255,17 @@ impl Groups {
             write_hit(h, g.reply.as_ref().map(|r| &r.hit));
             h.write_u32(g.reply.map_or(u32::MAX, |r| r.until));
             h.write_u8(u8::from(g.reply.is_some()));
+            match g.board {
+                None => h.write_u64(u64::MAX),
+                Some(Board::Transport(t)) => {
+                    h.write_u8(0);
+                    h.write_u32x2(t.index, t.generation);
+                }
+                Some(Board::Ferry(p)) => {
+                    h.write_u8(1);
+                    h.write_f32x2(p.x, p.y);
+                }
+            }
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {
                 h.write_u8(r.class);

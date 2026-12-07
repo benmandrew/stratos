@@ -171,6 +171,11 @@ pub struct Sim {
     pub(crate) wrecks: Wrecks,
     /// Dead aircraft still falling, in order of death.
     pub(crate) falls: Vec<Fall>,
+    /// Carried units and transport jobs.
+    pub(crate) transports: crate::transports::Transports,
+    /// Derived: the units each set-down transport takes on this tick,
+    /// listed in phase 2 and applied in phase 6.
+    pub(crate) boarding: Vec<(EntityId, UnitHandle)>,
     pub(crate) economy: Economy,
     pub(crate) factory_groups: FactoryGroups,
     /// Visibility grids and remembered structures, per player.
@@ -238,6 +243,8 @@ impl Sim {
             projectiles: Projectiles::default(),
             wrecks: Wrecks::new(),
             falls: Vec::new(),
+            transports: crate::transports::Transports::default(),
+            boarding: Vec::new(),
             economy: Economy::default(),
             factory_groups: FactoryGroups::default(),
             intel,
@@ -458,6 +465,7 @@ impl Sim {
         self.guard_groups();
         self.answer_hits();
         self.follow_attack_targets();
+        self.plan_boarding();
         self.plan_routes();
         timings.paths = lap();
         self.prepare_flow();
@@ -709,6 +717,24 @@ impl Sim {
                 for j in self.own_rows(player, structures) {
                     self.cancel(j, seq);
                 }
+            }
+            CommandKind::Load {
+                units,
+                transport,
+                queue,
+            } => self.order_load(player, units, *transport, *queue),
+            CommandKind::Unload {
+                transports,
+                pos,
+                queue,
+            } => self.order_unload(player, transports, *pos, *queue),
+            CommandKind::Ferry {
+                transports,
+                pickup,
+                dropoff,
+            } => self.order_ferry(player, transports, *pickup, *dropoff),
+            CommandKind::SendToFerry { units, transport } => {
+                self.order_to_ferry(player, units, *transport)
             }
             CommandKind::DebugStructure {
                 structure_type,
@@ -1263,7 +1289,11 @@ impl Sim {
         self.sorted_events.clear();
         self.start_replies(answers);
         self.match_state.settle(self.tick);
-        if self.stats.died != died_before || self.stats.structures_removed != removed_before {
+        let boarded = self.run_transports();
+        if boarded
+            || self.stats.died != died_before
+            || self.stats.structures_removed != removed_before
+        {
             self.forget_dead();
         }
         if !touched.is_empty() {
@@ -1426,8 +1456,11 @@ impl Sim {
         let ground = self.heightmap.sample(p.xy());
         let t = self.units.unit_type[i];
         let owner = self.units.owner[i];
+        let vel = (p - self.units.prev_pos[i]) / TICK_SECONDS;
+        if t.def().is_transport() {
+            self.kill_cargo(self.units.id[i], p, vel, self.units.heading[i]);
+        }
         if t.def().layer == Layer::Air && p.z - ground >= MIN_FALL_M {
-            let vel = (p - self.units.prev_pos[i]) / TICK_SECONDS;
             self.falls.push(Fall::new(
                 self.seed,
                 self.tick,
@@ -1642,7 +1675,15 @@ impl Sim {
             self.match_state.commander_spawned(owner);
         }
         if let Some(r) = rally {
-            self.order_units(owner, &[h], r, Order::Move, None);
+            // A rally point at a ferry's pick-up sends boardable units to
+            // the ferry.
+            let ferry = (t.cargo_slots() > 0)
+                .then(|| self.ferry_near(owner, r))
+                .flatten();
+            match (ferry, self.units.dense_index(h)) {
+                (Some(pickup), Some(i)) => self.send_to_ferry(&[i], pickup),
+                _ => self.order_units(owner, &[h], r, Order::Move, None),
+            }
         }
     }
 
@@ -1831,6 +1872,7 @@ impl Sim {
         self.projectiles.hash_into(&mut h);
         self.wrecks.hash_into(&mut h);
         h.write_column(&self.falls, |h, f| f.hash_into(h));
+        self.transports.hash_into(&mut h);
         self.economy.hash_into(&mut h);
         self.factory_groups.hash_into(&mut h);
         self.intel.hash_into(&mut h);
@@ -1857,6 +1899,7 @@ impl Sim {
         self.check_combat()?;
         self.check_economy()?;
         self.check_match()?;
+        self.check_transports()?;
         let extent = self.heightmap.extent();
         let max_z = f32::from(u16::MAX) * METRES_PER_UNIT;
         let inside = |p: Vec3| {
@@ -1928,9 +1971,10 @@ impl Sim {
             }
         }
         let expected = self.stats.spawned - self.stats.died;
-        if u.len() as u64 != expected {
+        let carried = self.transports.passengers();
+        if (u.len() + carried) as u64 != expected {
             return Err(format!(
-                "{} units, but {} spawned and {} died",
+                "{} units and {carried} carried, but {} spawned and {} died",
                 u.len(),
                 self.stats.spawned,
                 self.stats.died
@@ -1994,7 +2038,12 @@ impl Sim {
     /// Per-player counts and caps, factory groups and engineers' jobs.
     fn check_economy(&self) -> Result<(), String> {
         let mut units = [0u32; MAX_PLAYERS];
-        for &o in &self.units.owner {
+        let carried = self
+            .transports
+            .as_slice()
+            .iter()
+            .flat_map(|e| e.cargo.iter().map(move |_| e.owner));
+        for o in self.units.owner.iter().copied().chain(carried) {
             if let Some(c) = units.get_mut(usize::from(o)) {
                 *c += 1;
             }

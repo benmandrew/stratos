@@ -762,6 +762,22 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
             _ => {}
         }
         prop_assert!(x.loop_back.is_none_or(|k| k < x.plan.len()));
+        // Cargo: the player's own transports' only.
+        let i = u.dense_index(x.info.handle).unwrap();
+        let carried = sim.transports().get(u.ids()[i]);
+        prop_assert_eq!(
+            &x.cargo,
+            &carried.map_or_else(Vec::new, |e| e.cargo.clone())
+        );
+        prop_assert!(carried.is_none_or(|e| e.owner == me));
+    }
+    // No carried unit shows, its owner's or another's.
+    let shown: Vec<_> = v.units().map(|x| x.handle).collect();
+    for e in sim.transports().as_slice() {
+        for c in &e.cargo {
+            prop_assert!(!shown.contains(&c.handle));
+            prop_assert!(u.dense_index(c.handle).is_none());
+        }
     }
     let own: Vec<_> = v.own_structures().map(|x| x.handle).collect();
     let detailed: Vec<_> = v.own_structure_details().map(|x| x.info.handle).collect();
@@ -782,6 +798,10 @@ fn spawn_kind() -> impl Strategy<Value = CommandKind> {
         4 => (pos.clone(), 0u8..23).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
             unit_type: U(t),
+        }),
+        1 => pos.clone().prop_map(|pos| CommandKind::DebugSpawn {
+            pos,
+            unit_type: U::TRANSPORT,
         }),
         1 => (pos.clone(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugStructure {
             structure_type: S(t),
@@ -804,7 +824,7 @@ proptest! {
         seed in any::<u64>(),
         spawns in prop::collection::vec((0u8..3, spawn_kind()), 1..60),
         moves in prop::collection::vec(
-            (1u32..60, 0u8..3, 0.0f32..1000.0, 0.0f32..1000.0, 0u8..4),
+            (1u32..60, 0u8..3, 0.0f32..1000.0, 0.0f32..1000.0, 0u8..6),
             0..20,
         ),
     ) {
@@ -826,6 +846,13 @@ proptest! {
                     queue: false,
                     facing: None,
                 },
+                // Board whatever unit is in a slot, if a transport, and
+                // set down later.
+                4 => {
+                    let transport = units[x as usize % 40];
+                    CommandKind::Load { units, transport, queue: false }
+                }
+                5 => CommandKind::Unload { transports: units, pos: p(x, y), queue: true },
                 _ => {
                     let target = Target::Unit(units[x as usize % 40]);
                     CommandKind::Guard { units, target }

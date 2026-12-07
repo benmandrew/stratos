@@ -24,6 +24,7 @@ use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
 use crate::structures::Structures;
+use crate::transports::HOVER_M;
 use crate::unit_types::{Layer, MAX_RADIUS, UnitType, UnitTypeId};
 use crate::units::{Combat, MoveState, NO_ROUTE, Order, Target, Units, move_flags};
 
@@ -35,6 +36,8 @@ const CLIMB_RATE: f32 = 25.0;
 const MIN_AIR_CLEARANCE_M: f32 = 20.0;
 /// Aircraft circle at this multiple of their tightest turn radius.
 const CIRCLE_FACTOR: f32 = 1.3;
+/// Deceleration of an aircraft setting down on its slot, in m/s².
+const SET_DOWN_BRAKE: f32 = 5.0;
 
 /// Gap between neighbouring formation slots, beyond the footprints.
 pub const LAND_GAP_M: f32 = 4.0;
@@ -826,6 +829,10 @@ impl MoveCtx<'_> {
         let prev = self.prev[i];
         let p = prev.xy();
         let dest = self.dest[i];
+        if row.target.is_some() && row.mv.has(move_flags::LAND) {
+            self.set_down(row);
+            return;
+        }
         let speed = match row.target {
             Some(_) => self.group(row.mv).map_or(t.max_speed, |g| g.speed),
             None => t.max_speed,
@@ -860,8 +867,57 @@ impl MoveCtx<'_> {
         let ground = self.map.sample(next);
         let climb = CLIMB_RATE * TICK_SECONDS;
         let z = prev.z + (ground + CRUISE_ALTITUDE_M - prev.z).clamp(-climb, climb);
+        // An aircraft taking off from low down climbs to its clearance
+        // instead of jumping there.
+        let low = prev.z - self.map.sample(p) + climb;
         *row.heading = h;
-        *row.pos = next.extend(z.max(ground + MIN_AIR_CLEARANCE_M));
+        *row.pos = next.extend(z.max(ground + MIN_AIR_CLEARANCE_M.min(low)));
+    }
+
+    /// An aircraft setting down at its slot, a transport: it flies there
+    /// as usual, turning, until it is within twice its circling radius,
+    /// then goes straight to the slot, slowing to stop on it, and descends
+    /// to [`HOVER_M`] above the ground. It does not arrive, and keeps
+    /// clear of no one.
+    fn set_down(&self, row: Row) {
+        let i = row.i;
+        let t = self.types[i].def();
+        let prev = self.prev[i];
+        let p = prev.xy();
+        let to_dest = self.dest[i] - p;
+        let dist = to_dest.length();
+        let approach = 2.0 * t.max_speed / t.turn_rate * CIRCLE_FACTOR;
+        let max_turn = t.turn_rate * TICK_SECONDS;
+        let climb = CLIMB_RATE * TICK_SECONDS;
+        let (next, h, height) = if dist > approach {
+            let want = libm::atan2f(to_dest.y, to_dest.x);
+            let turn = wrap_angle(want - *row.heading).clamp(-max_turn, max_turn);
+            let h = wrap_angle(*row.heading + turn);
+            let next = p + heading_vec(h) * (t.max_speed * TICK_SECONDS);
+            (self.map.clamp(next), h, CRUISE_ALTITUDE_M)
+        } else {
+            // Slow down at a constant 5 m/s², to stop on the slot.
+            let speed = (2.0 * SET_DOWN_BRAKE * dist).sqrt().clamp(1.0, t.max_speed);
+            let step = speed * TICK_SECONDS;
+            let next = if step >= dist {
+                self.dest[i]
+            } else {
+                p + to_dest * (step / dist)
+            };
+            let h = if dist > 1.0 {
+                let want = libm::atan2f(to_dest.y, to_dest.x);
+                wrap_angle(
+                    *row.heading + wrap_angle(want - *row.heading).clamp(-max_turn, max_turn),
+                )
+            } else {
+                *row.heading
+            };
+            (next, h, HOVER_M)
+        };
+        let ground = self.map.sample(next);
+        let z = prev.z + (ground + height - prev.z).clamp(-climb, climb);
+        *row.heading = h;
+        *row.pos = next.extend(z.max(ground + HOVER_M));
     }
 }
 
