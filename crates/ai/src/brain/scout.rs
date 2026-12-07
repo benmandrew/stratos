@@ -30,7 +30,7 @@ const BLIP_WATCH_M: f32 = 700.0;
 const RETARGET_M: f32 = 60.0;
 
 /// The furthest reach of a weapon list against aircraft.
-fn air_reach(weapons: &[Weapon]) -> f32 {
+pub(super) fn air_reach(weapons: &[Weapon]) -> f32 {
     weapons
         .iter()
         .filter(|w| w.targets.hits(Layer::Air))
@@ -47,7 +47,7 @@ fn unit_at(angle: f32) -> Vec2 {
 }
 
 /// Distance from `p` to the segment from `a` to `b`.
-fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(super) fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_squared();
     let t = if len2 > 1e-6 {
@@ -62,7 +62,7 @@ impl Brain<'_> {
     /// Known enemy anti-air on the ground: turrets seen or remembered,
     /// and land units in vision. Each is a position and its reach with a
     /// margin.
-    fn known_anti_air(&self) -> Vec<(Vec2, f32)> {
+    pub(super) fn known_anti_air(&self) -> Vec<(Vec2, f32)> {
         let s = self.s;
         let mut out = Vec::new();
         for x in &s.enemy_structures {

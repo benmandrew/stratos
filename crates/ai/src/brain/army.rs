@@ -107,6 +107,7 @@ impl Brain<'_> {
         let stage = self.stage(objective);
         self.go_for_commander();
         self.defend(threat);
+        self.transports(stage);
         self.handle_idle(objective, stage);
         self.launch_wave(stage);
         self.launch_assault(objective, stage);
@@ -255,8 +256,7 @@ impl Brain<'_> {
             .map(|u| u.info.handle)
             .collect();
         if !units.is_empty() {
-            self.busy.extend(&units);
-            self.busy.sort_unstable();
+            self.mark_busy(&units);
             self.push(CommandKind::Attack { units, target });
         }
     }
@@ -277,8 +277,7 @@ impl Brain<'_> {
             .map(|u| u.info.handle)
             .collect();
         if !units.is_empty() {
-            self.busy.extend(&units);
-            self.busy.sort_unstable();
+            self.mark_busy(&units);
             let target = self.clamp(at);
             self.push(CommandKind::AttackMove { units, target });
         }
@@ -402,7 +401,7 @@ impl Brain<'_> {
     /// move to it and within the crowd round it. Units sent to one point
     /// crowd it, and the last to come may never reach their slots: a
     /// large army queues far out, and would otherwise never leave.
-    fn waiting(&self, u: &OwnUnitInfo) -> bool {
+    pub(super) fn waiting(&self, u: &OwnUnitInfo) -> bool {
         let near = |p: Vec2| (p - self.rally).length() < RALLY_RADIUS_M;
         let here = u.info.pos.xy();
         !u.engaged

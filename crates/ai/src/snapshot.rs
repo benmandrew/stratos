@@ -50,7 +50,30 @@ impl MapData {
     pub fn site(&self, stype: StructureTypeId, pos: Vec2) -> Option<Footprint> {
         site_footprint(&self.terrain, &self.heightmap, &self.info, stype, pos)
     }
+
+    /// The centre of the cell nearest `p`, within [`LANDING_SEARCH`]
+    /// cells, where medium land units can stand by the terrain, and from
+    /// which they can walk to `with`. `None` if there is no such cell.
+    pub fn landing(&self, p: Vec2, with: Vec2) -> Option<Vec2> {
+        const CLASS: u8 = 2;
+        let nav = &self.terrain;
+        let open = |q: Vec2| {
+            let cell = nav.cell_at(self.heightmap.clamp(q));
+            if nav.passable(cell, CLASS) {
+                Some(cell)
+            } else {
+                nav.nearest_passable(cell, CLASS, LANDING_SEARCH)
+            }
+        };
+        let cell = open(p)?;
+        let anchor = open(with)?;
+        let component = nav.component(cell, CLASS)?;
+        (nav.component(anchor, CLASS) == Some(component)).then(|| nav.cell_centre(cell))
+    }
 }
+
+/// Cells searched round a point for [`MapData::landing`].
+pub const LANDING_SEARCH: u32 = 8;
 
 /// One AI player's knowledge of the match at one tick. See the module
 /// documentation.

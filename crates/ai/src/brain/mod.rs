@@ -18,10 +18,14 @@
 //!   once the army is large, the enemy base. It also defends the base,
 //!   scouts, and uses fighters, bombers and gunships. Fighting within an
 //!   engagement is left to the units.
+//! - Transports ([`transport`]) shuttle units from the rally point
+//!   towards the staging point, on the player's side of the map and clear
+//!   of known anti-air, and carry engineers to far deposits.
 
 mod army;
 mod economy;
 mod scout;
+mod transport;
 
 use std::collections::BTreeMap;
 
@@ -194,6 +198,13 @@ impl<'a> Brain<'a> {
             .iter()
             .flat_map(|c| command_units(&c.kind).iter().copied())
             .collect();
+        // Units waiting to board a transport are spoken for too.
+        busy.extend(
+            s.units
+                .iter()
+                .filter(|u| u.board.is_some())
+                .map(|u| u.info.handle),
+        );
         busy.sort_unstable();
         busy.dedup();
 
@@ -249,7 +260,14 @@ impl<'a> Brain<'a> {
         self.busy.binary_search(&h).is_ok()
     }
 
-    /// Own units that no pending command names.
+    /// Marks units as named by a command of this think.
+    fn mark_busy(&mut self, units: &[UnitHandle]) {
+        self.busy.extend_from_slice(units);
+        self.busy.sort_unstable();
+    }
+
+    /// Own units that no pending command names, and that wait to board no
+    /// transport.
     fn free_units(&self) -> impl Iterator<Item = &'a OwnUnitInfo> + '_ {
         self.s.units.iter().filter(|u| !self.is_busy(u.info.handle))
     }

@@ -175,6 +175,8 @@ The decision function is a pure function of its snapshot and the match seed. The
 
 The AI has two layers. The strategic layer plans the economy, factory groups and tech upgrades. The operational layer forms armies, picks objectives and issues move and attack orders. Fighting within an engagement is left to the units' own behaviour, as for the player.
 
+Transports are run by the operational layer with load and unload orders, not ferry routes. The AI keeps no record of what a transport is doing: each think reads it back from the transport's carry jobs and cargo and from the `board` of units waiting to board, which `Sim::view_for` shows a player for its own units. Units waiting to board count as busy, as units named in pending commands do. Drop-off points are checked against the terrain-only navigation grid in the snapshot's map data, so that units set down there can walk on.
+
 In an 8-player AI match on a 20 km map, the mean decision takes 30 to 121 µs per player and the worst 0.6 ms. The armies peak at about 5,100 units at 80 minutes, with a mean sim tick of 2.2 ms (`cargo run --release -p ai --example ai_match -- --players 8 --km 20 --minutes 120`).
 
 ## Spectator demo

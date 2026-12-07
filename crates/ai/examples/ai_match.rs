@@ -24,9 +24,10 @@
 //! held consumers back) or sat full, in the first 30 game minutes and in
 //! the whole match, and the share of time its engineers stood idle.
 //!
-//! For tuning, `AI_DEBUG=1` adds losses and each commander's health to
-//! the reports, and land deaths by distance from the enemy base at the
-//! end. `AI_HOME=P` and `AI_FIELD=P` list player P's land units at home
+//! For tuning, `AI_DEBUG=1` adds losses, each commander's health and
+//! each player's transports, lost transports and units carried to the
+//! reports, and land deaths by distance from the enemy base at the end;
+//! carried units count as alive. `AI_HOME=P` and `AI_FIELD=P` list player P's land units at home
 //! or in the field at the end, by tier, distance, order and state.
 
 #![forbid(unsafe_code)]
@@ -167,10 +168,12 @@ fn main() {
     let start = Instant::now();
     let debug = std::env::var_os("AI_DEBUG").is_some();
     let mut seen_units = std::collections::BTreeMap::new();
+    let mut seen_types = std::collections::BTreeMap::new();
     let mut seen_structures = std::collections::BTreeMap::new();
     let mut last_pos = std::collections::BTreeMap::new();
     let mut deaths = vec![[0u32; 20]; args.players];
     let mut stalls = vec![Stalls::default(); args.players];
+    let mut lifted = vec![std::collections::BTreeSet::new(); args.players];
     while sim.current_tick() < end && sim.match_state().result().is_none() {
         let t = Instant::now();
         driver.before_tick(&mut sim);
@@ -207,7 +210,13 @@ fn main() {
         }
         if debug {
             let u = sim.units();
-            let alive: std::collections::BTreeSet<_> = u.ids().iter().copied().collect();
+            // Carried units are off the map but alive.
+            let alive: std::collections::BTreeSet<_> = u
+                .ids()
+                .iter()
+                .copied()
+                .chain(carried(&sim).map(|(_, id)| id))
+                .collect();
             for (id, (o, at)) in &last_pos {
                 if !alive.contains(id) {
                     let starts = &sim.map_info().starts;
@@ -222,6 +231,7 @@ fn main() {
             last_pos.clear();
             for (i, &id) in u.ids().iter().enumerate() {
                 seen_units.insert(id, u.owners()[i]);
+                seen_types.insert(id, u.types()[i]);
                 if u.types()[i].def().layer == Layer::Land && !u.types()[i].def().is_engineer() {
                     last_pos.insert(id, (u.owners()[i], u.positions()[i].xy()));
                 }
@@ -229,11 +239,20 @@ fn main() {
             for (j, &id) in sim.structures().ids().iter().enumerate() {
                 seen_structures.insert(id, sim.structures().owners()[j]);
             }
+            for (o, id) in carried(&sim) {
+                lifted[usize::from(o)].insert(id);
+            }
         }
         if sim.current_tick().is_multiple_of(report) {
             print_report(&sim, args.players);
             if debug {
-                let alive_u: std::collections::BTreeSet<_> = sim.units().ids().iter().collect();
+                let alive_u: std::collections::BTreeSet<_> = sim
+                    .units()
+                    .ids()
+                    .iter()
+                    .copied()
+                    .chain(carried(&sim).map(|(_, id)| id))
+                    .collect();
                 let alive_s: std::collections::BTreeSet<_> =
                     sim.structures().ids().iter().collect();
                 for p in 0..args.players as u8 {
@@ -256,14 +275,25 @@ fn main() {
                             .collect();
                         (u.health()[i], format!("{seen:?}"))
                     });
-                    let scouts = (0..u.len())
-                        .filter(|&i| {
-                            u.owners()[i] == p && u.types()[i] == sim::UnitTypeId::AIR_SCOUT
+                    let count = |t: sim::UnitTypeId| {
+                        (0..u.len())
+                            .filter(|&i| u.owners()[i] == p && u.types()[i] == t)
+                            .count()
+                    };
+                    let scouts = count(sim::UnitTypeId::AIR_SCOUT);
+                    let transports = count(sim::UnitTypeId::TRANSPORT);
+                    let lost_transports = seen_units
+                        .iter()
+                        .filter(|(id, o)| {
+                            **o == p
+                                && !alive_u.contains(id)
+                                && seen_types.get(*id) == Some(&sim::UnitTypeId::TRANSPORT)
                         })
                         .count();
                     println!(
-                        "    p{} lost {lu} units, {ls} structures; commander {hp:.0} hp, seen by {seen}; {scouts} air scouts",
-                        p + 1
+                        "    p{} lost {lu} units, {ls} structures; commander {hp:.0} hp, seen by {seen}; {scouts} air scouts; {transports} transports ({lost_transports} lost) have carried {} units",
+                        p + 1,
+                        lifted[usize::from(p)].len()
                     );
                 }
             }
@@ -339,6 +369,14 @@ fn main() {
         ),
         None => println!("result: none, state hash {:016x}", sim.state_hash()),
     }
+}
+
+/// The owner and ID of every unit carried by a transport.
+fn carried(sim: &Sim) -> impl Iterator<Item = (u8, sim::EntityId)> + '_ {
+    sim.transports()
+        .as_slice()
+        .iter()
+        .flat_map(|t| t.cargo.iter().map(move |p| (t.owner, p.id)))
 }
 
 /// Ticks in which each store held back a player's consumers, or was

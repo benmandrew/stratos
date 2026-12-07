@@ -5,6 +5,7 @@ use sim::{
     StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2,
 };
 
+use super::transport::{LIFT_M, TRANSPORTS};
 use super::{Brain, stream};
 
 /// Production mixes by tier: land, then air. A group draws from every
@@ -568,6 +569,15 @@ impl Brain<'_> {
                     shares.extend(std::iter::repeat_n(ftier, per_factory));
                 }
             }
+            // Transports once the group reaches T2, one at a time.
+            if layer == Layer::Air
+                && tier >= 2
+                && per_factory > 0
+                && coming(U::TRANSPORT) == 0
+                && have(U::TRANSPORT) < scheduled(&TRANSPORTS, tick)
+            {
+                batch.push(U::TRANSPORT);
+            }
             let mut scouts = have(U::SCOUT) + coming(U::SCOUT);
             let mut air_scouts = have(U::AIR_SCOUT) + coming(U::AIR_SCOUT);
             for (k, ftier) in shares.into_iter().enumerate() {
@@ -739,6 +749,15 @@ impl Brain<'_> {
                 .filter(|b| home(b.1) && afford(b.0))
             {
                 self.plan(structure_type, fp);
+                // A far extractor: by transport, if one is free; the
+                // engineer is set down idle and takes the job from there.
+                if !commander
+                    && structure_type.def().kind == StructureKind::MassExtractor
+                    && (pos - here).length() >= LIFT_M
+                    && self.lift(u.info.handle, here, pos)
+                {
+                    continue;
+                }
                 self.push(CommandKind::Build {
                     units,
                     structure_type,

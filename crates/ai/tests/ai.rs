@@ -614,17 +614,17 @@ fn hard_beats_easy_on_most_seeds() {
 }
 
 /// Normal against normal on a 10 km map ends with a winner. Matches
-/// between equal AI players still run long: on seed 3 player 2 wins at
-/// 112 minutes, and most other seeds have no winner within 120. About
+/// between equal AI players still run long: on seed 6 player 1 wins at
+/// 107 minutes, and most other seeds have no winner within 120. About
 /// 2 minutes in release on an idle machine.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn normal_against_normal_ends_with_a_winner() {
     let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-    let (mut sim, mut driver) = new_match(3, 10, 2, &ais, Threads::Workers(2));
+    let (mut sim, mut driver) = new_match(6, 10, 2, &ais, Threads::Workers(2));
     play(&mut sim, &mut driver, 120 * MINUTE, |_| {});
     let result = sim.match_state().result().expect("the match ends");
-    assert_eq!(result.winner, Some(1));
+    assert_eq!(result.winner, Some(0));
     println!(
         "won at tick {} ({:.1} min)",
         result.tick,
@@ -663,4 +663,98 @@ fn engineers_stay_at_work() {
         );
         assert!(share <= 0.1, "player {p}: {:.1}%", 100.0 * share);
     }
+}
+
+/// Normal against normal: both players build transports and carry
+/// combat units with them, and set them down again; an engineer is
+/// carried too. A save taken while units are carried, loaded and run on
+/// with the AI inline or on worker threads and with one or many
+/// simulation threads, goes on exactly as the original.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn ai_carries_units_by_transport_deterministically() {
+    use std::collections::BTreeMap;
+    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
+    let players: Vec<AiPlayer> = ais
+        .iter()
+        .map(|&(player, difficulty)| AiPlayer { player, difficulty })
+        .collect();
+    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+    // Per player: transports seen, units carried with their types, and
+    // carried units seen on the map again.
+    let mut transports = [BTreeSet::new(), BTreeSet::new()];
+    let mut carried: [BTreeMap<sim::EntityId, UnitTypeId>; 2] = Default::default();
+    let mut set_down = [BTreeSet::new(), BTreeSet::new()];
+    let mut save: Option<(u32, Vec<u8>)> = None;
+    let mut trail = Vec::new();
+    let end = 45 * MINUTE;
+    while sim.current_tick() < end && sim.match_state().result().is_none() {
+        // The first tick from 36 minutes with units in the air.
+        if save.is_none() && sim.current_tick() >= 36 * MINUTE && sim.transports().passengers() > 0
+        {
+            driver.flush(&mut sim);
+            save = Some((sim.current_tick(), sim.save(&SaveInfo::default())));
+        }
+        driver.before_tick(&mut sim);
+        let h = sim.tick();
+        if save.is_some() {
+            trail.push(h);
+        }
+        let u = sim.units();
+        for i in 0..u.len() {
+            let p = usize::from(u.owners()[i]);
+            if u.types()[i] == UnitTypeId::TRANSPORT {
+                transports[p].insert(u.ids()[i]);
+            }
+            if carried[p].contains_key(&u.ids()[i]) {
+                set_down[p].insert(u.ids()[i]);
+            }
+        }
+        for t in sim.transports().as_slice() {
+            for c in &t.cargo {
+                carried[usize::from(t.owner)].insert(c.id, c.unit_type);
+            }
+        }
+    }
+    for p in 0..2 {
+        let engineers = carried[p]
+            .values()
+            .filter(|t| t.def().is_engineer())
+            .count();
+        let combat = carried[p].len() - engineers;
+        println!(
+            "player {p}: {} transports, carried {combat} combat units and {engineers} \
+             engineers, {} set down",
+            transports[p].len(),
+            set_down[p].len()
+        );
+        assert!(transports[p].len() >= 2, "player {p}");
+        assert!(combat >= 8, "player {p}: {combat} combat units carried");
+        assert!(set_down[p].len() >= 8, "player {p}");
+    }
+    assert!(
+        carried
+            .iter()
+            .any(|c| c.values().any(|t| t.def().is_engineer())),
+        "an engineer is carried"
+    );
+
+    let (save_at, bytes) = save.expect("units are carried after 36 minutes");
+    let ticks = trail.len().min(3 * MINUTE as usize);
+    let run = |threads: Threads, sim_threads: usize| {
+        in_pool(sim_threads, || {
+            let (mut sim, _) = Sim::load(&bytes, None).unwrap();
+            assert_eq!(sim.current_tick(), save_at);
+            assert!(sim.transports().passengers() > 0);
+            let mut driver = AiDriver::new(&mut sim, &players, threads);
+            (0..ticks)
+                .map(|_| {
+                    driver.before_tick(&mut sim);
+                    sim.tick()
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(run(Threads::Inline, 1), trail[..ticks]);
+    assert_eq!(run(Threads::Workers(3), 8), trail[..ticks]);
 }
