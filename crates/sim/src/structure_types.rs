@@ -9,8 +9,12 @@
 //!   first minutes, T2 to about 50 mass/s and T3 to about 150 mass/s.
 //! - A factory building units of its own tier drains 6 to 8 mass/s, so a
 //!   T1 economy feeds 2 to 3 factories.
-//! - Units cost roughly 5 to 15 energy per mass, so the energy economy is
-//!   about ten times the mass economy in numbers.
+//! - Land units cost 8 to 10 energy per mass, aircraft 11 to 20, and
+//!   structures about 10 (T1 generators 4, so that a player out of energy
+//!   can build its way out), so the energy economy is about ten times the
+//!   mass economy in numbers. A generator costs 3.6 to 5 mass per energy/s
+//!   of output, so power takes a real share of the mass income and both
+//!   resources constrain a player.
 //! - Build work is in T1-engineer-seconds: one T1 engineer needs `work`
 //!   seconds alone. T2 and T3 engineers work 2.5 and 6 times as fast.
 //! - Upgrades (extractors and factories) are done by the structure itself,
@@ -346,7 +350,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 600.0,
         height: 6.0,
         mass: 50.0,
-        energy: 300.0,
+        energy: 500.0,
         work: 10.0,
         mass_income: 2.0,
         upgrade_to: Some(StructureTypeId::MASS_EXTRACTOR_T2),
@@ -358,7 +362,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 1_500.0,
         height: 8.0,
         mass: 600.0,
-        energy: 3_600.0,
+        energy: 6_000.0,
         work: 0.0,
         upgrade_secs: 60.0,
         mass_income: 6.0,
@@ -372,7 +376,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 3_500.0,
         height: 10.0,
         mass: 2_000.0,
-        energy: 16_000.0,
+        energy: 20_000.0,
         work: 0.0,
         upgrade_secs: 120.0,
         mass_income: 18.0,
@@ -381,18 +385,20 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         ..structure("T3 mass extractor", StructureKind::MassExtractor, 3)
     },
     // ---- Energy generators: anywhere; each tier is its own structure ----
-    // Cheap, small and many: the early energy supply.
+    // Cheap, small and many: the early energy supply. It costs little
+    // energy, so that a player out of energy can build its way out.
     StructureType {
         health: 500.0,
         height: 8.0,
         mass: 75.0,
-        energy: 750.0,
+        energy: 300.0,
         work: 12.0,
-        energy_income: 20.0,
+        energy_income: 15.0,
         vision: 120.0,
         ..structure("T1 energy generator", StructureKind::EnergyGenerator, 1)
     },
-    // About 20% cheaper per energy/s than T1, for mid-game factories.
+    // About 17% cheaper in mass per energy/s than T1, for mid-game
+    // factories.
     StructureType {
         cells: 4,
         health: 2_000.0,
@@ -400,11 +406,12 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         mass: 500.0,
         energy: 4_000.0,
         work: 60.0,
-        energy_income: 150.0,
+        energy_income: 120.0,
         vision: 150.0,
         ..structure("T2 energy generator", StructureKind::EnergyGenerator, 2)
     },
-    // Feeds T3 factories and upgrades; a prime target for raids.
+    // Feeds T3 factories and upgrades; about 27% cheaper in mass per
+    // energy/s than T1, and a prime target for raids.
     StructureType {
         cells: 6,
         health: 5_000.0,
@@ -412,7 +419,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         mass: 2_000.0,
         energy: 16_000.0,
         work: 240.0,
-        energy_income: 750.0,
+        energy_income: 550.0,
         vision: 180.0,
         ..structure("T3 energy generator", StructureKind::EnergyGenerator, 3)
     },
@@ -422,7 +429,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         cells: 3,
         health: 1_000.0,
         mass: 150.0,
-        energy: 600.0,
+        energy: 1_500.0,
         work: 15.0,
         mass_storage: 1_000.0,
         vision: 100.0,
@@ -433,7 +440,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         cells: 3,
         health: 1_000.0,
         mass: 120.0,
-        energy: 900.0,
+        energy: 1_200.0,
         work: 15.0,
         energy_storage: 8_000.0,
         vision: 100.0,
@@ -446,7 +453,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         height: 16.0,
         health: 4_000.0,
         mass: 240.0,
-        energy: 1_800.0,
+        energy: 2_400.0,
         work: 60.0,
         upgrade_to: Some(StructureTypeId::LAND_FACTORY_T2),
         vision: 200.0,
@@ -458,7 +465,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         height: 18.0,
         health: 9_000.0,
         mass: 900.0,
-        energy: 7_000.0,
+        energy: 9_000.0,
         work: 0.0,
         upgrade_secs: 90.0,
         buildable: false,
@@ -472,7 +479,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         height: 20.0,
         health: 20_000.0,
         mass: 2_600.0,
-        energy: 22_000.0,
+        energy: 26_000.0,
         work: 0.0,
         upgrade_secs: 180.0,
         buildable: false,
@@ -486,7 +493,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         height: 12.0,
         health: 3_500.0,
         mass: 260.0,
-        energy: 2_400.0,
+        energy: 2_600.0,
         work: 60.0,
         upgrade_to: Some(StructureTypeId::AIR_FACTORY_T2),
         vision: 200.0,
@@ -498,7 +505,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         height: 14.0,
         health: 8_000.0,
         mass: 1_000.0,
-        energy: 9_000.0,
+        energy: 10_000.0,
         work: 0.0,
         upgrade_secs: 90.0,
         buildable: false,
@@ -512,7 +519,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         height: 16.0,
         health: 18_000.0,
         mass: 2_800.0,
-        energy: 26_000.0,
+        energy: 28_000.0,
         work: 0.0,
         upgrade_secs: 180.0,
         buildable: false,
@@ -525,7 +532,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 2_500.0,
         height: 10.0,
         mass: 160.0,
-        energy: 900.0,
+        energy: 1_600.0,
         work: 25.0,
         weapons: &[PD_CANNON],
         vision: 210.0,
@@ -537,7 +544,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 7_000.0,
         height: 12.0,
         mass: 600.0,
-        energy: 4_000.0,
+        energy: 6_000.0,
         work: 80.0,
         weapons: &[PD_HEAVY_CANNON],
         vision: 270.0,
@@ -548,7 +555,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 1_500.0,
         height: 10.0,
         mass: 120.0,
-        energy: 700.0,
+        energy: 1_200.0,
         work: 20.0,
         weapons: &[AA_TURRET_GUN],
         vision: 300.0,
@@ -560,7 +567,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         health: 4_500.0,
         height: 12.0,
         mass: 450.0,
-        energy: 3_000.0,
+        energy: 4_500.0,
         work: 60.0,
         weapons: &[SAM_TURRET],
         vision: 480.0,

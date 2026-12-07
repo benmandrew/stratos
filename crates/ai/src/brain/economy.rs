@@ -59,6 +59,11 @@ const UPGRADES: [(S, u32, usize); 6] = [
 ];
 /// Mass kept in store before starting an upgrade.
 const UPGRADE_RESERVE: f32 = 150.0;
+/// Extractors upgrade only from this mass income on.
+const EXTRACTOR_UPGRADE_INCOME: f32 = 12.0;
+/// From this mass income on, production holds back for a due extractor
+/// upgrade as it does for a factory upgrade.
+const EXTRACTOR_SAVE_INCOME: f32 = 25.0;
 /// Factories of each kind wanted from each tick on.
 const LAND_FACTORIES: [(usize, u32); 6] = [
     (1, 0),
@@ -108,9 +113,17 @@ const ENGINEERS: [(u32, u32, u32); 3] = [(5, 1, 12), (3, 0, 3), (4, 0, 4)];
 /// Land factories build only engineers until this tick.
 const ARMY_TICK: u32 = 1_200;
 /// Energy income wanted per unit of mass income, by the highest factory
-/// tier, plus a margin.
-const ENERGY_PER_MASS: [f32; 3] = [8.5, 11.0, 14.0];
-const ENERGY_MARGIN: f32 = 40.0;
+/// tier, until consumers draw enough mass to measure their own ratio;
+/// the measured ratio is held within the bounds. Power is built a share
+/// ahead of that, plus upkeep and a margin.
+const ENERGY_PER_MASS: [f32; 3] = [9.0, 10.0, 11.0];
+const ENERGY_PER_MASS_BOUNDS: (f32, f32) = (6.0, 16.0);
+const ENERGY_AHEAD: f32 = 1.2;
+const ENERGY_MARGIN: f32 = 30.0;
+/// An energy store this full means the power is enough for now: the
+/// ratio is measured at one moment, and generators built for a moment's
+/// demand stay.
+const ENERGY_FULL: f32 = 0.9;
 /// The commander builds and helps only this close to the base.
 pub(super) const BASE_RADIUS_M: f32 = 700.0;
 /// Spare engineers reclaim wrecks this close to the rally point.
@@ -191,9 +204,10 @@ impl Brain<'_> {
     }
 
     /// Mass and energy income per second once every site and planned
-    /// build is finished, with the income multiplier.
-    fn projected_income(&self) -> (f32, f32) {
-        let (mut m, mut e) = (0.0, 0.0);
+    /// build is finished, with the income multiplier, and the energy
+    /// upkeep of those structures.
+    fn projected_income(&self) -> (f32, f32, f32) {
+        let (mut m, mut e, mut upkeep) = (0.0, 0.0, 0.0);
         for u in &self.s.units {
             let d = u.info.unit_type.def();
             m += d.mass_income;
@@ -207,9 +221,10 @@ impl Brain<'_> {
         for t in types {
             m += t.def().mass_income;
             e += t.def().energy_income;
+            upkeep += t.def().energy_upkeep;
         }
         let k = self.s.income_multiplier;
-        (m * k, e * k)
+        (m * k, e * k, upkeep)
     }
 
     /// Where to build a structure of type `t`: for an extractor, a free
@@ -284,8 +299,8 @@ impl Brain<'_> {
 
     /// Starts at most one upgrade from the timetable, a few at a time,
     /// while the economy keeps up and has mass in store. Returns whether a
-    /// factory upgrade is due but waits for mass, so that production
-    /// holds back.
+    /// factory upgrade, or an extractor upgrade in a grown base, is due
+    /// but waits for mass, so that production holds back.
     fn start_upgrades(&mut self) -> bool {
         let tick = self.tick;
         let e = self.s.economy;
@@ -319,6 +334,11 @@ impl Brain<'_> {
             }
             let kind = from.def().kind;
             if running >= allowed && !kind.is_factory() {
+                continue;
+            }
+            // An extractor stops while it upgrades: a small economy
+            // cannot spare one.
+            if kind == StructureKind::MassExtractor && e.mass_income < EXTRACTOR_UPGRADE_INCOME {
                 continue;
             }
             let higher = st
@@ -363,7 +383,14 @@ impl Brain<'_> {
                 });
             if let Some(s) = best {
                 if !healthy {
-                    if kind.is_factory() {
+                    // Production holds back for a due factory upgrade,
+                    // and for an extractor upgrade once the base has
+                    // grown: otherwise factories spend every bit of mass
+                    // as it comes, and extractors never upgrade.
+                    if kind.is_factory()
+                        || (kind == StructureKind::MassExtractor
+                            && e.mass_income >= EXTRACTOR_SAVE_INCOME)
+                    {
                         return true;
                     }
                     continue;
@@ -744,9 +771,10 @@ impl Brain<'_> {
         if lands == 0 {
             return try_build(S::LAND_FACTORY_T1);
         }
-        let (mass, energy) = self.projected_income();
-        // Power ahead of demand: of what projected mass income needs, and
-        // of what consumers ask for now, unless they wait on mass anyway.
+        let (mass, energy, upkeep) = self.projected_income();
+        // Power ahead of demand: of what projected mass income needs at
+        // the energy per mass consumers draw, plus upkeep, and of what
+        // consumers ask for now, unless they wait on mass anyway.
         let top = self
             .structures()
             .iter()
@@ -754,13 +782,21 @@ impl Brain<'_> {
             .map(|s| s.info.stype.def().tier)
             .max()
             .unwrap_or(1);
-        let per_mass = ENERGY_PER_MASS[usize::from(top.clamp(1, 3)) - 1];
+        let per_mass = if e.mass_demand >= 5.0 {
+            let (lo, hi) = ENERGY_PER_MASS_BOUNDS;
+            ((e.energy_demand - e.energy_upkeep).max(0.0) / e.mass_demand).clamp(lo, hi)
+        } else {
+            ENERGY_PER_MASS[usize::from(top.clamp(1, 3)) - 1]
+        };
         let mass_bound = if e.mass < 0.05 * e.mass_capacity && e.mass_demand > 0.0 {
             (e.mass_income / e.mass_demand).min(1.0)
         } else {
             1.0
         };
-        let want = (per_mass * mass + ENERGY_MARGIN).max(1.1 * mass_bound * e.energy_demand);
+        // Power for the mass income now, and ahead of it for the
+        // projected income: a full store holds off only the second.
+        let need = per_mass * e.mass_income + upkeep;
+        let want = ENERGY_AHEAD * per_mass * mass + upkeep + ENERGY_MARGIN;
         let low_power = energy < want;
         let generator = if tier >= 3 && mass >= 30.0 {
             S::ENERGY_GENERATOR_T3
@@ -789,9 +825,12 @@ impl Brain<'_> {
         if let Some((pos, fp)) = self.site(S::MASS_EXTRACTOR_T1, here, reach, entity) {
             return Some((S::MASS_EXTRACTOR_T1, pos, fp));
         }
-        let short = e.energy < 0.5 * e.energy_capacity || e.energy_demand > e.energy_income;
-        if short
-            && low_power
+        // Consumers that wait on mass ask for more energy than they draw,
+        // and a full store shows the power is enough for now.
+        let short = e.energy < 0.2 * e.energy_capacity
+            || (mass_bound * e.energy_demand > e.energy_income
+                && e.energy < ENERGY_FULL * e.energy_capacity);
+        if ((short && low_power) || energy < need)
             && let Some(b) = try_build(generator)
         {
             return Some(b);
@@ -825,7 +864,8 @@ impl Brain<'_> {
         }
         // Spare mass and power: more power for the next tier's demand.
         if e.mass >= 0.6 * e.mass_capacity
-            && energy < 1.3 * per_mass * mass
+            && e.energy < ENERGY_FULL * e.energy_capacity
+            && energy < 1.3 * per_mass * mass + upkeep
             && let Some(b) = try_build(generator)
         {
             return Some(b);

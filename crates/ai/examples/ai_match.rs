@@ -19,7 +19,10 @@
 //!   `cargo run --release -p sim --bin replay-check -- PATH`.
 //!
 //! At the end it prints the mean and worst simulation tick and each AI
-//! player's mean and worst decision time.
+//! player's mean and worst decision time, and for each player the share
+//! of ticks in which mass or energy ran short (the store was empty and
+//! held consumers back) or sat full, in the first 30 game minutes and in
+//! the whole match, and the share of time its engineers stood idle.
 //!
 //! For tuning, `AI_DEBUG=1` adds losses and each commander's health to
 //! the reports, and land deaths by distance from the enemy base at the
@@ -167,6 +170,7 @@ fn main() {
     let mut seen_structures = std::collections::BTreeMap::new();
     let mut last_pos = std::collections::BTreeMap::new();
     let mut deaths = vec![[0u32; 20]; args.players];
+    let mut stalls = vec![Stalls::default(); args.players];
     while sim.current_tick() < end && sim.match_state().result().is_none() {
         let t = Instant::now();
         driver.before_tick(&mut sim);
@@ -178,6 +182,25 @@ fn main() {
             r.record(&sim, hash);
         }
         total += d;
+        for (p, st) in stalls.iter_mut().enumerate() {
+            st.add(&sim, p as u8);
+        }
+        if sim.current_tick().is_multiple_of(10) {
+            for st in &mut stalls {
+                st.samples += 1;
+            }
+            let u = sim.units();
+            for i in 0..u.len() {
+                let t = u.types()[i];
+                if t.def().is_engineer() && !t.is_commander() {
+                    let st = &mut stalls[usize::from(u.owners()[i])];
+                    st.engineers += 1;
+                    let no_jobs = u.work()[i].is_idle();
+                    st.jobless_engineers += u64::from(no_jobs);
+                    st.idle_engineers += u64::from(no_jobs && u.speeds()[i] < 0.5);
+                }
+            }
+        }
         if d > worst {
             worst = d;
             worst_tick = sim.current_tick() - 1;
@@ -263,6 +286,9 @@ fn main() {
         );
     }
     print_report(&sim, args.players);
+    for (p, st) in stalls.iter().enumerate() {
+        st.print(p);
+    }
     if debug {
         for (p, d) in deaths.iter().enumerate() {
             println!(
@@ -312,6 +338,82 @@ fn main() {
             sim.state_hash()
         ),
         None => println!("result: none, state hash {:016x}", sim.state_hash()),
+    }
+}
+
+/// Ticks in which each store held back a player's consumers, or was
+/// full, counted while the player stands, in the first 30 game minutes
+/// and in all.
+#[derive(Clone, Default)]
+struct Stalls {
+    ticks: [u32; 2],
+    mass_short: [u32; 2],
+    energy_short: [u32; 2],
+    mass_full: [u32; 2],
+    energy_full: [u32; 2],
+    /// Mass and energy spent by consumers, upkeep left out.
+    spent: [f64; 2],
+    /// Engineers, the commander left out, and those idle (no jobs and
+    /// standing), summed over every 10th tick.
+    engineers: u64,
+    idle_engineers: u64,
+    jobless_engineers: u64,
+    samples: u64,
+}
+
+impl Stalls {
+    fn add(&mut self, sim: &Sim, p: u8) {
+        if sim.match_state().is_defeated(p) {
+            return;
+        }
+        let Some(e) = sim.economy().player(p) else {
+            return;
+        };
+        self.spent[0] += f64::from(e.mass_expense);
+        self.spent[1] += f64::from(e.energy_expense - e.energy_upkeep.min(e.energy_expense));
+        let early = sim.current_tick() <= 30 * 60 * TICK_RATE_HZ;
+        // A store that held consumers back ends the tick empty.
+        let short = |stored: f32| e.efficiency < 1.0 && stored < 1.0;
+        for k in [0, 1] {
+            if k == 0 && !early {
+                continue;
+            }
+            self.ticks[k] += 1;
+            self.mass_short[k] += u32::from(short(e.mass));
+            self.energy_short[k] += u32::from(short(e.energy));
+            self.mass_full[k] += u32::from(e.mass >= 0.98 * e.mass_capacity);
+            self.energy_full[k] += u32::from(e.energy >= 0.98 * e.energy_capacity);
+        }
+    }
+
+    fn print(&self, p: usize) {
+        let pc = |n: [u32; 2], k: usize| 100.0 * n[k] as f32 / self.ticks[k].max(1) as f32;
+        for (k, label) in [(0, "first 30 min"), (1, "whole match")] {
+            println!(
+                "  p{} stalls, {label}: mass short {:.0}%, energy short {:.0}%, mass full {:.0}%, \
+                 energy full {:.0}%",
+                p + 1,
+                pc(self.mass_short, k),
+                pc(self.energy_short, k),
+                pc(self.mass_full, k),
+                pc(self.energy_full, k),
+            );
+        }
+        println!(
+            "  p{} spent {:.0} mass and {:.0} energy, {:.1} energy per mass",
+            p + 1,
+            self.spent[0] / 10.0,
+            self.spent[1] / 10.0,
+            self.spent[1] / self.spent[0].max(1.0)
+        );
+        let n = self.engineers.max(1) as f64;
+        println!(
+            "  p{} engineers: {:.1} on average, idle {:.1}% of the time, without jobs {:.1}%",
+            p + 1,
+            self.engineers as f64 / self.samples.max(1) as f64,
+            100.0 * self.idle_engineers as f64 / n,
+            100.0 * self.jobless_engineers as f64 / n,
+        );
     }
 }
 

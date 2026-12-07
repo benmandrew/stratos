@@ -553,14 +553,15 @@ fn normal_ai_beats_a_passive_player() {
     );
 }
 
-/// Thirty minutes of normal against normal: both players reach T3 and
-/// raise shields and long-range guns.
+/// Forty minutes of normal against normal: both players reach T3 and
+/// raise shields and long-range guns. Since the M12 balance change the
+/// first guns finish at 30 to 38 minutes.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn ai_reaches_t3_and_builds_strategic_weapons() {
     let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
     let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
-    play(&mut sim, &mut driver, 30 * MINUTE, |_| {});
+    play(&mut sim, &mut driver, 40 * MINUTE, |_| {});
     for p in 0..2 {
         let (tier, shields, guns) = strategic(&sim, p);
         assert_eq!(tier, 3, "player {p}");

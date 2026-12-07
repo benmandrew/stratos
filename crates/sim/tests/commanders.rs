@@ -107,10 +107,11 @@ impl Scene {
         *self.sim.economy().player(p).unwrap()
     }
 
-    /// Runs until the shield is up, at most its recharge delay and a
-    /// second.
+    /// Runs until the shield is up, at most its recharge delay and two
+    /// seconds: the store first fills with enough energy to restart the
+    /// upkeep.
     fn until_up(&mut self, h: StructureHandle) {
-        let limit = u32::from(shield_stats().recharge_ticks()) + TICK_RATE_HZ;
+        let limit = u32::from(shield_stats().recharge_ticks()) + 2 * TICK_RATE_HZ;
         for _ in 0..limit {
             if self.shield(h).is_up() {
                 return;
