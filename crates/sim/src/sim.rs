@@ -29,7 +29,7 @@ use crate::units::{
     EntityId, MoveState, NO_GROUP, NO_ROUTE, NewUnit, Order, Target, UnitHandle, Units, move_flags,
 };
 use crate::view::{BlipKey, blip_key};
-use crate::wrecks::{WRECK_MASS_FRACTION, WreckSource, Wrecks};
+use crate::wrecks::{WRECK_MASS_FRACTION, WreckGrid, WreckSource, Wrecks};
 
 /// Ticks per second.
 pub const TICK_RATE_HZ: u32 = 10;
@@ -195,6 +195,8 @@ pub struct Sim {
     /// structure grid. Whether each bubble is up is read from the
     /// structures at query time.
     pub(crate) shield_grid: StructureGrid,
+    /// Wrecks by area, for reclaim searches.
+    pub(crate) wreck_grid: WreckGrid,
     pub(crate) flow_cache: FlowCache,
     pub(crate) scratch: Scratch,
     /// Rows of projectiles that finished in phase 5, sorted.
@@ -221,6 +223,7 @@ impl Sim {
         let spatial = SpatialGrid::new(heightmap.extent());
         let structure_grid = StructureGrid::new(heightmap.extent());
         let shield_grid = StructureGrid::new(heightmap.extent());
+        let wreck_grid = WreckGrid::new(heightmap.extent());
         let intel = Intel::new(heightmap.extent());
         Self {
             seed,
@@ -246,6 +249,7 @@ impl Sim {
             spatial,
             structure_grid,
             shield_grid,
+            wreck_grid,
             flow_cache: FlowCache::default(),
             scratch: Scratch::default(),
             finished_projectiles: Vec::new(),
@@ -1173,11 +1177,7 @@ impl Sim {
                         }
                     }
                 }
-                EventKind::RemoveWreck { wreck } => {
-                    if self.wrecks.remove(wreck) {
-                        self.stats.wrecks_removed += 1;
-                    }
-                }
+                EventKind::RemoveWreck { wreck } => self.remove_wreck(wreck),
             }
         }
         self.sorted_events = events;
@@ -1330,9 +1330,7 @@ impl Sim {
         let id = EntityId(self.next_entity_id);
         self.next_entity_id += 1;
         let source = WreckSource::Structure(st);
-        self.wrecks
-            .insert(id, pos, 0.0, source, spent * WRECK_MASS_FRACTION);
-        self.stats.wrecks_created += 1;
+        self.add_wreck(id, pos, 0.0, source, spent * WRECK_MASS_FRACTION);
         self.stats.structures_destroyed += 1;
         self.remove_structure(h, touched);
     }
@@ -1348,14 +1346,13 @@ impl Sim {
         let id = EntityId(self.next_entity_id);
         self.next_entity_id += 1;
         let t = self.units.unit_type[i];
-        self.wrecks.insert(
+        self.add_wreck(
             id,
             ground,
             self.units.heading[i],
             WreckSource::Unit(t),
             t.def().mass * WRECK_MASS_FRACTION,
         );
-        self.stats.wrecks_created += 1;
         let owner = self.units.owner[i];
         if let Some(pe) = self.economy.player_mut(owner) {
             pe.units -= 1;
@@ -1731,6 +1728,7 @@ impl Sim {
         self.structures.check_invariants()?;
         self.projectiles.check_invariants()?;
         self.wrecks.check_invariants()?;
+        self.wreck_grid.check(&self.wrecks)?;
         self.economy.check_invariants()?;
         self.factory_groups.check_invariants()?;
         self.intel.check_invariants()?;

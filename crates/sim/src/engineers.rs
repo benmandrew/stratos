@@ -447,26 +447,6 @@ impl Sim {
         })
     }
 
-    /// The wreck with mass nearest `p` within `radius`, ties to the lower
-    /// entity ID.
-    fn nearest_wreck(&self, p: Vec2, radius: f32) -> Option<WreckHandle> {
-        let w = &self.wrecks;
-        let mut best: Option<(f32, EntityId, usize)> = None;
-        for k in 0..w.len() {
-            if w.mass[k] <= 0.0 {
-                continue;
-            }
-            let d2 = (w.pos[k].xy() - p).length_squared();
-            if d2 > radius * radius {
-                continue;
-            }
-            if best.is_none_or(|(bd, bid, _)| (d2, w.id[k]) < (bd, bid)) {
-                best = Some((d2, w.id[k], k));
-            }
-        }
-        best.map(|(_, _, k)| w.handle_at(k))
-    }
-
     /// The owner's structure of type `stype`, or a type it upgrades into,
     /// on exactly `footprint`, if there is one.
     pub(crate) fn site_at(

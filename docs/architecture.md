@@ -115,6 +115,8 @@ Each cell counts its units at its own index, a prefix sum turns the counts into 
 
 Wrecks have their own dense storage and need no per-tick update. Each wreck holds a mass value that drains as engineers reclaim it. Wrecks do not block movement or fire, so a death never changes the navigation grid.
 
+Reclaim searches read a wreck grid of 128 m cells, each a doubly linked list of wreck slots, so phase 6 adds or removes a wreck in constant time. A search picks the wreck with mass nearest the point within its radius, ties to the lower entity ID, as the linear scan it replaced did. The grid is derived data in `Sim`, neither saved nor hashed; after a load the first search rebuilds it. In the economy benchmark, which ends with 12,586 wrecks and the same state hash, the engineer phase fell from 48 µs to 31–37 µs in the two runs under the lightest load.
+
 ## Intel
 
 - **Grids.** Each player has its own visibility grid with 40 m cells and two flags per cell: vision and radar. A 40 km map gives 1,000 × 1,000 cells, 1 MB per player. Grids are allocated only for players that need one.
