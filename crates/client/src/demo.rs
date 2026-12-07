@@ -8,26 +8,32 @@
 //! the same seed always gives the same match.
 //!
 //! Each scripted player starts with the commander of a skirmish start and
-//! plays a fixed build order, every [`BRAIN_PERIOD`] ticks:
+//! follows rules that respond to its economy, every [`BRAIN_PERIOD`]
+//! ticks, rather than fixed timings:
 //!
 //! - The commander works as an engineer that stays home: it builds and
 //!   helps only within the base, and never reclaims in the field.
-//! - Idle engineers first help to finish the player's unfinished sites,
-//!   then start the most urgent structure: the first land factory,
-//!   generators while projected energy income trails projected mass
-//!   income, extractors on free deposits within a radius that grows with
-//!   game time, more factories on a timetable, storage when a store is
-//!   nearly full, radar of each tier as it unlocks, turrets in front of
-//!   the base, and late in the match shield generators over the base and
-//!   long-range artillery behind it. Spare engineers reclaim the wrecks
-//!   round the rally point.
+//! - Idle engineers, and engineers on spare work such as reclaim, first
+//!   help to finish the player's unfinished sites, then start the most
+//!   urgent structure: generators while stored energy is low against
+//!   stored mass or the energy store runs down, extractors on free
+//!   deposits within a radius that grows with game time, and storage
+//!   when a store is nearly full. Factories, radar, turrets, shield
+//!   generators over the base and long-range artillery behind it come
+//!   only while the economy has slack: efficiency near 1 or half the mass
+//!   store full. A rich player, with a large income and a full mass
+//!   store, adds more factories and strategic weapons. Structures leave
+//!   lanes wide enough for every engineer to walk out.
+//! - Engineers with nothing to build repair, help or reclaim the wrecks
+//!   nearest the base, away from enemy units.
 //! - Land factories share one group and air factories another. Each
 //!   group's queue is kept topped up from a mix that follows the group's
 //!   highest tier, with engineers added until the player has enough of
-//!   each tier. Factories rally to the player's rally point.
-//! - Upgrades follow a timetable, extractors and land factories first, and
-//!   start only while the economy is not stalled and has mass in store, a
-//!   few at a time.
+//!   each tier. Production holds back while the economy stalls or an
+//!   upgrade waits for it. Factories rally to the player's rally point.
+//! - Upgrades follow a timetable, extractors first. Extractor upgrades
+//!   start while their drain fits within half of mass income, and one
+//!   factory upgrade runs at a time, or a few for a rich player.
 //! - Units waiting at the rally point attack-move in waves every
 //!   [`WAVE_PERIOD`] ticks, straight at the enemy or round a flank, one
 //!   group per unit type. Idle units in the field push on to the enemy
@@ -86,21 +92,28 @@ const AIR_MIX: [&[(U, u32)]; 3] = [
 const TOP_TIER_WEIGHT: u32 = 3;
 /// A group's queue is topped up when it holds fewer than this many units
 /// per factory.
-const QUEUE_PER_FACTORY: usize = 2;
+const QUEUE_PER_FACTORY: usize = 1;
 
-/// Upgrades in priority order, the next factory tier first: (from type,
-/// earliest tick, most structures of the kind at the higher tier). Ticks
-/// are at 10 per second.
-const UPGRADES: [(S, u32, usize); 6] = [
-    (S::LAND_FACTORY_T2, 5_400, 2),
-    (S::AIR_FACTORY_T2, 6_600, 1),
+/// Upgrades in priority order: (from type, earliest tick, most structures
+/// of the kind at the higher tier). Extractors come first, since they pay
+/// for everything else; then one factory of each tier on the way to T3,
+/// which builds the T3 engineers; then the rest. Ticks are at 10 per
+/// second.
+const UPGRADES: [(S, u32, usize); 8] = [
     (S::MASS_EXTRACTOR_T1, 1_500, usize::MAX),
-    (S::LAND_FACTORY_T1, 2_400, 5),
-    (S::AIR_FACTORY_T1, 3_600, 2),
+    (S::LAND_FACTORY_T2, 5_400, 1),
+    (S::LAND_FACTORY_T1, 2_400, 2),
     (S::MASS_EXTRACTOR_T2, 5_400, usize::MAX),
+    (S::AIR_FACTORY_T1, 3_600, 1),
+    (S::LAND_FACTORY_T2, 7_200, 2),
+    (S::AIR_FACTORY_T2, 7_200, 1),
+    (S::LAND_FACTORY_T1, 6_000, 5),
 ];
-/// Mass a player keeps in store before starting an upgrade.
-const UPGRADE_RESERVE: f32 = 150.0;
+/// Extractor upgrades under way may drain at most this share of mass
+/// income. Upgrades start only while the economy runs at this efficiency
+/// or better.
+const UPGRADE_SHARE: f32 = 0.5;
+const UPGRADE_EFFICIENCY: f32 = 0.6;
 /// Factories of each kind wanted from each tick on.
 const LAND_FACTORIES: [(usize, u32); 6] = [
     (1, 0),
@@ -111,20 +124,26 @@ const LAND_FACTORIES: [(usize, u32); 6] = [
     (8, 9_000),
 ];
 const AIR_FACTORIES: [(usize, u32); 4] = [(1, 3_000), (2, 6_000), (3, 8_400), (4, 9_600)];
-/// More land factories are built while mass piles up, up to this many.
-const MAX_LAND_FACTORIES: usize = 12;
+/// While mass piles up, more land factories are built, up to this many,
+/// any factory may upgrade, a few at a time, and this many more shields
+/// and long-range guns are built.
+const MAX_LAND_FACTORIES: usize = 16;
+const RICH_UPGRADES: usize = 3;
+const RICH_STRATEGIC: usize = 2;
 /// Radar, turrets and strategic structures wanted from each tick on:
-/// (type, count, tick).
-const DEFENCES: [(S, usize, u32); 9] = [
+/// (type, count, tick), in priority order. A shield and a long-range gun
+/// come before the second shield and T3 radar.
+const DEFENCES: [(S, usize, u32); 10] = [
     (S::RADAR_T1, 1, 1_200),
     (S::RADAR_T2, 1, 5_400),
-    (S::RADAR_T3, 1, 8_400),
     (S::POINT_DEFENCE_T1, 2, 3_600),
     (S::ANTI_AIR_T1, 2, 3_600),
     (S::POINT_DEFENCE_T2, 2, 6_600),
     (S::ANTI_AIR_T2, 2, 6_600),
+    (S::SHIELD_GENERATOR, 1, 9_000),
+    (S::ARTILLERY_T3, 1, 9_000),
     (S::SHIELD_GENERATOR, 2, 9_000),
-    (S::ARTILLERY_T3, 1, 9_600),
+    (S::RADAR_T3, 1, 9_000),
 ];
 /// Extractors are built on deposits this far from the base, from each
 /// tick on.
@@ -134,9 +153,14 @@ const ENGINEERS: [(u32, u32, u32); 3] = [(5, 1, 12), (3, 0, 3), (4, 0, 4)];
 /// Land factories build only engineers until this tick.
 const ARMY_TICK: u32 = 1_200;
 
-/// Energy income wanted per unit of mass income, plus a margin.
-const ENERGY_PER_MASS: f32 = 8.5;
+/// Energy income wanted per unit of mass income, plus the upkeep of
+/// radar and shields and a margin. Units and structures cost about 10
+/// energy per mass.
+const ENERGY_PER_MASS: f32 = 10.0;
 const ENERGY_MARGIN: f32 = 40.0;
+/// A resource is short while its store is below this fraction of the cap
+/// and demand exceeds income.
+const SHORT_FRACTION: f32 = 0.25;
 
 /// Fractions of the way from a base to the enemy base.
 const RALLY_FRACTION: f32 = 0.2;
@@ -169,6 +193,26 @@ const BATCH_CELL_M: f32 = 800.0;
 const WAVE_FRONT_M: f32 = 350.0;
 /// Spare engineers reclaim wrecks this close to the rally point.
 const RECLAIM_RADIUS_M: f32 = 700.0;
+/// Spare engineers repair and help at structures this close to them, and
+/// reclaim round wrecks within [`WRECK_RADIUS_M`] of one this close to
+/// the base; all at least [`SPARE_SAFE_M`] from armed enemy units.
+const SPARE_REACH_M: f32 = 2_500.0;
+const WRECK_REACH_M: f32 = 3_000.0;
+const WRECK_RADIUS_M: f32 = 250.0;
+const SPARE_SAFE_M: f32 = 600.0;
+/// T2 and T3 engineers do spare work only this close to the base.
+const SPARE_HOME_M: f32 = 1_200.0;
+/// Spare engineers take free deposits up to this fraction of the way to
+/// the enemy base.
+const FAR_DEPOSIT_FRACTION: f32 = 0.5;
+/// Engineers start structures other than power and extractors only while
+/// the economy runs at this efficiency or better, or mass is half full.
+const SLACK_EFFICIENCY: f32 = 0.9;
+
+/// Structures other than extractors leave lanes at least this many
+/// navigation cells wide between them, so that engineers of clearance
+/// class 2 can always walk out.
+const LANE_CELLS: u32 = 3;
 
 /// Units are kept this far from the map edge.
 const EDGE_MARGIN_M: f32 = 150.0;
@@ -327,9 +371,9 @@ impl<'a> Side<'a> {
             + self.planned.iter().filter(|p| p.0.def().kind == k).count()
     }
 
-    /// Mass and energy income per second once every site and planned
-    /// build is finished.
-    fn projected_income(&self) -> (f32, f32) {
+    /// Mass and energy income per second, and energy upkeep, once every
+    /// site and planned build is finished.
+    fn projected_income(&self) -> (f32, f32, f32) {
         let s = self.sim.structures();
         let types = self
             .structures
@@ -338,7 +382,7 @@ impl<'a> Side<'a> {
             .chain(self.planned.iter().map(|p| p.0));
         // The commander's income, then the structures'.
         let u = self.sim.units();
-        let (mut m, mut e) = (0.0, 0.0);
+        let (mut m, mut e, mut upkeep) = (0.0, 0.0, 0.0);
         for i in 0..u.len() {
             if u.owners()[i] == self.owner {
                 m += u.types()[i].def().mass_income;
@@ -348,12 +392,79 @@ impl<'a> Side<'a> {
         for t in types {
             m += t.def().mass_income;
             e += t.def().energy_income;
+            upkeep += t.def().energy_upkeep;
         }
-        (m, e)
+        (m, e, upkeep)
+    }
+
+    /// Energy income per second that unfinished and planned generators
+    /// will add.
+    fn pending_power(&self) -> f32 {
+        let s = self.sim.structures();
+        self.structures
+            .iter()
+            .filter(|&&j| !s.is_complete(j))
+            .map(|&j| s.types()[j])
+            .chain(self.planned.iter().map(|p| p.0))
+            .map(|t| t.def().energy_income)
+            .sum()
+    }
+
+    /// Whether energy, not mass, holds the economy back: the energy store
+    /// is nearly empty and demand exceeds income, while mass keeps up.
+    fn energy_short(&self) -> bool {
+        let e = &self.economy;
+        let energy =
+            e.energy < SHORT_FRACTION * e.energy_capacity && e.energy_demand > e.energy_income;
+        let mass = e.mass < SHORT_FRACTION * e.mass_capacity && e.mass_demand > e.mass_income;
+        energy && !mass
+    }
+
+    /// Whether the economy can take more than power and extractors:
+    /// efficiency is high or mass is piling up. Always true before the
+    /// first land factory.
+    fn slack(&self) -> bool {
+        let e = &self.economy;
+        e.efficiency >= SLACK_EFFICIENCY
+            || e.mass >= 0.5 * e.mass_capacity
+            || self.count_kind(StructureKind::LandFactory) == 0
+    }
+
+    /// Whether mass piles up: the store is nearly full, with a strong
+    /// income.
+    fn rich(&self) -> bool {
+        let e = &self.economy;
+        e.mass_income >= 40.0 && e.mass >= 0.8 * e.mass_capacity
+    }
+
+    /// Whether more generators are wanted: projected energy income trails
+    /// projected mass income and upkeep, or energy is short now and the
+    /// generators under way will not cover the gap.
+    fn needs_power(&self) -> bool {
+        let (mass, energy, upkeep) = self.projected_income();
+        let e = &self.economy;
+        energy < ENERGY_PER_MASS * mass + upkeep + ENERGY_MARGIN
+            || (self.energy_short() && self.pending_power() < e.energy_demand - e.energy_income)
     }
 
     fn reserved(&self, fp: &Footprint) -> bool {
         self.planned.iter().any(|(_, p)| p.overlaps(fp))
+    }
+
+    /// Whether a structure on `fp` would leave a lane narrower than
+    /// [`LANE_CELLS`] to one of the player's structures, built or planned.
+    fn crowded(&self, fp: &Footprint) -> bool {
+        let grown = Footprint {
+            x0: fp.x0.saturating_sub(LANE_CELLS),
+            y0: fp.y0.saturating_sub(LANE_CELLS),
+            w: fp.w + 2 * LANE_CELLS,
+            h: fp.h + 2 * LANE_CELLS,
+        };
+        let s = self.sim.structures();
+        self.structures
+            .iter()
+            .any(|&j| grown.overlaps(&s.footprints()[j]))
+            || self.planned.iter().any(|(_, p)| grown.overlaps(p))
     }
 
     /// Where to build a structure of type `t`: for an extractor, the free
@@ -386,10 +497,10 @@ impl<'a> Side<'a> {
             StructureKind::Artillery => (me.base - me.forward * 320.0, 90.0),
             _ => (
                 me.base - me.forward * 150.0,
-                (def.size_m() + 20.0).max(30.0),
+                def.size_m() + LANE_CELLS as f32 * 10.0,
             ),
         };
-        const REACH: i32 = 7;
+        const REACH: i32 = 9;
         let mut offsets: Vec<(i32, i32)> = (-REACH..=REACH)
             .flat_map(|i| (-REACH..=REACH).map(move |j| (i, j)))
             .collect();
@@ -397,7 +508,7 @@ impl<'a> Side<'a> {
         offsets.into_iter().find_map(|(i, j)| {
             let pos = anchor + Vec2::new(i as f32, j as f32) * spacing;
             let fp = self.sim.check_site(self.owner, t, pos)?;
-            (!self.reserved(&fp)).then_some((pos, fp))
+            (!self.reserved(&fp) && !self.crowded(&fp)).then_some((pos, fp))
         })
     }
 }
@@ -566,7 +677,7 @@ impl Demo {
             // upgrade: one per factory while it stalls a little, more while
             // it keeps up, and more again while mass piles up.
             let e = &side.economy;
-            let per_factory = if tick < ARMY_TICK || saving || e.efficiency < 0.7 {
+            let per_factory = if tick < ARMY_TICK || saving || e.efficiency < 0.85 {
                 0
             } else if e.efficiency < 0.95 {
                 1
@@ -618,10 +729,11 @@ impl Demo {
         }
     }
 
-    /// Starts at most one upgrade from the timetable, a few at a time,
-    /// while the economy keeps up and has mass in store. Returns whether a
-    /// factory upgrade is due but waits for mass, so that production
-    /// holds back.
+    /// Starts at most one upgrade from the timetable while the economy
+    /// keeps up: one factory upgrade at a time, or [`RICH_UPGRADES`] for a
+    /// rich player, and extractor upgrades while their drain fits within
+    /// [`UPGRADE_SHARE`] of mass income. Returns whether an upgrade is due
+    /// but waits for the economy, so that production holds back.
     fn start_upgrades(
         &self,
         side: &Side,
@@ -633,24 +745,35 @@ impl Demo {
         let s = side.sim.structures();
         let e = &side.economy;
         let busy = |j: usize| s.upgrades()[j].is_some() || s.factories()[j].upgrade_pending;
-        let running = side.structures.iter().filter(|&&j| busy(j)).count();
-        let allowed = 1
-            + usize::from(e.mass_income >= 15.0)
-            + usize::from(e.mass_income >= 40.0)
-            + usize::from(e.mass >= 0.5 * e.mass_capacity);
-        let healthy = e.efficiency >= 0.9 && e.mass >= UPGRADE_RESERVE.min(0.5 * e.mass_capacity);
-        // Factories may take one slot past the limit, so that slow
-        // extractor upgrades in a stalled economy cannot hold back the
-        // next tier.
-        if running > allowed {
-            return false;
+        // Mass per second an upgrade from `t` drains at full efficiency.
+        let drain = |t: S| {
+            t.def()
+                .upgrade_to
+                .map_or(0.0, |n| n.def().mass / n.def().upgrade_secs)
+        };
+        let mut factories = 0;
+        let mut extractors = 0.0;
+        for &j in side.structures.iter().filter(|&&j| busy(j)) {
+            if s.types()[j].def().kind.is_factory() {
+                factories += 1;
+            } else {
+                extractors += drain(s.types()[j]);
+            }
         }
+        let budget = UPGRADE_SHARE * e.mass_income;
+        let rich = side.rich();
+        let healthy = e.efficiency >= UPGRADE_EFFICIENCY && !side.energy_short();
         for &(from, after, most) in &UPGRADES {
             if tick < after {
                 continue;
             }
             let kind = from.def().kind;
-            if running >= allowed && !kind.is_factory() {
+            let fits = if kind.is_factory() {
+                factories == 0 || (rich && factories < RICH_UPGRADES)
+            } else {
+                extractors == 0.0 || extractors + drain(from) <= budget
+            };
+            if !fits {
                 continue;
             }
             let higher = side
@@ -662,7 +785,7 @@ impl Demo {
                         && (def.tier > from.def().tier || (s.types()[j] == from && busy(j)))
                 })
                 .count();
-            if higher >= most {
+            if higher >= most && !rich {
                 continue;
             }
             // Keep one factory of each kind producing.
@@ -692,10 +815,7 @@ impl Demo {
                 });
             if let Some(j) = best {
                 if !healthy {
-                    if kind.is_factory() {
-                        return true;
-                    }
-                    continue;
+                    return true;
                 }
                 out.push((
                     p,
@@ -709,8 +829,10 @@ impl Demo {
         false
     }
 
-    /// Gives each idle engineer a job: help to finish a site, start the
-    /// most urgent structure, or reclaim near the rally point.
+    /// Gives each idle engineer, and each on spare work, a job: help to
+    /// finish a site, start the most urgent structure, take a far
+    /// extractor, repair, help or reclaim near the base, or reclaim near
+    /// the rally point.
     fn task_engineers(
         &self,
         side: &mut Side,
@@ -742,6 +864,12 @@ impl Demo {
                 entry.1 += 1;
             }
         }
+        // Armed enemy units, which spare engineers keep away from.
+        let threats: Vec<Vec2> = (0..u.len())
+            .filter(|&i| u.owners()[i] != side.owner && !u.types()[i].def().weapons.is_empty())
+            .map(|i| u.positions()[i].xy())
+            .collect();
+        let far = FAR_DEPOSIT_FRACTION * (self.players[me.enemy].base - me.base).length();
         let wreck_near_rally = sim
             .wrecks()
             .positions()
@@ -752,6 +880,7 @@ impl Demo {
         // only fewer builds finish the generators sooner.
         let e = &side.economy;
         let crisis = e.energy < 0.1 * e.energy_capacity && e.energy_demand > e.energy_income;
+        let slack = side.slack();
         let generators: Vec<usize> = sites
             .iter()
             .map(|&(j, _)| j)
@@ -797,24 +926,33 @@ impl Demo {
                     continue;
                 }
             }
-            if !u.work()[i].is_idle() {
+            // Engineers on spare work (reclaim or repair) are free for
+            // sites and builds, but are not given other spare work.
+            let idle = u.work()[i].is_idle();
+            let spare = match u.work()[i].jobs.first() {
+                Some(Job::Reclaim(_) | Job::AreaReclaim { .. } | Job::PatrolReclaim { .. }) => true,
+                Some(Job::Repair(Target::Structure(h))) => {
+                    s.dense_index(*h).is_some_and(|j| s.is_complete(j))
+                }
+                Some(Job::Repair(Target::Unit(_))) => true,
+                _ => false,
+            };
+            if !idle && !spare {
                 continue;
             }
             let units = vec![u.handle_at(i)];
             let tier = u.types()[i].def().tier;
-            // The commander stays home. It builds ten times as fast as an
-            // engineer, so its demand alone can stall the economy: while
-            // the economy stalls it builds only power and extractors.
+            // The commander stays home. Every builder adds to demand, so
+            // while the economy stalls engineers start or help only power
+            // and extractors.
             let commander = u.types()[i].is_commander();
             let home = |at: Vec2| !commander || (at - me.base).length() < BASE_RADIUS_M;
             let afford = |t: S| {
-                !commander
-                    || e.efficiency >= 0.9
+                slack
                     || matches!(
                         t.def().kind,
                         StructureKind::EnergyGenerator | StructureKind::MassExtractor
                     )
-                    || side.count_kind(StructureKind::LandFactory) == 0
             };
             let reach = if commander {
                 BASE_RADIUS_M
@@ -849,7 +987,7 @@ impl Demo {
                 continue;
             }
             if let Some((structure_type, pos, fp)) = self
-                .next_build(side, me, tier, here, tick, reach)
+                .next_build(side, tier, here, tick, reach, slack)
                 .filter(|b| home(b.1) && afford(b.0))
             {
                 side.planned.push((structure_type, fp));
@@ -862,6 +1000,42 @@ impl Demo {
                         queue: false,
                     },
                 ));
+                continue;
+            }
+            if !idle {
+                continue;
+            }
+            // A T1 engineer with nothing due takes a free deposit on its
+            // side of the map, if no armed enemy is near it.
+            if tier == 1
+                && !commander
+                && let Some((pos, fp)) = side
+                    .site(me, S::MASS_EXTRACTOR_T1, here, far)
+                    .filter(|&(at, _)| safe(&threats, at))
+            {
+                side.planned.push((S::MASS_EXTRACTOR_T1, fp));
+                out.push((
+                    p,
+                    CommandKind::Build {
+                        units,
+                        structure_type: S::MASS_EXTRACTOR_T1,
+                        pos,
+                        queue: false,
+                    },
+                ));
+                continue;
+            }
+            // T2 and T3 engineers are slow and build what T1 ones cannot,
+            // so their spare work stays near the base.
+            let usable = |at: Vec2, t: Option<S>| {
+                home(at)
+                    && t.is_none_or(afford)
+                    && (tier == 1 || (at - me.base).length() < SPARE_HOME_M)
+            };
+            if let Some(kind) =
+                spare_job(side, me, here, units.clone(), &mut sites, usable, &threats)
+            {
+                out.push((p, kind));
                 continue;
             }
             if commander {
@@ -892,16 +1066,19 @@ impl Demo {
 
     /// The most urgent structure for an engineer of `tier` at `here`, and
     /// where to put it. Extractors are looked for at most `max_reach`
-    /// from the base.
+    /// from the base. Without `slack` (see [`Side::slack`]) only power,
+    /// storage and extractors are built, and while energy runs short no
+    /// factories.
     fn next_build(
         &self,
         side: &Side,
-        me: &PlayerLayout,
         tier: u8,
         here: Vec2,
         tick: u32,
         max_reach: f32,
+        slack: bool,
     ) -> Option<(S, Vec2, Footprint)> {
+        let me = &self.players[usize::from(side.owner)];
         let e = &side.economy;
         let try_build = |t: S| {
             if t.def().tier > tier {
@@ -913,8 +1090,9 @@ impl Demo {
         if lands == 0 {
             return try_build(S::LAND_FACTORY_T1);
         }
-        let (mass, energy) = side.projected_income();
-        let low_power = energy < ENERGY_PER_MASS * mass + ENERGY_MARGIN;
+        let (mass, _, _) = side.projected_income();
+        let need_power = side.needs_power();
+        let energy_short = side.energy_short();
         let generator = if tier >= 3 && mass >= 30.0 {
             S::ENERGY_GENERATOR_T3
         } else if tier >= 2 && mass >= 10.0 {
@@ -922,17 +1100,27 @@ impl Demo {
         } else {
             S::ENERGY_GENERATOR_T1
         };
-        // Power before more mass once energy runs out: the commander
+        // Power before more mass once energy runs low: the commander
         // builds fast enough to outrun its energy.
-        if low_power
-            && e.energy < 0.2 * e.energy_capacity
+        if need_power
+            && e.energy < 0.5 * e.energy_capacity
             && let Some(b) = try_build(generator)
         {
             return Some(b);
         }
-        // Storage before more extractors once mass overflows.
+        // T3 engineers raise the strategic structures first, once due.
+        if tier >= 3
+            && slack
+            && !energy_short
+            && let Some(b) = self.defence(side, me, tier, here, tick, |t| t.def().tier >= 3)
+        {
+            return Some(b);
+        }
+        // Storage before more extractors once mass overflows, unless it
+        // overflows only because energy holds the economy back.
         if e.mass >= 0.85 * e.mass_capacity
             && e.mass_income >= 10.0
+            && !energy_short
             && side.count(S::MASS_STORAGE) < 4
             && let Some(b) = try_build(S::MASS_STORAGE)
         {
@@ -942,15 +1130,18 @@ impl Demo {
         if let Some((pos, fp)) = side.site(me, S::MASS_EXTRACTOR_T1, here, reach) {
             return Some((S::MASS_EXTRACTOR_T1, pos, fp));
         }
-        let short = e.energy < 0.5 * e.energy_capacity || e.energy_demand > e.energy_income;
-        if short
-            && low_power
-            && let Some(b) = try_build(generator)
-        {
+        if need_power && let Some(b) = try_build(generator) {
             return Some(b);
         }
-        let rich =
-            e.mass_income >= 40.0 && e.mass >= 0.8 * e.mass_capacity && lands < MAX_LAND_FACTORIES;
+        // Nothing else while the economy stalls, and no more factories
+        // while energy holds it back.
+        if !slack {
+            return None;
+        }
+        if energy_short {
+            return self.defence(side, me, tier, here, tick, |_| true);
+        }
+        let rich = side.rich() && lands < MAX_LAND_FACTORIES;
         if ((lands < scheduled(&LAND_FACTORIES, tick) && mass >= 4.0 * lands as f32) || rich)
             && let Some(b) = try_build(S::LAND_FACTORY_T1)
         {
@@ -975,15 +1166,37 @@ impl Demo {
         {
             return Some(b);
         }
-        for &(t, n, after) in &DEFENCES {
-            if tick >= after
-                && side.count(t) < n
-                && let Some(b) = try_build(t)
-            {
-                return Some(b);
+        self.defence(side, me, tier, here, tick, |_| true)
+    }
+
+    /// The first radar, turret or strategic structure from [`DEFENCES`]
+    /// that is due, that `wanted` accepts and that an engineer of `tier`
+    /// can build, and where to put it.
+    fn defence(
+        &self,
+        side: &Side,
+        me: &PlayerLayout,
+        tier: u8,
+        here: Vec2,
+        tick: u32,
+        wanted: impl Fn(S) -> bool,
+    ) -> Option<(S, Vec2, Footprint)> {
+        let rich = side.rich();
+        DEFENCES.iter().find_map(|&(t, n, after)| {
+            let strategic = matches!(
+                t.def().kind,
+                StructureKind::Shield | StructureKind::Artillery
+            );
+            let n = if rich && strategic {
+                n + RICH_STRATEGIC
+            } else {
+                n
+            };
+            if tick < after || t.def().tier > tier || !wanted(t) || side.count(t) >= n {
+                return None;
             }
-        }
-        None
+            side.site(me, t, here, 0.0).map(|(pos, fp)| (t, pos, fp))
+        })
     }
 
     /// Gives idle combat units something to do, by where they stand: fresh
@@ -1133,6 +1346,90 @@ impl Demo {
     }
 }
 
+/// Work for an engineer at `here` with nothing to build: the nearest
+/// damaged structure to repair, else the nearest site to help at, however
+/// many already work there, else the nearest wreck near the base to
+/// reclaim. Each is within reach, away from armed enemies, and accepted
+/// by `usable`, which takes a place and, for a site, its type.
+fn spare_job(
+    side: &Side,
+    me: &PlayerLayout,
+    here: Vec2,
+    units: Vec<UnitHandle>,
+    sites: &mut [(usize, usize)],
+    usable: impl Fn(Vec2, Option<S>) -> bool,
+    threats: &[Vec2],
+) -> Option<CommandKind> {
+    let s = side.sim.structures();
+    let near = |at: Vec2| (at - here).length() < SPARE_REACH_M && safe(threats, at);
+    let usable_at = |j: usize| usable(s.footprints()[j].centre(), Some(s.types()[j]));
+    let closer = |a: &usize, b: &usize| {
+        let d = |j: usize| (s.footprints()[j].centre() - here).length_squared();
+        d(*a).total_cmp(&d(*b)).then(s.ids()[*a].cmp(&s.ids()[*b]))
+    };
+    let damaged = side
+        .structures
+        .iter()
+        .copied()
+        .filter(|&j| {
+            s.is_complete(j)
+                && s.upgrades()[j].is_none()
+                && s.health()[j] < 0.9 * s.types()[j].def().health
+                && usable_at(j)
+                && near(s.footprints()[j].centre())
+        })
+        .min_by(closer);
+    if let Some(j) = damaged {
+        return Some(CommandKind::Repair {
+            units,
+            target: Target::Structure(s.handle_at(j)),
+            queue: false,
+        });
+    }
+    let site = sites
+        .iter_mut()
+        .filter(|(j, _)| usable_at(*j) && near(s.footprints()[*j].centre()))
+        .min_by(|a, b| closer(&a.0, &b.0));
+    if let Some((j, n)) = site {
+        *n += 1;
+        return Some(CommandKind::Repair {
+            units,
+            target: Target::Structure(s.handle_at(*j)),
+            queue: false,
+        });
+    }
+    let w = side.sim.wrecks();
+    let wreck = w
+        .positions()
+        .iter()
+        .enumerate()
+        .map(|(k, p)| (k, p.xy()))
+        .filter(|&(k, at)| {
+            w.mass()[k] > 0.0
+                && (at - me.base).length() < WRECK_REACH_M
+                && near(at)
+                && usable(at, None)
+        })
+        .min_by(|a, b| {
+            let d = |at: Vec2| (at - here).length_squared();
+            d(a.1).total_cmp(&d(b.1)).then(a.0.cmp(&b.0))
+        });
+    wreck.map(|(_, centre)| CommandKind::AreaReclaim {
+        units,
+        centre,
+        radius: WRECK_RADIUS_M,
+        queue: false,
+    })
+}
+
+/// Whether `at` is at least [`SPARE_SAFE_M`] from every armed enemy unit
+/// in `threats`.
+fn safe(threats: &[Vec2], at: Vec2) -> bool {
+    !threats
+        .iter()
+        .any(|&t| (t - at).length_squared() < SPARE_SAFE_M * SPARE_SAFE_M)
+}
+
 /// A one-line summary of a player's factories and engineers, for
 /// `--headless`.
 pub fn describe_side(sim: &Sim, p: usize) -> String {
@@ -1140,6 +1437,7 @@ pub fn describe_side(sim: &Sim, p: usize) -> String {
     let s = sim.structures();
     let u = sim.units();
     let mut factories = [[0; 3]; 2];
+    let mut extractors = [0; 3];
     let (mut building, mut upgrading, mut sites) = (0, 0, 0);
     let (mut shields, mut guns) = (0, 0);
     for &j in &side.structures {
@@ -1153,6 +1451,9 @@ pub fn describe_side(sim: &Sim, p: usize) -> String {
         }
         if s.upgrades()[j].is_some() {
             upgrading += 1;
+        }
+        if def.kind == StructureKind::MassExtractor {
+            extractors[usize::from(def.tier) - 1] += 1;
         }
         if let Some(layer) = def.kind.builds() {
             factories[usize::from(layer == Layer::Air)][usize::from(def.tier) - 1] += 1;
@@ -1176,7 +1477,7 @@ pub fn describe_side(sim: &Sim, p: usize) -> String {
         .filter(|&&i| u.work()[i].is_idle())
         .count();
     format!(
-        "land {:?} air {:?}, {building} building, {upgrading} upgrading, {sites} sites, \
+        "land {:?} air {:?} extractors {extractors:?}, {building} building, {upgrading} upgrading, {sites} sites, \
          {shields} shields, {guns} guns, queues {queues:?}, engineers {:?} ({idle} idle)",
         factories[0], factories[1], tiers
     )
@@ -1242,12 +1543,8 @@ mod tests {
 
     /// Thirty-three minutes of the full-size demo: both sides grow their
     /// economy, reach T3 by twenty minutes, then raise shields and
-    /// long-range guns. Slow without optimisation, so it runs in release
-    /// builds only: `cargo test --release -p client`. Since the M12
-    /// balance change player 0 is still at T1 by tick 12,000; the M12 demo
-    /// retune turns this back on.
+    /// long-range guns. Match-length, so only `--profile full` runs it.
     #[test]
-    #[ignore = "player 0 still at T1 by tick 12,000 since the M12 balance change; M12 demo retune"]
     fn both_sides_reach_t3_then_build_strategic_weapons() {
         let (mut sim, mut demo) = new_match(crate::SEED, crate::MAP_SAMPLES);
         let mut survey = crate::survey::Survey::new(PLAYERS);
@@ -1301,11 +1598,8 @@ mod tests {
         }
     }
 
-    /// Both sides finish a long-range gun by tick 19,800. Since the crowd
-    /// change, player 1 runs short of energy and never finishes one; the
-    /// M12 demo retune turns this back on.
+    /// Both sides finish a long-range gun by tick 19,800.
     #[test]
-    #[ignore = "player 1 builds no gun since the crowd change; M12 demo retune"]
     fn both_sides_build_long_range_guns() {
         let (mut sim, mut demo) = new_match(crate::SEED, crate::MAP_SAMPLES);
         while sim.current_tick() < 19_800 {

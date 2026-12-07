@@ -109,6 +109,7 @@ Design calls Claude made while the user was away, for review.
 - **Range rings.** Selected units and structures show a ring for each weapon's range, red for weapons that hit the ground and blue for anti-air, and a fainter ring for a minimum range. Units massed together share rings. A selection of more than 8 units gets fewer, fainter rings, so they do not cover the screen. Bombers get none.
 - **Spectator clock.** Spectating, the top bar ends with a row of its own for the match clock, the game speed and a paused marker.
 - **Sound mix.** Each weapon kind has its own shot sound (light and heavy cannon, anti-air, artillery, long-range gun, missile, bomb, beam). Blasts have three sizes, and unit deaths, structure deaths and shield hits have sounds of their own. Combat sounds are heard only where the viewpoint sees, or from the player's own shots, fade with distance from the camera, pan left and right, and are quieter and fewer at strategic zoom. Orders are acknowledged with a short chime for move, attack or build, finished structures, upgrades and new units chime, and under-attack alerts sound an alarm. M turns sound off and on, and PageUp and PageDown change the master volume, 70% at start.
+- **Demo start.** The spectator demo starts 35 minutes into its match, when both sides have shields and long-range guns and their armies meet in the middle of the map.
 
 ## Open
 

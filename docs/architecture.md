@@ -177,6 +177,17 @@ The AI has two layers. The strategic layer plans the economy, factory groups and
 
 In an 8-player AI match on a 20 km map, the mean decision takes 30 to 121 µs per player and the worst 0.6 ms. The armies peak at about 5,100 units at 80 minutes, with a mean sim tick of 2.2 ms (`cargo run --release -p ai --example ai_match -- --players 8 --km 20 --minutes 120`).
 
+## Spectator demo
+
+The spectator demo is a script of its own in `crates/client/src/demo.rs`, apart from the AI crate. It reads the whole simulation state, keeps no state of its own and thinks every 10 ticks. Its build order follows the economy, not a timetable, so that balance changes do not break it.
+
+- **Power.** Engineers build generators while stored energy is below 10 times stored mass plus upkeep and a margin, or while the energy store is under a quarter full, draining faster than it fills, and the generators already under way would not close the gap. Generators and extractors come first when the economy stalls.
+- **Slack.** Factories, radar, turrets, shields and long-range guns start only while the economy has slack: efficiency of 0.9 or more, or the mass store half full. A *rich* player, with 40 mass/s or more and the mass store 80% full, may build up to 16 land factories, run 3 factory upgrades at once and raise 2 more shields and guns.
+- **Upgrades.** Extractor upgrades come first, and start while their total drain fits within half of mass income; one factory upgrade runs at a time. An upgrade that is due waits while efficiency is below 0.6 or energy is short, and production holds back meanwhile. Each factory keeps one item queued, and none while efficiency is below 0.85.
+- **Busy engineers.** An engineer on spare work (reclaim, or repairing a finished structure or a unit) can be given a site to help or a structure to build. With nothing to build, an engineer repairs a damaged structure, helps a site, or reclaims the wreck nearest the base within 3 km, away from enemy units. T2 and T3 engineers stay within 1.2 km of the base.
+- **Lanes.** Each new structure other than an extractor keeps 3 navigation cells (30 m) clear of the player's other structures, built or planned, so engineers of clearance 2 can always walk out. With 20 m lanes, a T3 engineer on one seed was boxed in and its long-range gun came 6,000 ticks late.
+- **Default start.** Tick 21,000, 35 minutes in. On the default seed both sides reach T3 by tick 8,100, raise shields by 12,300 and finish long-range guns by 14,400; on six other seeds, by 8,700, 12,300 and 15,300. Before the change, one side was still at T1 at tick 12,000 and one built no gun by 19,800. The first losses come at about tick 9,000, and the armies take minutes to cross the 7 km between bases, so fighting builds slowly: the mean count of units in contact over ±1,800 ticks is about 14 at tick 16,800 and 27 at tick 21,000. On average about one engineer is idle at a time, across both players.
+
 ## Save and load
 
 A save is the full simulation state serialised to a binary file, with its state hash. Loading checks the hash. The command log continues from the saved tick, so a replay can also start from a save.

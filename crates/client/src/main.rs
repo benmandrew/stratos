@@ -62,9 +62,10 @@ use crate::survey::Survey;
 pub const SEED: u64 = 0x5EED_0002;
 /// A 10 km test map at 10 m spacing.
 pub const MAP_SAMPLES: u32 = 1_001;
-/// Default fast-forward for the spectator demo: 28 minutes of game time,
-/// when both sides have finished their shields and long-range guns.
-const DEFAULT_START_TICK: u32 = 16_800;
+/// Default fast-forward for the spectator demo: 35 minutes of game time,
+/// when both sides have shields and long-range guns and their armies meet
+/// in the middle of the map.
+const DEFAULT_START_TICK: u32 = 21_000;
 /// Where `--battle` starts: 15 seconds in, with the forces engaged.
 const BATTLE_START_TICK: u32 = 150;
 /// Ticks kept for the mean tick time in the HUD.
@@ -233,7 +234,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      what blue's intel shows. Without it both sides are
                      scripted and the viewer spectates.
   --start-tick N     Fast-forward the demo to tick N before showing it
-                     (default 16800, 28 minutes of game time; 0 with
+                     (default 21000, 35 minutes of game time; 0 with
                      --play). With --play, the script plays blue until
                      then and the viewer takes over.
   --zoom MODE        Start the camera over the whole map (strategic, the
@@ -1476,7 +1477,8 @@ mod tests {
     #[cfg_attr(debug_assertions, ignore = "needs a release build")]
     fn loaded_demo_continues_identically() {
         let mut a = Game::demo();
-        while a.sim.current_tick() < 7_000 {
+        // The first losses come at about tick 9,000.
+        while a.sim.current_tick() < 10_000 {
             a.step();
         }
         let bytes = a.save();
