@@ -60,9 +60,11 @@ Selection  click or drag; Shift adds
            double-click or Ctrl+click: every unit of that type on screen
            Ctrl+0-9 set a group   Shift+0-9 add to it   0-9 select it, twice to look
            , next idle engineer   Shift+, every idle engineer
-Orders     right-click: move, attack, reclaim, repair, or a factory rally point
-           Q or Ctrl+right-click attack-move   R area reclaim   T reclaim patrol
-           Shift queues engineer jobs and structures to build
+Orders     right-click: move, attack, guard your own, reclaim, repair, or a rally point
+           right-drag: move with the formation facing the drag
+           Q or Ctrl+right-click attack-move   P patrol   G guard
+           R area reclaim   T reclaim patrol
+           Shift queues waypoints, engineer jobs and structures to build
            H stop units, or halt structures' upgrades and units in production
            Delete or Backspace cancel unfinished sites
 Game       Space pause   +/- speed   . one tick while paused   F6 save   F9 load

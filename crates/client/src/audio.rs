@@ -79,7 +79,8 @@ impl Cue {
     fn order(kind: OrderKind) -> Cue {
         match kind {
             OrderKind::Move | OrderKind::Rally | OrderKind::Stop | OrderKind::Cancel => Cue::Move,
-            OrderKind::Attack | OrderKind::AttackMove => Cue::Attack,
+            OrderKind::Guard => Cue::Move,
+            OrderKind::Attack | OrderKind::AttackMove | OrderKind::Patrol => Cue::Attack,
             OrderKind::Build | OrderKind::Repair | OrderKind::Reclaim => Cue::Build,
         }
     }
@@ -660,6 +661,8 @@ mod tests {
         }
         assert_eq!(Cue::order(OrderKind::Stop), Cue::Move);
         assert_eq!(Cue::order(OrderKind::AttackMove), Cue::Attack);
+        assert_eq!(Cue::order(OrderKind::Patrol), Cue::Attack);
+        assert_eq!(Cue::order(OrderKind::Guard), Cue::Move);
         assert_eq!(Cue::order(OrderKind::Reclaim), Cue::Build);
         let ready = NoticeKind::UnitReady(sim::UnitTypeId::LIGHT_TANK);
         assert_eq!(Cue::notice(ready), Cue::UnitReady);

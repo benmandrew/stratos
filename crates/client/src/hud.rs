@@ -428,6 +428,8 @@ fn update_hud(
         selection.orders,
         match selection.mode {
             Some(Mode::AttackMove) => "   ATTACK-MOVE: right-click a target point",
+            Some(Mode::Patrol) => "   PATROL: right-click the far end",
+            Some(Mode::Guard) => "   GUARD: right-click a unit or structure of yours",
             Some(Mode::AreaReclaim) => "   AREA RECLAIM: right-click the centre",
             Some(Mode::PatrolReclaim) => "   RECLAIM PATROL: right-click the far end",
             None => "",

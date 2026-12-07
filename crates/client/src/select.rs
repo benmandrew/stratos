@@ -12,17 +12,20 @@
 //! under the cursor: a wreck is reclaimed by the engineers; an unfinished
 //! or damaged own structure is built or repaired by them; an enemy unit or
 //! structure is attacked, and so is a remembered enemy structure (a
-//! ghost) and, by the viewpoint's own units, a radar blip; the ground is
-//! a move. Q (or Ctrl held) makes the
-//! next order an attack-move, R an area reclaim round the point and T a
-//! patrol that reclaims on the way. Shift queues engineer jobs. With only
-//! structures selected, a right-click sets the factories' rally point.
+//! ghost) and, by the viewpoint's own units, a radar blip; an own unit or
+//! structure is guarded; the ground is a move. Q (or Ctrl held) makes the
+//! next order an attack-move, P a patrol, G a guard, R an area reclaim
+//! round the point and T a patrol that reclaims on the way. Shift queues
+//! engineer jobs, and waypoints for the other units. Dragging with the
+//! right button held sets the facing of the formation at the goal, and
+//! shows it. Orders go on release. With only structures selected, a
+//! right-click sets the factories' rally point.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use sim::{Command, CommandKind, Target};
+use sim::{Command, CommandKind, Layer, Target, WaypointKind};
 
 use crate::camera::{RtsCamera, ground_at};
 use crate::feedback::OrderEvent;
@@ -60,6 +63,7 @@ impl Plugin for SelectPlugin {
                         select_units,
                         arm_modes,
                         order_units,
+                        draw_order_drag,
                         draw_selected_structures,
                     )
                         .after(UiInput)
@@ -74,6 +78,8 @@ impl Plugin for SelectPlugin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     AttackMove,
+    Patrol,
+    Guard,
     AreaReclaim,
     PatrolReclaim,
 }
@@ -90,6 +96,9 @@ pub struct Selection {
     pub mode: Option<Mode>,
     /// The last click that was not a drag: when, in seconds, and where.
     last_click: Option<(f64, Vec2)>,
+    /// Where the right button went down for the order it will give on
+    /// release, in window pixels.
+    right_press: Option<Vec2>,
 }
 
 impl Selection {
@@ -348,8 +357,8 @@ fn select_units(
     }
 }
 
-/// Q arms an attack-move for the next right-click, R an area reclaim and
-/// T a reclaiming patrol; Escape disarms.
+/// Q arms an attack-move for the next right-click, P a patrol, G a
+/// guard, R an area reclaim and T a reclaiming patrol; Escape disarms.
 fn arm_modes(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) {
     if selection.ids.is_empty() || keys.just_pressed(KeyCode::Escape) {
         selection.mode = None;
@@ -357,6 +366,8 @@ fn arm_modes(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) 
     }
     for (key, mode) in [
         (KeyCode::KeyQ, Mode::AttackMove),
+        (KeyCode::KeyP, Mode::Patrol),
+        (KeyCode::KeyG, Mode::Guard),
         (KeyCode::KeyR, Mode::AreaReclaim),
         (KeyCode::KeyT, Mode::PatrolReclaim),
     ] {
@@ -380,8 +391,9 @@ enum Under {
 }
 
 /// Right-click: each owner of selected units gets the order that fits
-/// what is under the cursor, for the next tick. With only structures
-/// selected, it sets their rally point.
+/// what was under the cursor when the button went down, for the next
+/// tick, once it comes up. A drag sets the formation's facing at the
+/// goal. With only structures selected, it sets their rally point.
 #[allow(clippy::too_many_arguments)]
 fn order_units(
     mut selection: ResMut<Selection>,
@@ -398,18 +410,25 @@ fn order_units(
     mut game: ResMut<Game>,
     mut events: MessageWriter<OrderEvent>,
 ) {
-    if !mouse.just_pressed(MouseButton::Right) || selection.is_empty() {
+    if mouse.just_pressed(MouseButton::Right) {
+        let free = !selection.is_empty() && !pointer.over && !pointer.consumed;
+        selection.right_press = window.cursor_position().filter(|_| free);
+    }
+    if !mouse.just_released(MouseButton::Right) {
         return;
     }
-    if pointer.over || pointer.consumed {
-        return;
-    }
-    let Some(cursor) = window.cursor_position() else {
+    let Some(cursor) = selection.right_press.take() else {
         return;
     };
+    if selection.is_empty() {
+        return;
+    }
     let (cam, transform) = *camera;
     let ground = ground_at(cam, transform, cursor, game.sim.heightmap());
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let facing = window
+        .cursor_position()
+        .and_then(|end| drag_facing(cam, transform, &game, cursor, end));
 
     // Only structures: set the rally point of the factories among them.
     if selection.ids.is_empty() {
@@ -484,7 +503,9 @@ fn order_units(
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(u, _)| u)
     });
-    let under = if let Some(i) = nearest_unit {
+    let under = if facing.is_some() {
+        Under::Ground
+    } else if let Some(i) = nearest_unit {
         Under::Unit(i)
     } else if let Some(b) = blip {
         b
@@ -579,10 +600,23 @@ fn order_units(
         if movers.is_empty() {
             continue;
         }
+        let ground_order = |units| ground_order(units, point, mode, shift, facing);
         let kind = match (mode, under) {
-            (Some(Mode::AttackMove), _) => CommandKind::AttackMove {
+            (Some(Mode::AttackMove | Mode::Patrol), _) => ground_order(movers),
+            // An own unit or structure is guarded, though not by itself
+            // alone.
+            (_, Under::Unit(i))
+                if units.owners()[i] == player
+                    && movers.iter().any(|&h| h != units.handle_at(i)) =>
+            {
+                CommandKind::Guard {
+                    units: movers,
+                    target: Target::Unit(units.handle_at(i)),
+                }
+            }
+            (_, Under::Structure(j)) if s.owners()[j] == player => CommandKind::Guard {
                 units: movers,
-                target: point,
+                target: Target::Structure(s.handle_at(j)),
             },
             (_, Under::Unit(i)) if units.owners()[i] != player => CommandKind::Attack {
                 units: movers,
@@ -601,10 +635,7 @@ fn order_units(
                 units: movers,
                 blip,
             },
-            _ => CommandKind::Move {
-                units: movers,
-                target: point,
-            },
+            _ => ground_order(movers),
         };
         cmds.push((player, kind));
     }
@@ -620,6 +651,114 @@ fn order_units(
         }
         send(&mut game, &mut selection, player, kind);
     }
+}
+
+/// A ground order: a plain move or attack-move, or a waypoint when it
+/// patrols, is queued or has a facing.
+fn ground_order(
+    units: Vec<sim::UnitHandle>,
+    target: sim::Vec2,
+    mode: Option<Mode>,
+    queue: bool,
+    facing: Option<f32>,
+) -> CommandKind {
+    let kind = match mode {
+        Some(Mode::AttackMove) => WaypointKind::AttackMove,
+        Some(Mode::Patrol) => WaypointKind::Patrol,
+        _ => WaypointKind::Move,
+    };
+    match kind {
+        WaypointKind::Move if !queue && facing.is_none() => CommandKind::Move { units, target },
+        WaypointKind::AttackMove if !queue && facing.is_none() => {
+            CommandKind::AttackMove { units, target }
+        }
+        _ => CommandKind::Waypoint {
+            units,
+            target,
+            kind,
+            queue,
+            facing,
+        },
+    }
+}
+
+/// The facing a right-drag from `start` to `end`, in window pixels, gives
+/// the formation: from the press point towards the cursor, on the ground.
+/// `None` for a click.
+fn drag_facing(
+    cam: &Camera,
+    transform: &Transform,
+    game: &Game,
+    start: Vec2,
+    end: Vec2,
+) -> Option<f32> {
+    if start.distance(end) <= DRAG_PX {
+        return None;
+    }
+    let map = game.sim.heightmap();
+    let a = ground_at(cam, transform, start, map)?;
+    let b = ground_at(cam, transform, end, map)?;
+    let d = b - a;
+    (d.length_squared() > 0.0).then(|| d.y.atan2(d.x))
+}
+
+/// Units of one formation, by position and entity ID, and their largest
+/// footprint radius.
+type Members = (Vec<(sim::Vec2, u64)>, f32);
+
+/// While the right button drags, the slots the selected units will take
+/// at the goal, one formation per owner and layer as the simulation
+/// forms them, and an arrow for the facing.
+fn draw_order_drag(
+    selection: Res<Selection>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &Transform)>,
+    game: Res<Game>,
+    mut gizmos: Gizmos<crate::link::HeldGizmos>,
+) {
+    let Some(start) = selection.right_press else {
+        return;
+    };
+    if !mouse.pressed(MouseButton::Right) || selection.ids.is_empty() {
+        return;
+    }
+    let Some(end) = window.cursor_position() else {
+        return;
+    };
+    let (cam, transform) = *camera;
+    let Some(facing) = drag_facing(cam, transform, &game, start, end) else {
+        return;
+    };
+    let map = game.sim.heightmap();
+    let Some(goal) = ground_at(cam, transform, start, map) else {
+        return;
+    };
+    let goal = map.clamp(goal);
+    let units = game.sim.units();
+    // Members and largest radius, by owner and whether they fly.
+    let mut forms: BTreeMap<(u8, bool), Members> = BTreeMap::new();
+    for i in selection.unit_rows(&game) {
+        let def = units.types()[i].def();
+        let air = def.layer == Layer::Air;
+        let e = forms.entry((units.owners()[i], air)).or_default();
+        e.0.push((units.positions()[i].xy(), units.ids()[i].0));
+        e.1 = e.1.max(def.radius);
+    }
+    let at = |p: sim::Vec2| to_world(p.extend(map.sample(p))) + Vec3::Y * 2.0;
+    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let colour = Color::srgba(0.35, 1.0, 0.45, 0.8);
+    for ((_, air), (members, radius)) in forms {
+        let gap = if air { sim::AIR_GAP_M } else { sim::LAND_GAP_M };
+        let slots = sim::groups::formation(goal, facing, 2.0 * radius + gap, &members);
+        for s in slots {
+            gizmos
+                .circle(Isometry3d::new(at(s), flat), radius.max(3.0), colour)
+                .resolution(10);
+        }
+    }
+    let ahead = goal + sim::Vec2::new(facing.cos(), facing.sin()) * 40.0;
+    gizmos.arrow(at(goal), at(ahead), colour);
 }
 
 /// Drops selected units and structures that the viewpoint no longer

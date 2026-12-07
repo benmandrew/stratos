@@ -2,20 +2,26 @@
 //!
 //! - A short-lived ring where each order lands, coloured by its kind:
 //!   green for a move, amber for an attack-move, red with a cross for an
-//!   attack, cyan for a build, teal for a repair, orange for a reclaim
-//!   and white for a rally point. Alerts pulse red where the hit was.
-//!   Both come from the [`OrderEvent`] and [`AlertEvent`] messages.
+//!   attack, violet for a patrol, blue for a guard, cyan for a build,
+//!   teal for a repair, orange for a reclaim and white for a rally point.
+//!   Alerts pulse red where the hit was. Both come from the
+//!   [`OrderEvent`] and [`AlertEvent`] messages.
 //! - The whole job queue of each selected engineer, as a path from the
 //!   engineer through each job, with a mark at each: the footprint of a
 //!   build, a ring for a repair or reclaim, the circle of an area reclaim
 //!   and both ends of a reclaim patrol.
+//! - The waypoints still to come for each group of selected units, as a
+//!   path from the group through each, coloured by its kind, with a
+//!   patrol's loop closed; and a line from guards to what they guard.
 //! - Weapon range rings round the selected units and structures, red for
 //!   weapons that hit the ground and blue for anti-air, with minimum
 //!   ranges fainter. Units massed together share their rings, so a large
 //!   selection shows the outline of its reach.
 
 use bevy::prelude::*;
-use sim::{Job, Targets, Weapon, WeaponKind};
+use sim::groups::NO_LOOP;
+use sim::units::NO_GROUP;
+use sim::{Job, Targets, WaypointKind, Weapon, WeaponKind};
 
 use crate::camera::{RtsCamera, metres_per_px};
 use crate::feedback::{AlertEvent, OrderEvent, OrderKind};
@@ -36,6 +42,8 @@ pub const MAX_RINGS: usize = 48;
 const MOVE: Color = Color::srgb(0.35, 1.0, 0.45);
 const ATTACK_MOVE: Color = Color::srgb(1.0, 0.75, 0.2);
 const ATTACK: Color = Color::srgb(1.0, 0.25, 0.2);
+const PATROL: Color = Color::srgb(0.8, 0.45, 1.0);
+const GUARD: Color = Color::srgb(0.45, 0.6, 1.0);
 const BUILD: Color = Color::srgb(0.3, 0.85, 1.0);
 const REPAIR: Color = Color::srgb(0.3, 1.0, 0.8);
 const RECLAIM: Color = Color::srgb(1.0, 0.6, 0.15);
@@ -79,14 +87,16 @@ fn show_markers(
         OrderKind::Move,
         OrderKind::AttackMove,
         OrderKind::Attack,
+        OrderKind::Patrol,
+        OrderKind::Guard,
         OrderKind::Build,
         OrderKind::Repair,
         OrderKind::Reclaim,
         OrderKind::Rally,
     ];
-    let step = rts.dist * 0.12;
+    let step = rts.dist * 0.1;
     for (k, &kind) in kinds.iter().enumerate() {
-        let x = (k as f32 - 3.0) * step;
+        let x = (k as f32 - 4.0) * step;
         orders.write(OrderEvent {
             player: 0,
             kind,
@@ -107,6 +117,8 @@ pub fn order_colour(kind: OrderKind) -> Option<Color> {
         OrderKind::Move => MOVE,
         OrderKind::AttackMove => ATTACK_MOVE,
         OrderKind::Attack => ATTACK,
+        OrderKind::Patrol => PATROL,
+        OrderKind::Guard => GUARD,
         OrderKind::Build => BUILD,
         OrderKind::Repair => REPAIR,
         OrderKind::Reclaim => RECLAIM,
@@ -318,8 +330,8 @@ fn draw_range_rings(
     }
 }
 
-/// The selected engineers' job queues, and range rings round the
-/// selected structures.
+/// The selected engineers' job queues, the selected units' waypoints and
+/// guard lines, and range rings round the selected structures.
 fn draw_selection_work(
     selection: Res<Selection>,
     game: Res<Game>,
@@ -349,7 +361,9 @@ fn draw_selection_work(
     } else {
         6.0
     };
-    for i in selection.unit_rows(&game) {
+    let rows = selection.unit_rows(&game);
+    draw_plans(&game, &rows, mark, &mut gizmos);
+    for i in rows {
         let jobs = &units.work()[i].jobs;
         if jobs.is_empty() {
             continue;
@@ -417,6 +431,82 @@ fn draw_selection_work(
     }
 }
 
+/// The colour of a waypoint's path and mark.
+fn waypoint_colour(kind: WaypointKind) -> Color {
+    match kind {
+        WaypointKind::Move => MOVE,
+        WaypointKind::AttackMove => ATTACK_MOVE,
+        WaypointKind::Patrol => PATROL,
+    }
+}
+
+/// For each group with selected members, a path from the members' centre
+/// through the waypoints still to come, with a patrol's loop closed, when
+/// more than one is left; and for guards, a line to what they guard with
+/// a ring round it.
+fn draw_plans(game: &Game, rows: &[usize], mark: f32, gizmos: &mut Gizmos<HeldGizmos>) {
+    let units = game.sim.units();
+    let s = game.sim.structures();
+    let map = game.sim.heightmap();
+    let ground = |p: sim::Vec2| to_world(p.extend(map.sample(p))) + Vec3::Y * 2.0;
+    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    // Selected members' positions summed, and their count, by group.
+    let mut groups: Vec<(u32, sim::Vec2, f32)> = Vec::new();
+    for &i in rows {
+        let g = units.move_states()[i].group;
+        if g == NO_GROUP {
+            continue;
+        }
+        let p = units.positions()[i].xy();
+        match groups.iter_mut().find(|e| e.0 == g) {
+            Some(e) => {
+                e.1 += p;
+                e.2 += 1.0;
+            }
+            None => groups.push((g, p, 1.0)),
+        }
+    }
+    for (id, sum, n) in groups {
+        let Some(g) = game.sim.groups().get(id) else {
+            continue;
+        };
+        let centre = ground(sum / n);
+        if let Some(t) = g.guard {
+            let at = match t {
+                sim::Target::Unit(h) => units.dense_index(h).map(|k| units.positions()[k].xy()),
+                sim::Target::Structure(h) => s.dense_index(h).map(|k| s.footprints()[k].centre()),
+            };
+            if let Some(at) = at {
+                let c = ground(at);
+                gizmos.line(centre, c, GUARD.with_alpha(0.6));
+                gizmos
+                    .circle(Isometry3d::new(c, flat), mark * 2.0, GUARD)
+                    .resolution(16);
+            }
+            continue;
+        }
+        if !g.has_next() {
+            continue;
+        }
+        let mut from = centre;
+        for w in g.remaining() {
+            let at = ground(w.pos);
+            let colour = waypoint_colour(w.kind);
+            gizmos.line(from, at, colour.with_alpha(0.6));
+            gizmos
+                .circle(Isometry3d::new(at, flat), mark, colour)
+                .resolution(12);
+            from = at;
+        }
+        if g.loop_start != NO_LOOP {
+            let first = usize::from(g.loop_start.max(g.current));
+            if let Some(w) = g.plan.get(first) {
+                gizmos.line(from, ground(w.pos), PATROL.with_alpha(0.6));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +517,8 @@ mod tests {
             OrderKind::Move,
             OrderKind::AttackMove,
             OrderKind::Attack,
+            OrderKind::Patrol,
+            OrderKind::Guard,
             OrderKind::Build,
             OrderKind::Repair,
             OrderKind::Reclaim,

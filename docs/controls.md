@@ -33,14 +33,19 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 
 | Key | Action |
 | --- | --- |
-| Right-click | The order that fits what is under the cursor: move, attack, reclaim a wreck, repair or help build, or set a factory's rally point |
+| Right-click | The order that fits what is under the cursor: move, attack, guard an own unit or structure, reclaim a wreck, repair or help build, or set a factory's rally point. The order goes when the button comes up |
+| Right-drag | Move, attack-move or patrol to where the drag started, with the formation facing the way of the drag. The slots show while dragging |
 | Q, or Ctrl + right-click | Attack-move |
+| P | Patrol between the units and the point; with Shift, add a point to the patrol |
+| G | Guard the unit or structure of your own that is clicked |
 | R | Area reclaim round the point |
 | T | Reclaim patrol to the point |
-| Shift | Queue engineer jobs, and keep placing a structure |
-| Escape | Disarm Q, R or T; stop placing; hide the key help |
-| H | Stop the selected units. Selected finished structures halt their upgrade, or drop the unit their factory is building |
+| Shift | Queue move, attack-move and patrol waypoints after the current ones, queue engineer jobs, and keep placing a structure |
+| Escape | Disarm Q, P, G, R or T; stop placing; hide the key help |
+| H | Stop the selected units, which ends their waypoints, patrol and guard. Selected finished structures halt their upgrade, or drop the unit their factory is building |
 | Delete, Backspace | Cancel the selected unfinished sites, with a refund |
+
+The selected units' waypoints still to come show as a path coloured by order: green for a move, amber for an attack-move and violet for a patrol, whose loop is closed. Guards show a blue line to what they guard.
 
 ## Game
 

@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use sim::{CommandKind, StructureKind, StructureTypeId, UnitTypeId};
+use sim::{CommandKind, StructureKind, StructureTypeId, UnitTypeId, WaypointKind};
 
 use crate::Game;
 use crate::frame::Frame;
@@ -62,6 +62,10 @@ pub enum OrderKind {
     Move,
     AttackMove,
     Attack,
+    /// Units sent to patrol between points.
+    Patrol,
+    /// Units told to guard a unit or structure of their own side.
+    Guard,
     /// Engineers sent to build a structure.
     Build,
     /// Engineers sent to repair, or to help build.
@@ -83,6 +87,12 @@ impl OrderKind {
             CommandKind::Move { .. } => Self::Move,
             CommandKind::AttackMove { .. } => Self::AttackMove,
             CommandKind::Attack { .. } | CommandKind::AttackBlip { .. } => Self::Attack,
+            CommandKind::Waypoint { kind, .. } => match kind {
+                WaypointKind::Move => Self::Move,
+                WaypointKind::AttackMove => Self::AttackMove,
+                WaypointKind::Patrol => Self::Patrol,
+            },
+            CommandKind::Guard { .. } => Self::Guard,
             CommandKind::Build { .. } => Self::Build,
             CommandKind::Repair { .. } => Self::Repair,
             CommandKind::Reclaim { .. }
@@ -116,6 +126,8 @@ impl OrderEvent {
         let count = match kind {
             CommandKind::Move { units, .. }
             | CommandKind::AttackMove { units, .. }
+            | CommandKind::Waypoint { units, .. }
+            | CommandKind::Guard { units, .. }
             | CommandKind::Attack { units, .. }
             | CommandKind::AttackBlip { units, .. }
             | CommandKind::Stop { units }
