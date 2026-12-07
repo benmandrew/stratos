@@ -176,6 +176,10 @@ pub struct SaveInfo {
     pub label: String,
     /// Who plays each side, by player number.
     pub controllers: Vec<Controller>,
+    /// State of the program that wrote the file, such as counts its
+    /// display keeps. The simulation stores it but neither reads nor
+    /// hashes it.
+    pub client: Vec<u8>,
 }
 
 /// Why a save could not be loaded.
@@ -722,7 +726,11 @@ persist_enum!(Controller {
     2 => Ai { level: a },
     3 => None {},
 });
-persist_struct!(SaveInfo { label, controllers });
+persist_struct!(SaveInfo {
+    label,
+    controllers,
+    client
+});
 persist_struct!(MapInfo { starts, deposits });
 
 persist_struct!(Vec2 { x, y });
@@ -760,6 +768,7 @@ persist_struct!(Stats {
     produced,
     shots,
     shots_done,
+    lost,
 });
 
 persist_struct!(Slot { generation, dense });
@@ -1195,6 +1204,7 @@ mod tests {
         let info = SaveInfo {
             label: "test".into(),
             controllers: vec![Controller::Human, Controller::Ai { level: 2 }],
+            client: vec![7, 0, 255],
         };
         // Save mid-fight: shots in flight and the first deaths.
         let mut a = small_match(0);
@@ -1377,6 +1387,7 @@ mod tests {
         let info = SaveInfo {
             label: "mutated".into(),
             controllers: vec![Controller::Human, Controller::Ai { level: 1 }],
+            client: vec![1, 2, 3, 4],
         };
         let (sim, files) = mutation_inputs(&info);
         let mut failed = Vec::new();

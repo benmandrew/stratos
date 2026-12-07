@@ -1,5 +1,6 @@
 //! Running totals for the HUD, taken from the full state after each tick.
-//! They never feed back into any player's decisions.
+//! They never feed back into any player's decisions. Losses come from the
+//! simulation's own counts, so they survive a load or a seek.
 
 use sim::{Sim, Vec2};
 
@@ -9,8 +10,6 @@ const HOTSPOT_CELL_M: f32 = 400.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct Survey {
-    /// Units each player has had, counted by new IDs.
-    pub spawned: Vec<u64>,
     /// Units each player has lost.
     pub losses: Vec<u64>,
     /// Highest factory tier each player has finished.
@@ -21,42 +20,27 @@ pub struct Survey {
     pub in_contact: usize,
     /// The cell with the most units in contact at the last tick.
     pub hotspot: Option<Vec2>,
-    /// One more than the highest unit ID seen for each player.
-    next_id: Vec<u64>,
 }
 
 impl Survey {
     pub fn new(players: usize) -> Self {
         Self {
-            spawned: vec![0; players],
             losses: vec![0; players],
             tier: vec![0; players],
             tier_tick: vec![[None; 2]; players],
             in_contact: 0,
             hotspot: None,
-            next_id: vec![0; players],
         }
     }
 
     /// Counts units, losses, tiers and fighting, and finds the hotspot.
     pub fn update(&mut self, sim: &Sim) {
-        let players = self.spawned.len();
+        let players = self.losses.len();
         let u = sim.units();
-        let mut alive = vec![0u64; players];
-        let mut next = self.next_id.clone();
-        for (i, &o) in u.owners().iter().enumerate() {
-            let p = usize::from(o);
-            if p >= players {
-                continue;
-            }
-            alive[p] += 1;
-            let id = u.ids()[i].0;
-            if id >= self.next_id[p] {
-                self.spawned[p] += 1;
-                next[p] = next[p].max(id + 1);
-            }
+        let lost = sim.stats().lost;
+        for (p, l) in self.losses.iter_mut().enumerate() {
+            *l = lost.get(p).copied().unwrap_or(0);
         }
-        self.next_id = next;
         let s = sim.structures();
         for j in 0..s.len() {
             let p = usize::from(s.owners()[j]);
@@ -68,9 +52,6 @@ impl Survey {
                     slot.get_or_insert(sim.current_tick());
                 }
             }
-        }
-        for p in 0..players {
-            self.losses[p] = self.spawned[p] - alive[p];
         }
         let extent = sim.heightmap().extent();
         let cols = (extent.x / HOTSPOT_CELL_M) as usize + 1;

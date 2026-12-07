@@ -141,7 +141,14 @@ fn main() {
             "AI match: {} players, {} km, seed {:#x}",
             args.players, args.km, args.seed
         );
-        Recorder::new(&sim, &SaveInfo { label, controllers })
+        Recorder::new(
+            &sim,
+            &SaveInfo {
+                label,
+                controllers,
+                client: Vec::new(),
+            },
+        )
     });
     println!(
         "{} players on a {} km map, seed {:#x}, set up in {:.2?}",

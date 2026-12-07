@@ -46,7 +46,7 @@ use sim::{
     generate_skirmish_map,
 };
 
-use crate::demo::Demo;
+use crate::demo::{Demo, DemoStats};
 use crate::overlay::Overlays;
 use crate::recording::RecordTo;
 use crate::survey::Survey;
@@ -569,12 +569,14 @@ pub struct Game {
 
 impl Game {
     fn with_driver(sim: Sim, players: usize, driver: Driver, kinds: Vec<PlayerKind>) -> Self {
+        let mut survey = Survey::new(players);
+        survey.update(&sim);
         Self {
             sim,
             players,
             driver,
             kinds,
-            survey: Survey::new(players),
+            survey,
             last_tick: Duration::ZERO,
             last_driver: Duration::ZERO,
             recent_ticks: VecDeque::with_capacity(TICK_TIME_WINDOW),
@@ -659,6 +661,10 @@ impl Game {
             }
             let mut d = Demo::new(sim.seed(), sim.heightmap().extent(), sim.map_info());
             d.scripted = scripted;
+            // The wave counts the demo kept when the game was saved.
+            if let Some(stats) = DemoStats::from_bytes(&info.client) {
+                d.stats = stats;
+            }
             Driver::Demo(Box::new(d))
         } else {
             let threads = Threads::Workers(ais.len().clamp(1, 4));
@@ -721,6 +727,10 @@ impl Game {
                 .trim_start_matches("Stratos - ")
                 .to_owned(),
             controllers: self.controllers(),
+            client: match &self.driver {
+                Driver::Demo(d) => d.stats.to_bytes(),
+                Driver::Ai(_) | Driver::Replay(_) => Vec::new(),
+            },
         }
     }
 
@@ -1402,8 +1412,17 @@ mod tests {
         let mut b = Game::from_save(&bytes, Some(&a.sim)).expect("the save loads");
         assert!(matches!(b.driver, Driver::Demo(_)));
         assert_eq!(b.kinds, a.kinds);
+        // The HUD's counts carry over: waves from the save's client
+        // section, losses from the simulation.
+        assert!(a.waves(0).unwrap() > 0 && a.survey.losses.iter().sum::<u64>() > 0);
+        for p in 0..2 {
+            assert_eq!(b.waves(p), a.waves(p));
+        }
+        assert_eq!(b.survey.losses, a.survey.losses);
         keep_step(&mut a, &mut b, 1_200);
         assert!(!a.sim.wrecks().is_empty(), "the sides fought");
+        assert_eq!(b.survey.losses, a.survey.losses);
+        assert_eq!(b.waves(0), a.waves(0));
     }
 
     #[test]

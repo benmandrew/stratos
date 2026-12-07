@@ -217,9 +217,39 @@ pub struct PlayerLayout {
 
 /// Waves launched by each player, for the HUD and tests. They do not
 /// affect the driver's decisions.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DemoStats {
     pub waves: [u32; PLAYERS],
+}
+
+impl DemoStats {
+    /// Marks a save's client section as the demo's.
+    const TAG: &[u8; 4] = b"WAVE";
+
+    /// The stats as a save's client section: [`Self::TAG`], then each
+    /// player's waves as a little-endian `u32`.
+    pub fn to_bytes(self) -> Vec<u8> {
+        let mut out = Self::TAG.to_vec();
+        for w in self.waves {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    /// The stats in a save's client section, if it holds the demo's.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let rest = b.strip_prefix(Self::TAG)?;
+        let (words, []) = rest.as_chunks::<4>() else {
+            return None;
+        };
+        let waves = words
+            .iter()
+            .map(|w| u32::from_le_bytes(*w))
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()?;
+        Some(Self { waves })
+    }
 }
 
 /// The scripted driver.

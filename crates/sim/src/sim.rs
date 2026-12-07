@@ -76,6 +76,8 @@ pub struct Stats {
     pub shots: u64,
     /// Projectiles that hit something, left the map or ran out of reach.
     pub shots_done: u64,
+    /// Units each player has lost; they sum to `died`.
+    pub lost: [u64; MAX_PLAYERS],
 }
 
 /// Wall-clock time spent in each part of the last tick. Not part of the
@@ -1359,6 +1361,7 @@ impl Sim {
         }
         self.units.remove(unit);
         self.stats.died += 1;
+        self.stats.lost[usize::from(owner)] += 1;
     }
 
     /// After deaths and structure removals: clears every reference to
@@ -1696,6 +1699,9 @@ impl Sim {
         h.write_u64(self.stats.produced);
         h.write_u64(self.stats.shots);
         h.write_u64(self.stats.shots_done);
+        for &n in &self.stats.lost {
+            h.write_u64(n);
+        }
         h.write_u64(self.events.len() as u64);
         self.units.hash_into(&mut h);
         self.structures.hash_into(&mut h);
@@ -1800,6 +1806,9 @@ impl Sim {
                 self.stats.spawned,
                 self.stats.died
             ));
+        }
+        if self.stats.lost.iter().sum::<u64>() != self.stats.died {
+            return Err(format!("losses do not sum to deaths: {:?}", self.stats));
         }
         if self.wrecks.len() as u64 != self.stats.wrecks_created - self.stats.wrecks_removed {
             return Err(format!(

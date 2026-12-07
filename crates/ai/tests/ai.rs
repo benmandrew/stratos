@@ -240,6 +240,7 @@ fn saved_ai_matches_continue_identically() {
             Controller::Ai { level: 1 },
             Controller::Ai { level: 2 },
         ],
+        client: Vec::new(),
     };
     let bytes = b.save(&info);
     let (mut c, back) = Sim::load(&bytes, None).unwrap();
