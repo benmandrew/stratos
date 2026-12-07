@@ -58,6 +58,7 @@ The user makes the game-design decisions recorded here.
 - **Sound.** Procedurally generated sounds for shots, explosions, alerts and order acknowledgements.
 - **Crash damage.** An aircraft that falls deals a small blast where it lands, to units of every side, scaled by the aircraft's size.
 - **Not adopted.** Fire states and a minimap.
+- **Long-range artillery fire.** The long-range gun fires at 45°, so its shells climb to a quarter of the distance and drop onto their targets: 13 s of flight at 800 m and 49 s at 12 km. It picks the nearest enemy structure in range, armed or not, and a unit only when no structure is in range. Mobile artillery keeps its lower arc.
 - **Artillery blasts.** An artillery shell's blast is wider than the spacing of a formation, so one shell hurts several massed units. Every enemy in the blast takes full damage, so shells hit less hard than a narrow blast would need to. Each blast shows a flash over the ground it covers, a ring of dust and a scorch that fades.
 
 ## Provisional

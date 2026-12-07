@@ -680,3 +680,62 @@ fn long_range_artillery_reaches_12_km_on_radar() {
     assert!((at - target_at).length() < 800.0, "{at:?}");
     assert!(s.sim.structures().dense_index(gun).is_some());
 }
+
+/// Long-range artillery fires on a high arc, and picks structures before
+/// units: with only the enemy commander in range it shells the commander,
+/// and once an enemy structure appears it turns to the structure, though
+/// the commander is nearer.
+#[test]
+fn long_range_artillery_lobs_shells_at_structures_first() {
+    let lra = S::ARTILLERY_T3.def().weapons[0];
+    let mut s = Scene::new(10, 1);
+    s.spawn(0, U::COMMANDER, p(300.0, 300.0));
+    let commander_at = p(3_000.0, 500.0);
+    s.spawn(1, U::COMMANDER, commander_at);
+    s.place(0, S::ENERGY_GENERATOR_T3, p(400.0, 700.0));
+    s.place(0, S::RADAR_T3, p(4_000.0, 300.0));
+    let gun_at = p(500.0, 500.0);
+    s.place(0, S::ARTILLERY_T3, gun_at);
+
+    // Runs until the gun's next shell lands, and returns where it landed
+    // and the highest point of its flight. Places `then` once the shell is
+    // in the air.
+    let next_shell = |s: &mut Scene, mut then: Option<(S, Vec2)>| {
+        let mut peak = 0.0f32;
+        for _ in 0..90 * TICK_RATE_HZ {
+            s.tick();
+            if let Some(i) = s
+                .sim
+                .impacts()
+                .iter()
+                .find(|i| i.radius == lra.damage_radius)
+            {
+                return (i.pos.xy(), peak);
+            }
+            // The oldest shell; the next may be climbing before it lands.
+            let pr = s.sim.projectiles();
+            let shells = (0..pr.len()).filter(|&k| pr.owners()[k] == 0);
+            let oldest = shells.max_by_key(|&k| pr.ages()[k]);
+            if let Some(z) = oldest.map(|k| pr.positions()[k].z) {
+                peak = peak.max(z);
+                if let Some((t, at)) = then.take() {
+                    s.place(1, t, at);
+                }
+            }
+        }
+        panic!("no shell landed");
+    };
+
+    let factory_at = p(8_000.0, 500.0);
+    let (at, peak) = next_shell(&mut s, Some((S::LAND_FACTORY_T1, factory_at)));
+    assert!((at - commander_at).length() < 150.0, "{at:?}");
+    // A 45-degree shell climbs to a quarter of the distance.
+    let d = (commander_at - gun_at).length();
+    assert!(peak > 0.2 * d && peak < 0.3 * d, "peak {peak} over {d} m");
+
+    // The shell fired after the factory appeared falls on the factory.
+    let (at, peak) = next_shell(&mut s, None);
+    assert!((at - factory_at).length() < 200.0, "{at:?}");
+    let d = (factory_at - gun_at).length();
+    assert!(peak > 0.2 * d && peak < 0.3 * d, "peak {peak} over {d} m");
+}

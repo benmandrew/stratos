@@ -58,8 +58,9 @@ pub enum WeaponKind {
     /// A straight, fast projectile with no drop. Leads a moving target
     /// linearly, and an aircraft along its turn.
     Direct,
-    /// A shell on an analytic gravity arc, the low solution, leading a
-    /// moving target linearly. Usually with area damage.
+    /// A shell on an analytic gravity arc, leading a moving target
+    /// linearly: the low solution at `speed`, or at a fixed
+    /// [`Weapon::elevation`]. Usually with area damage.
     Ballistic,
     /// A missile that steers towards its target at up to `turn_rate`
     /// radians per second, and flies straight on if the target dies.
@@ -96,6 +97,16 @@ pub struct Weapon {
     pub speed: f32,
     /// Largest angular error of a shot, in radians.
     pub spread: f32,
+    /// Launch angle of a ballistic shell above the horizontal, in
+    /// radians. Zero takes the low arc at `speed`. Otherwise every shell
+    /// leaves at this angle, with the speed that lands it on the target,
+    /// and falls back to the low arc at `speed` when the target stands
+    /// too high for the angle.
+    pub elevation: f32,
+    /// Whether the weapon picks the nearest enemy structure, armed or
+    /// not, before any unit: long-range artillery, whose scatter wastes
+    /// its shells on single units.
+    pub structures_first: bool,
     pub targets: Targets,
 }
 
@@ -334,6 +345,8 @@ pub(crate) const fn weapon(name: &'static str, kind: WeaponKind, targets: Target
         damage_radius: 0.0,
         speed: 0.0,
         spread: 0.0,
+        elevation: 0.0,
+        structures_first: false,
         targets,
     }
 }

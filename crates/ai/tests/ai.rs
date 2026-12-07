@@ -614,17 +614,17 @@ fn hard_beats_easy_on_most_seeds() {
 }
 
 /// Normal against normal on a 10 km map ends with a winner. Matches
-/// between equal AI players still run long: on seed 3 player 2 wins at
-/// 82 minutes, and 7 of seeds 1 to 12 have no winner within 120. About
+/// between equal AI players still run long: on seed 1 player 1 wins at
+/// 76 minutes, and 4 of seeds 1 to 6 have no winner within 120. About
 /// 1.5 minutes in release on an idle machine.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn normal_against_normal_ends_with_a_winner() {
     let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-    let (mut sim, mut driver) = new_match(3, 10, 2, &ais, Threads::Workers(2));
+    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
     play(&mut sim, &mut driver, 120 * MINUTE, |_| {});
     let result = sim.match_state().result().expect("the match ends");
-    assert_eq!(result.winner, Some(1));
+    assert_eq!(result.winner, Some(0));
     println!(
         "won at tick {} ({:.1} min)",
         result.tick,

@@ -280,8 +280,10 @@ const SAM_TURRET: Weapon = Weapon {
 };
 
 /// Long-range artillery: a slow, inaccurate shell that reaches across a
-/// 20 km map from behind the lines. At 12 km the spread scatters shells
-/// over about 50 m, so it hits bases and clumps, not single units.
+/// 20 km map from behind the lines. It fires at 45 degrees, so shells
+/// drop onto their targets from a quarter of the distance up, and at
+/// 12 km the spread scatters them about 70 m to either side. It picks
+/// structures before units.
 const LONG_RANGE_GUN: Weapon = Weapon {
     range: 12_000.0,
     min_range: 800.0,
@@ -290,6 +292,8 @@ const LONG_RANGE_GUN: Weapon = Weapon {
     damage_radius: 30.0,
     speed: 360.0,
     spread: 0.004,
+    elevation: std::f32::consts::FRAC_PI_4,
+    structures_first: true,
     ..weapon("long-range gun", WeaponKind::Ballistic, Targets::LAND)
 };
 

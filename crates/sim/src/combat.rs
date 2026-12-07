@@ -23,7 +23,8 @@
 //! footprint; shots hit the box, and ranges are measured to its nearest
 //! point. Weapons prefer threats: the nearest enemy unit or armed
 //! structure, and only when none is in range the nearest other
-//! structure.
+//! structure. Long-range artillery instead takes the nearest structure,
+//! armed or not, and a unit only when no structure is in range.
 //!
 //! Enemy shield bubbles that are up stand in the way of every shot: a
 //! shot, ray or beam that meets one from outside ends on its surface and
@@ -701,6 +702,32 @@ pub fn ballistic_velocity(from: Vec3, to: Vec3, speed: f32) -> Option<(Vec3, f32
     Some((vel, d / (speed * cos)))
 }
 
+/// The launch velocity of a shell fired at `elevation` radians above the
+/// horizontal from `from` that lands on `to` under gravity, and its flight
+/// time. `None` if `to` is within a metre horizontally, or so high that a
+/// shell at this angle passes below it.
+pub fn lofted_velocity(from: Vec3, to: Vec3, elevation: f32) -> Option<(Vec3, f32)> {
+    let flat = (to - from).xy();
+    let d = flat.length();
+    if d < 1.0 {
+        return None;
+    }
+    let (sin, cos) = (libm::sinf(elevation), libm::cosf(elevation));
+    if cos <= 0.0 {
+        return None;
+    }
+    // Height the shell would gain over `d` without gravity, above `to`;
+    // gravity takes exactly this back.
+    let rise = d * sin / cos - (to.z - from.z);
+    if rise <= 0.0 {
+        return None;
+    }
+    let time = (2.0 * rise / GRAVITY).sqrt();
+    let speed = d / (cos * time);
+    let dir = flat / d;
+    Some((Vec3::new(dir.x * cos, dir.y * cos, sin) * speed, time))
+}
+
 /// Bends a direction by up to `spread` radians, using two random numbers in
 /// `[0, 1)` packed in `r`.
 pub fn apply_spread(dir: Vec3, spread: f32, r: u64) -> Vec3 {
@@ -1007,10 +1034,16 @@ fn acquire(
             engaged |= ws.target.is_some();
             continue;
         }
+        // A weapon that puts structures first looks again on scan ticks
+        // while it holds a unit, in case a structure has come in range.
         let kept = ws
             .target
             .and_then(|h| world.resolve_target(h))
-            .is_some_and(|r| valid(w, r) && (!scan(w) || clear(w, r)));
+            .is_some_and(|r| {
+                valid(w, r)
+                    && (!scan(w)
+                        || (clear(w, r) && !(w.structures_first && matches!(r, Row::Unit(_)))))
+            });
         if !kept {
             ws.target = None;
             if scan(w) {
@@ -1085,15 +1118,44 @@ impl Nearest {
 /// The best target `w` can hit from `me` for player `mine`: the nearest
 /// enemy unit or armed structure it may engage, by distance and then
 /// entity ID; if there is none in range, the nearest other enemy
-/// structure. A weapon that needs a line of fire takes the first of the
+/// structure. A weapon that puts structures first takes the nearest
+/// enemy structure, armed or not, and searches units only if it finds
+/// none. A weapon that needs a line of fire takes the first of the
 /// [`LINE_CANDIDATES`] nearest candidates it has one to, or none.
 fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Target> {
     let line = w.needs_line_of_fire();
     let cap = if line { LINE_CANDIDATES } else { 1 };
     let grid = world.grid;
-    let mut units = Nearest::new(cap);
     let r2 = w.range * w.range;
     let min2 = w.min_range * w.min_range;
+    // Armed structures compete with units; unarmed ones only win when
+    // nothing armed is in range, unless the weapon puts structures first.
+    let mut structures = Nearest::new(cap);
+    if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
+        world.st.grid.for_each_near_by_row(me.xy(), w.range, |j| {
+            if world.st.owner[j] == mine {
+                return;
+            }
+            let d2 = world.st.dist2(j, me);
+            if d2 > r2 || d2 < min2 {
+                return;
+            }
+            if !engages(w, world.intel.footprint_flags(mine, world.st.footprint[j])) {
+                return;
+            }
+            let last = !w.structures_first && !world.st.armed(j);
+            structures.offer((u8::from(last), d2, world.st.id[j]), Row::Structure(j));
+        });
+    }
+    if w.structures_first {
+        for &(_, row) in structures.as_slice() {
+            if !line || world.line_of_fire(me, row) {
+                return Some(world.row_target(row));
+            }
+        }
+        structures = Nearest::new(cap);
+    }
+    let mut units = Nearest::new(cap);
     for layer in [Layer::Land, Layer::Air] {
         if !w.targets.hits(layer) {
             continue;
@@ -1119,25 +1181,6 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
             }
             units.offer((0, d2, world.id[row]), Row::Unit(row));
             units.bound(r2)
-        });
-    }
-    // Armed structures compete with units; unarmed ones only win when
-    // nothing armed is in range.
-    let mut structures = Nearest::new(cap);
-    if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
-        world.st.grid.for_each_near_by_row(me.xy(), w.range, |j| {
-            if world.st.owner[j] == mine {
-                return;
-            }
-            let d2 = world.st.dist2(j, me);
-            if d2 > r2 || d2 < min2 {
-                return;
-            }
-            if !engages(w, world.intel.footprint_flags(mine, world.st.footprint[j])) {
-                return;
-            }
-            let key = (u8::from(!world.st.armed(j)), d2, world.st.id[j]);
-            structures.offer(key, Row::Structure(j));
         });
     }
     // Merge the two lists in key order and take the first candidate with
@@ -1260,7 +1303,10 @@ fn fire(
                 let mut at = aim;
                 let mut vel = None;
                 for _ in 0..2 {
-                    vel = ballistic_velocity(me, at, w.speed);
+                    vel = (w.elevation > 0.0)
+                        .then(|| lofted_velocity(me, at, w.elevation))
+                        .flatten()
+                        .or_else(|| ballistic_velocity(me, at, w.speed));
                     if let Some((_, time)) = vel {
                         at = aim + Vec3::new(v.x, v.y, 0.0) * time;
                     }
@@ -1366,6 +1412,43 @@ pub(crate) fn handle_of_row(slot: &[u32], slots: &SlotTable, row: usize) -> Unit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shell from [`lofted_velocity`] leaves at its elevation and passes
+    /// through the aim point at the flight time it returns, uphill and
+    /// downhill, and a target too high for the angle has no solution.
+    #[test]
+    fn lofted_path_meets_the_aim_point() {
+        let from = Vec3::new(0.0, 0.0, 2.0);
+        let up = std::f32::consts::FRAC_PI_4;
+        for to in [
+            Vec3::new(900.0, 100.0, 2.0),
+            Vec3::new(-4_000.0, 500.0, 600.0),
+            Vec3::new(800.0, -11_900.0, -900.0),
+        ] {
+            let (vel, time) = lofted_velocity(from, to, up).unwrap();
+            let angle = libm::atan2f(vel.z, vel.xy().length());
+            assert!((angle - up).abs() < 1e-5, "{angle}");
+            let at = from + vel * time - Vec3::new(0.0, 0.0, 0.5 * GRAVITY * time * time);
+            assert!((at - to).length() < 0.5, "{at:?}");
+        }
+        assert!(lofted_velocity(from, Vec3::new(500.0, 0.0, 600.0), up).is_none());
+        assert!(lofted_velocity(from, from + Vec3::new(0.0, 0.0, 50.0), up).is_none());
+    }
+
+    /// Long-range shells land before their lifetime ends, even at full
+    /// range onto ground a kilometre below the gun.
+    #[test]
+    fn long_range_shells_land_within_their_lifetime() {
+        use crate::projectiles::lifetime_ticks;
+        let w = &StructureTypeId::ARTILLERY_T3.def().weapons[0];
+        assert!(w.elevation > 0.0 && w.structures_first);
+        let to = Vec3::new(w.range, 0.0, -1_024.0);
+        let (_, time) = lofted_velocity(Vec3::ZERO, to, w.elevation).unwrap();
+        assert!(
+            time / TICK_SECONDS < f32::from(lifetime_ticks(w)),
+            "{time} s"
+        );
+    }
 
     /// The analytic shell path from [`ballistic_velocity`] passes through
     /// the aim point at the flight time it returns, uphill and downhill.

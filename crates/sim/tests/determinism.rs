@@ -436,9 +436,20 @@ fn run(seed: u64) -> Vec<u64> {
     assert_eq!((e.units, e.structures), (0, 0));
     assert!(m.standing().count() >= 2);
     assert!(m.result().is_none());
-    // Shields and long-range guns stood in the bases.
+    // Shields and long-range guns stood in the bases, and the guns, which
+    // shell structures first, wore shields down.
     let st = sim.structures();
-    assert!((0..st.len()).any(|j| st.shields()[j].is_up()));
+    let pool = StructureTypeId::SHIELD_GENERATOR
+        .def()
+        .shield
+        .unwrap()
+        .health;
+    let shields: Vec<_> = (0..st.len())
+        .filter(|&j| st.types()[j] == StructureTypeId::SHIELD_GENERATOR)
+        .map(|j| st.shields()[j])
+        .collect();
+    assert!(!shields.is_empty(), "no shield generator");
+    assert!(shields.iter().any(|s| s.hp < pool), "{shields:?}");
     assert!(
         (0..st.len()).any(|j| st.types()[j] == StructureTypeId::ARTILLERY_T3),
         "no long-range gun"

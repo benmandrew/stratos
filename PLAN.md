@@ -136,6 +136,7 @@ The weaknesses logged below, most visible first.
 - [x] Transports: load, unload and ferry routes.
 - [x] Crash damage: a falling aircraft deals a small blast where it lands.
 - [x] Interface cleanup: a shorter top bar with a frame-rate counter, a debug HUD with summary and detail modes, plainer build and factory buttons, and click hints.
+- [x] Long-range artillery fires almost flat at short range, and at units before structures. It now fires at 45° and picks structures first. Normal against normal on a 10 km map ends within 120 minutes on 2 of seeds 1 to 6 (seed 1 at 76 minutes, seed 2 at 111), against 3 before (seeds 2, 3 and 4, at 107, 82 and 97).
 
 The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; transports. Wave 4: demo tuning; AI transports. Wave 5: crash damage. A background `caffeinate -ims` keeps the machine awake until M12 is merged; stop it then.
 
