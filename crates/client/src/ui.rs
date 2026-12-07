@@ -18,6 +18,11 @@
 //!   right-click removes one. Repeat, Group, Upgrade and Clear act on the
 //!   selected factories. Other structures that upgrade, such as
 //!   extractors, get an Upgrade button.
+//! - Hovering a build or factory button shows the type's stats: health,
+//!   speed, weapons with range and damage per second, cost and build
+//!   time. The selection panel shows them for a selection of one type.
+//! - In play, the row that names the opponents also shows the idle
+//!   engineers, the match clock, the game speed and a paused marker.
 
 use std::fmt::Write;
 
@@ -55,7 +60,11 @@ impl Plugin for UiPlugin {
         app.init_resource::<Placing>()
             .init_resource::<UiPointer>()
             .init_resource::<PanelKey>()
-            .add_systems(Startup, (spawn_top_bar, spawn_panels, spawn_ghost))
+            .add_systems(
+                Startup,
+                (spawn_top_bar, spawn_panels, spawn_ghost, spawn_tooltip),
+            )
+            .add_systems(Update, show_tooltip)
             .add_systems(PostStartup, preplace)
             .add_systems(
                 Update,
@@ -69,6 +78,7 @@ impl Plugin for UiPlugin {
                 (
                     update_top_bar,
                     update_opponents,
+                    update_clock,
                     update_selection_panel,
                     (rebuild_command_panel, update_command_panel).chain(),
                     draw_ghost,
@@ -151,6 +161,23 @@ enum Eco {
 /// control.
 #[derive(Component)]
 struct Opponent(u8);
+
+/// The match clock, speed and paused marker, at the end of the opponents
+/// row.
+#[derive(Component)]
+struct Clock;
+
+/// The idle engineer count, beside the clock.
+#[derive(Component)]
+struct IdleCount;
+
+/// The stats box shown while the pointer is over a build or factory
+/// button.
+#[derive(Component)]
+struct Tooltip;
+
+#[derive(Component)]
+struct TooltipText;
 
 /// Factory panel parts updated every frame.
 #[derive(Component)]
@@ -298,6 +325,24 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                             Opponent(q),
                         ));
                     }
+                    row.spawn(Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    });
+                    row.spawn((
+                        Text::default(),
+                        font(13.0),
+                        TextColor(DIM),
+                        TextLayout::no_wrap(),
+                        IdleCount,
+                    ));
+                    row.spawn((
+                        Text::default(),
+                        font(14.0),
+                        TextColor(BRIGHT),
+                        TextLayout::no_wrap(),
+                        Clock,
+                    ));
                 });
             }
         });
@@ -319,6 +364,50 @@ fn update_opponents(game: Res<Game>, mut text: Query<(&mut Text, &Opponent)>) {
         };
         set(&mut t, format!("{} {who}", crate::view::player_name(q)));
     }
+}
+
+/// The clock, speed and paused marker, and the idle engineer count,
+/// highlighted while any engineer is idle.
+fn update_clock(
+    game: Res<Game>,
+    virt: Res<Time<Virtual>>,
+    idle: Res<crate::controls::IdleEngineers>,
+    mut clock: Query<&mut Text, (With<Clock>, Without<IdleCount>)>,
+    mut count: Query<(&mut Text, &mut TextColor), With<IdleCount>>,
+) {
+    for mut t in &mut clock {
+        set(
+            &mut t,
+            clock_text(
+                game.sim.current_tick(),
+                virt.relative_speed(),
+                virt.is_paused(),
+            ),
+        );
+    }
+    for (mut t, mut colour) in &mut count {
+        let n = idle.ids.len();
+        set(&mut t, format!("{n} idle engineers (comma)"));
+        let c = if n > 0 { ENERGY } else { DIM };
+        if colour.0 != c {
+            colour.0 = c;
+        }
+    }
+}
+
+/// The match clock at `tick`, the speed, and whether paused.
+pub fn clock_text(tick: u32, speed: f32, paused: bool) -> String {
+    let secs = tick / sim::TICK_RATE_HZ;
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let time = if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    };
+    format!(
+        "{time}   speed {speed}x{}",
+        if paused { "   PAUSED" } else { "" }
+    )
 }
 
 fn spawn_panels(mut commands: Commands) {
@@ -385,6 +474,222 @@ fn spawn_ghost(
         Visibility::Hidden,
     ));
     commands.insert_resource(materials);
+}
+
+fn spawn_tooltip(mut commands: Commands) {
+    commands.spawn((
+        Tooltip,
+        Visibility::Hidden,
+        Node {
+            position_type: PositionType::Absolute,
+            max_width: px(TOOLTIP_PX),
+            padding: UiRect::all(px(8)),
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        BackgroundColor(Color::srgb(0.03, 0.04, 0.06)),
+        BorderColor::all(Color::srgb(0.3, 0.34, 0.4)),
+        GlobalZIndex(10),
+        children![(Text::default(), font(13.0), TextColor(BRIGHT), TooltipText)],
+    ));
+}
+
+/// Width of the stats box at most, in pixels.
+const TOOLTIP_PX: f32 = 360.0;
+
+/// While the pointer is over a build or factory button, shows that
+/// type's stats above it. With `--tooltip`, shows a type's stats over the
+/// command panel from the start.
+fn show_tooltip(
+    window: Query<&Window, With<PrimaryWindow>>,
+    options: Res<Options>,
+    buttons: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility, &Action)>,
+    tip: Single<(&mut Node, &mut Visibility), With<Tooltip>>,
+    mut text: Single<&mut Text, With<TooltipText>>,
+) {
+    let (mut node, mut visibility) = tip.into_inner();
+    let hovered = window.single().ok().and_then(|w| {
+        let cursor = w.physical_cursor_position()?;
+        let logical = w.cursor_position()?;
+        buttons
+            .iter()
+            .find(|(n, t, vis, _)| vis.get() && n.contains_point(**t, cursor))
+            .map(|(_, _, _, a)| (*a, logical, w.size()))
+    });
+    let (stats, at, size) = match hovered {
+        Some((Action::Build(t), at, size)) => (structure_stats(t), at, size),
+        Some((Action::Queue(t), at, size)) => (unit_stats(t), at, size),
+        _ => match options.tooltip {
+            Some(t) => (
+                t.stats(),
+                Vec2::new(360.0, crate::VIEW_SIZE.y as f32 - 170.0),
+                crate::VIEW_SIZE.as_vec2(),
+            ),
+            None => {
+                if *visibility != Visibility::Hidden {
+                    *visibility = Visibility::Hidden;
+                }
+                return;
+            }
+        },
+    };
+    if text.0 != stats {
+        text.0 = stats;
+    }
+    let left = px(at.x.clamp(0.0, (size.x - TOOLTIP_PX).max(0.0)));
+    let bottom = px(size.y - at.y + 14.0);
+    if node.left != left || node.bottom != bottom {
+        node.left = left;
+        node.bottom = bottom;
+    }
+    if *visibility != Visibility::Inherited {
+        *visibility = Visibility::Inherited;
+    }
+}
+
+/// A type whose stats `--tooltip` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipType {
+    Unit(UnitTypeId),
+    Structure(StructureTypeId),
+}
+
+impl TipType {
+    /// A unit or structure type by its name in lower case with dashes,
+    /// such as `light-tank` or `t1-land-factory`.
+    pub fn parse(slug: &str) -> Option<Self> {
+        let matches = |name: &str| name.replace(' ', "-").eq_ignore_ascii_case(slug);
+        UnitTypeId::roster()
+            .chain([UnitTypeId::COMMANDER])
+            .find(|t| matches(t.def().name))
+            .map(Self::Unit)
+            .or_else(|| {
+                StructureTypeId::buildable()
+                    .find(|t| matches(t.def().name))
+                    .map(Self::Structure)
+            })
+    }
+
+    fn stats(self) -> String {
+        match self {
+            Self::Unit(t) => unit_stats(t),
+            Self::Structure(t) => structure_stats(t),
+        }
+    }
+}
+
+/// A name with its first letter in capitals.
+fn capitalised(name: &str) -> String {
+    let mut c = name.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// One line per weapon: its range, damage per second, what it hits and
+/// any blast.
+fn weapon_lines(s: &mut String, weapons: &[sim::Weapon]) {
+    for w in weapons {
+        let _ = write!(s, "\n{}: {:.0} m, {:.0} dps", w.name, w.range, w.dps());
+        if w.min_range > 0.0 {
+            let _ = write!(s, ", from {:.0} m", w.min_range);
+        }
+        if w.targets == sim::Targets::AIR {
+            s.push_str(", air only");
+        } else if w.targets == sim::Targets::BOTH {
+            s.push_str(", ground and air");
+        }
+        if w.damage_radius > 0.0 {
+            let _ = write!(s, ", {:.0} m blast", w.damage_radius);
+        }
+    }
+}
+
+/// A unit type's name and stats: health, speed, sight, weapons, build
+/// rate, cost and build time.
+pub fn unit_stats(t: UnitTypeId) -> String {
+    let d = t.def();
+    format!(
+        "{} (T{}){}",
+        capitalised(d.name),
+        d.tier,
+        unit_stat_lines(t)
+    )
+}
+
+/// [`unit_stats`] without the name, each line after a line break.
+pub fn unit_stat_lines(t: UnitTypeId) -> String {
+    let d = t.def();
+    let mut s = String::new();
+    let _ = write!(
+        s,
+        "\nhealth {:.0}   speed {:.0} m/s   vision {:.0} m",
+        d.health, d.max_speed, d.vision
+    );
+    if d.radar > 0.0 {
+        let _ = write!(s, "   radar {:.0} m", d.radar);
+    }
+    weapon_lines(&mut s, d.weapons);
+    if d.is_engineer() {
+        let _ = write!(s, "\nbuilds at {}x a T1 engineer", d.build_rate);
+    }
+    if d.buildable {
+        let _ = write!(
+            s,
+            "\ncost {:.0} mass, {:.0} energy\nbuild time {:.0} s at a T{} factory",
+            d.mass, d.energy, d.build_time, d.tier
+        );
+    }
+    s
+}
+
+/// A structure type's name and stats: health, cost, build time, what it
+/// produces or stores, weapons, shield, sight and upkeep.
+pub fn structure_stats(t: StructureTypeId) -> String {
+    let d = t.def();
+    let mut s = format!("{} (T{})", capitalised(d.name), d.tier);
+    let _ = write!(
+        s,
+        "\nhealth {:.0}\ncost {:.0} mass, {:.0} energy",
+        d.health, d.mass, d.energy
+    );
+    if d.work > 0.0 {
+        let _ = write!(s, "\nbuild time {:.0} s for one T1 engineer", d.work);
+    }
+    if d.mass_income > 0.0 || d.energy_income > 0.0 {
+        let _ = write!(
+            s,
+            "\nproduces {} mass/s, {} energy/s",
+            d.mass_income, d.energy_income
+        );
+    }
+    if d.mass_storage > 0.0 || d.energy_storage > 0.0 {
+        let _ = write!(
+            s,
+            "\nstores {:.0} mass, {:.0} energy",
+            d.mass_storage, d.energy_storage
+        );
+    }
+    weapon_lines(&mut s, d.weapons);
+    if let Some(sh) = d.shield {
+        let _ = write!(
+            s,
+            "\nshield {:.0} m, {:.0} health, {:.0}/s regeneration",
+            sh.radius, sh.health, sh.regen
+        );
+    }
+    if d.radar > 0.0 {
+        let _ = write!(s, "\nradar {:.0} m", d.radar);
+    }
+    if d.vision > 0.0 {
+        let _ = write!(s, "\nvision {:.0} m", d.vision);
+    }
+    if d.energy_upkeep > 0.0 {
+        let _ = write!(s, "\nupkeep {:.0} energy/s", d.energy_upkeep);
+    }
+    if let Some(next) = d.upgrade_to {
+        let _ = write!(s, "\nupgrades to {}", next.def().name);
+    }
+    s
 }
 
 /// `--ghost`: starts placing a structure, with its ghost on the first
@@ -569,6 +874,7 @@ fn place_structure(
     mut selection: ResMut<Selection>,
     mut game: ResMut<Game>,
     control: Res<Control>,
+    mut events: MessageWriter<crate::feedback::OrderEvent>,
 ) {
     let Some(stype) = placing.stype else {
         return;
@@ -618,17 +924,14 @@ fn place_structure(
     if game.sim.check_site(player, stype, pos).is_none() {
         return;
     }
-    send(
-        &mut game,
-        &mut selection,
-        player,
-        CommandKind::Build {
-            units: builders,
-            structure_type: stype,
-            pos,
-            queue: shift,
-        },
-    );
+    let kind = CommandKind::Build {
+        units: builders,
+        structure_type: stype,
+        pos,
+        queue: shift,
+    };
+    events.write_batch(crate::feedback::OrderEvent::for_command(player, &kind, pos));
+    send(&mut game, &mut selection, player, kind);
     if !shift {
         placing.stype = None;
     }
@@ -818,7 +1121,7 @@ fn update_selection_panel(
     let structures = game.sim.structures();
     let srows = selection.structure_rows(&game);
     if rows.is_empty() && srows.is_empty() {
-        s.push_str("Nothing selected.\nLeft-click or drag to select.");
+        s.push_str("Nothing selected.\nLeft-click or drag to select.\n? lists the keys.");
         return;
     }
     if !rows.is_empty() {
@@ -852,6 +1155,11 @@ fn update_selection_panel(
             .count();
         if engineers > 0 {
             let _ = write!(s, "{engineers} engineers, {working} working");
+        }
+        if listed == 1
+            && let Some(k) = counts.iter().position(|&n| n > 0)
+        {
+            s.push_str(&unit_stat_lines(UnitTypeId(k as u8)));
         }
         return;
     }
@@ -1292,6 +1600,57 @@ fn update_command_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_shows_time_speed_and_pause() {
+        assert_eq!(clock_text(0, 1.0, false), "0:00   speed 1x");
+        assert_eq!(clock_text(6_015, 0.5, false), "10:01   speed 0.5x");
+        assert_eq!(clock_text(36_000 + 610, 8.0, true), "1:01:01   speed 8x   PAUSED");
+    }
+
+    #[test]
+    fn tooltips_name_types_by_slug() {
+        assert_eq!(
+            TipType::parse("light-tank"),
+            Some(TipType::Unit(UnitTypeId::LIGHT_TANK))
+        );
+        assert_eq!(
+            TipType::parse("T1-Mass-Extractor"),
+            Some(TipType::Structure(StructureTypeId::MASS_EXTRACTOR_T1))
+        );
+        assert_eq!(TipType::parse("battleship"), None);
+    }
+
+    #[test]
+    fn stats_list_what_matters() {
+        let tank = UnitTypeId::LIGHT_TANK.def();
+        let s = unit_stats(UnitTypeId::LIGHT_TANK);
+        let w = &tank.weapons[0];
+        for part in [
+            format!("(T{})", tank.tier),
+            format!("health {:.0}", tank.health),
+            format!("speed {:.0} m/s", tank.max_speed),
+            format!("{}: {:.0} m, {:.0} dps", w.name, w.range, w.dps()),
+            format!("cost {:.0} mass, {:.0} energy", tank.mass, tank.energy),
+            format!("build time {:.0} s", tank.build_time),
+        ] {
+            assert!(s.contains(&part), "{part:?} missing from {s:?}");
+        }
+        assert!(s.starts_with(|c: char| c.is_uppercase()));
+        // Anti-air says so.
+        assert!(unit_stats(UnitTypeId::MOBILE_AA).contains("air only"));
+        // The commander has no cost or build time.
+        assert!(!unit_stats(UnitTypeId::COMMANDER).contains("cost"));
+        for t in StructureTypeId::buildable() {
+            let d = t.def();
+            let s = structure_stats(t);
+            assert!(s.contains(&format!("health {:.0}", d.health)), "{s}");
+            assert!(s.contains("build time"), "{s}");
+            if let Some(w) = d.weapons.first() {
+                assert!(s.contains(&format!("{:.0} dps", w.dps())), "{s}");
+            }
+        }
+    }
 
     #[test]
     fn amounts_are_compact() {

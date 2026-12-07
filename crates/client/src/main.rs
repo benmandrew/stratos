@@ -12,7 +12,9 @@ use workspace_hack as _;
 
 mod battle;
 mod camera;
+mod controls;
 mod demo;
+mod feedback;
 mod frame;
 mod frame_bench;
 mod fx;
@@ -22,6 +24,7 @@ mod icons;
 mod instancing;
 mod intel;
 mod link;
+mod markers;
 mod models;
 mod overlay;
 mod recording;
@@ -137,6 +140,14 @@ pub struct Options {
     pub frame_bench_live: bool,
     /// Flip the zoom this many times while the frame bench measures.
     pub zoom_bench: Option<u32>,
+    /// Start with the key help shown.
+    pub show_keys: bool,
+    /// Show this type's stats over the command panel, as when hovering
+    /// its button.
+    pub tooltip: Option<ui::TipType>,
+    /// Keep showing a marker of each order kind and an alert round the
+    /// centre of the view.
+    pub show_markers: bool,
 }
 
 /// A skirmish's setup.
@@ -184,7 +195,8 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
               [--focus base|hotspot] [--distance METRES] [--select METRES]
               [--select-engineers] [--select-factories] [--select-radar]
               [--ghost TYPE] [--no-hud] [--viewpoint all|1|2] [--coverage]
-              [--overlay LIST] [--screenshot PATH]
+              [--overlay LIST] [--screenshot PATH] [--show-keys]
+              [--tooltip TYPE] [--show-markers]
               [--record PATH | --no-record] [--load PATH]
        client --replay PATH [--start-tick N] [view options]
        client --headless N [--record PATH] [--save PATH]
@@ -237,6 +249,12 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
   --overlay LIST     Start with debug overlays on: a comma-separated list
                      of blocked, sectors and flow, or all. F1, F2 and F3
                      toggle them while running.
+  --show-keys        Start with the key help shown (? toggles it).
+  --tooltip TYPE     Show a type's stats, as when hovering its button: a
+                     unit such as light-tank or a structure such as
+                     t1-land-factory.
+  --show-markers     Keep showing a marker of each kind of order and an
+                     alert round the centre of the view, for screenshots.
   --screenshot PATH  Render offscreen, with no window, and save the view to
                      PATH as a PNG a few frames after start, then exit.
                      Works while the display is locked or asleep.
@@ -316,6 +334,9 @@ impl Options {
             frame_bench: None,
             frame_bench_live: false,
             zoom_bench: None,
+            show_keys: false,
+            tooltip: None,
+            show_markers: false,
         };
         let mut no_record = false;
         let mut skirmish = false;
@@ -367,6 +388,13 @@ impl Options {
                     o.distance = v.parse().map_err(|_| format!("bad distance: {v}"))?;
                 }
                 "--select-engineers" => o.select_engineers = true,
+                "--show-keys" => o.show_keys = true,
+                "--show-markers" => o.show_markers = true,
+                "--tooltip" => {
+                    let v = value()?;
+                    o.tooltip =
+                        Some(ui::TipType::parse(&v).ok_or_else(|| format!("unknown type: {v}"))?);
+                }
                 "--no-hud" => o.no_hud = true,
                 "--select-factories" => o.select_factories = true,
                 "--select-radar" => o.select_radar = true,
@@ -1220,6 +1248,11 @@ fn main() -> AppExit {
             fx::FxPlugin,
             ui::UiPlugin,
             intel::IntelPlugin,
+        ))
+        .add_plugins((
+            feedback::FeedbackPlugin,
+            controls::ControlsPlugin,
+            markers::MarkersPlugin,
         ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);

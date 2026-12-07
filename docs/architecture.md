@@ -178,3 +178,13 @@ A save is the full simulation state serialised to a binary file, with its state 
 - **Coordinates.** z is up. Headings are radians, counter-clockwise from +x.
 - **Terrain rendering.** Chunked quadtree level of detail (LOD), so the full map fits on screen at maximum zoom-out.
 - **Strategic zoom.** The camera zooms continuously. Past a set distance, units and structures switch to screen-space icons 16 logical pixels tall. Each icon is a flat mesh built in code (`client/src/icons.rs`) with three layers a thousandth of the icon's size apart along the view axis: a black outline, a white fill, and black markings and tier bars. The shader or material multiplies the vertex colour by the player's colour. Unit icons are one instanced batch per unit type, at most 144 vertices each. With 15,200 icons on screen (`client --gallery instanced --distance 2600 --frame-bench 600`) the mean frame takes 2.9 to 3.2 ms.
+
+## Controls and feedback
+
+[controls.md](controls.md) lists every key binding.
+
+- **Input.** Clicks and orders stay in `select.rs`, the interface in `ui.rs`, and other keys in `controls.rs`: stop and cancel, control groups, idle engineers, camera jumps, bookmarks and the key help. Control groups and bookmarks are client state, not saved.
+- **Messages.** Each order the viewer gives writes an `OrderEvent` (kind, player, ground point, count), one per kind of order in a click. Notices and alerts write `NoticeEvent` and `AlertEvent`. The order markers read them, and so can sound or anything else, with a `MessageReader`.
+- **Notices and alerts.** The simulation gives no events for finished structures, new units, upgrades or hits. After each tick, in the tick window, the client compares the player's own entities with the last tick it saw: a structure now complete has finished, a changed type is a done upgrade, a unit ID above the highest seen is a new unit, and a drop in health is a hit. The commander's health comes from the frame snapshot, the structures' from the game. Alerts of one kind come at most once per 8 s of game time. The text goes to the status line, where an alert holds for 3 s against lesser notices.
+- **Idle engineers.** Counted once per tick through `Sim::view_for`: engineers with no jobs whose position did not change in the last tick.
+- **Drawing.** Order markers and range rings read only the frame snapshot and are drawn every frame; engineer job queues and structure range rings read the game and are held gizmos. Selected units whose rings of one range would fall in one cell half that range across share one ring, and at most 48 are drawn, so a massed selection shows the outline of its reach.

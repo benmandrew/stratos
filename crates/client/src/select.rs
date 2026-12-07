@@ -25,6 +25,7 @@ use bevy::window::PrimaryWindow;
 use sim::{Command, CommandKind, Target};
 
 use crate::camera::{RtsCamera, ground_at};
+use crate::feedback::OrderEvent;
 use crate::frame::Frame;
 use crate::intel::Viewpoint;
 use crate::ui::{Control, Placing, UiInput, UiPointer};
@@ -35,6 +36,9 @@ use crate::{Game, Options, to_world};
 const DRAG_PX: f32 = 5.0;
 /// A click selects the nearest unit within this distance, in pixels.
 const CLICK_PX: f32 = 14.0;
+/// A second click within this many seconds, and [`DRAG_PX`], is a
+/// double-click.
+const DOUBLE_CLICK_SECS: f64 = 0.35;
 /// Command sequence numbers for the viewer's own orders start here, so
 /// they sort after the scripted players' orders in the same tick and win.
 const USER_SEQ_BASE: u32 = 1 << 31;
@@ -84,6 +88,8 @@ pub struct Selection {
     pub orders: u32,
     /// The armed order for the next right-click.
     pub mode: Option<Mode>,
+    /// The last click that was not a drag: when, in seconds, and where.
+    last_click: Option<(f64, Vec2)>,
 }
 
 impl Selection {
@@ -91,7 +97,7 @@ impl Selection {
         self.ids.is_empty() && self.structures.is_empty()
     }
 
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.ids.clear();
         self.structures.clear();
     }
@@ -245,6 +251,7 @@ fn select_units(
     viewpoint: Res<Viewpoint>,
     pointer: Res<UiPointer>,
     placing: Res<Placing>,
+    time: Res<Time<Real>>,
     mut select_box: Single<(&mut Node, &mut Visibility), With<SelectBox>>,
 ) {
     let cursor = window.cursor_position();
@@ -313,7 +320,27 @@ fn select_units(
             }
         }
     } else {
+        let now = time.elapsed_secs_f64();
+        let double = selection
+            .last_click
+            .is_some_and(|(t, at)| now - t <= DOUBLE_CLICK_SECS && at.distance(end) < DRAG_PX);
+        // A third click starts over.
+        selection.last_click = if double { None } else { Some((now, end)) };
+        let every = double || crate::controls::ctrl_held(&keys);
         if let Some(i) = fu.nearest_on_screen(unit_ok, screen, end, CLICK_PX) {
+            if every {
+                let size = window.size();
+                let on_screen = |p: Vec2| p.cmpge(Vec2::ZERO).all() && p.cmple(size).all();
+                for k in 0..fu.len() {
+                    if fu.types[k] == fu.types[i]
+                        && fu.owners[k] == fu.owners[i]
+                        && unit_ok(k)
+                        && screen(k).is_some_and(on_screen)
+                    {
+                        selection.ids.insert(fu.ids[k]);
+                    }
+                }
+            }
             selection.ids.insert(fu.ids[i]);
         } else if let Some(j) = structure_at(&game, cam, transform, end, structure_ok) {
             selection.structures.insert(s.ids()[j].0);
@@ -369,6 +396,7 @@ fn order_units(
     pointer: Res<UiPointer>,
     viewpoint: Res<Viewpoint>,
     mut game: ResMut<Game>,
+    mut events: MessageWriter<OrderEvent>,
 ) {
     if !mouse.just_pressed(MouseButton::Right) || selection.is_empty() {
         return;
@@ -399,12 +427,9 @@ fn order_units(
             }
         }
         for (player, structures) in by_owner {
-            send(
-                &mut game,
-                &mut selection,
-                player,
-                CommandKind::SetRally { structures, pos },
-            );
+            let kind = CommandKind::SetRally { structures, pos };
+            events.write_batch(OrderEvent::for_command(player, &kind, pos));
+            send(&mut game, &mut selection, player, kind);
         }
         return;
     }
@@ -584,7 +609,15 @@ fn order_units(
         cmds.push((player, kind));
     }
     selection.mode = None;
+    // One message per player and kind of order.
+    let mut told = Vec::new();
     for (player, kind) in cmds {
+        if let Some(e) = OrderEvent::for_command(player, &kind, point)
+            && !told.contains(&(e.player, e.kind))
+        {
+            told.push((e.player, e.kind));
+            events.write(e);
+        }
         send(&mut game, &mut selection, player, kind);
     }
 }

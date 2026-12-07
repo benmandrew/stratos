@@ -125,7 +125,7 @@ fn spawn_hud(
                      right-click: move, attack, reclaim a wreck, repair, rally\n\
                      Q attack-move | R area reclaim | T reclaim patrol | Shift queues | \
                      Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel | \
-                     F5 vision and radar coverage | V viewpoint (spectator)\n\
+                     F5 vision and radar coverage | V viewpoint (spectator) | ? all keys\n\
                      F6 save | F9 load | replays: [ and ] seek 30 s, Home restarts, \
                      End skips to the end",
                 ),
