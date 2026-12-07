@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod balance;
 mod brain;
 mod driver;
 mod snapshot;
