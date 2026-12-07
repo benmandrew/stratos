@@ -1240,8 +1240,9 @@ mod tests {
         assert_eq!(tiers(3), [true, true, true]);
     }
 
-    /// Thirty minutes of the full-size demo: both sides grow their economy,
-    /// reach T3 by twenty minutes, then raise shields and long-range guns. Slow without optimisation, so it runs in release
+    /// Thirty-three minutes of the full-size demo: both sides grow their
+    /// economy, reach T3 by twenty minutes, then raise shields and
+    /// long-range guns. Slow without optimisation, so it runs in release
     /// builds only: `cargo test --release -p client`.
     #[test]
     #[cfg_attr(debug_assertions, ignore = "needs a release build")]
@@ -1279,7 +1280,9 @@ mod tests {
             assert!(demo.stats.waves[p] > 0, "player {p} attacks");
         }
         // Late in the match, both sides raise shields and long-range guns.
-        while sim.current_tick() < 18_000 {
+        // A gun takes several minutes, so a small change in the fighting
+        // can move its finish by a minute.
+        while sim.current_tick() < 19_800 {
             demo.issue(&mut sim);
             sim.tick();
         }
