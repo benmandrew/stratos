@@ -17,3 +17,6 @@ mod snapshot;
 pub use brain::think;
 pub use driver::{AiDriver, AiPlayer, Difficulty, THINK_PERIOD, ThinkStats, Threads};
 pub use snapshot::{MapData, Snapshot};
+
+// Linked only for its dependency features; see crates/workspace-hack.
+use workspace_hack as _;

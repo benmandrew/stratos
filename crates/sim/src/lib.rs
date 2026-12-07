@@ -73,3 +73,6 @@ pub use view::{
     UnitInfo, WreckInfo,
 };
 pub use wrecks::{WreckHandle, WreckSource, Wrecks};
+
+// Linked only for its dependency features; see crates/workspace-hack.
+use workspace_hack as _;

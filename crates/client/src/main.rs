@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+// Linked only for its dependency features; see crates/workspace-hack.
+use workspace_hack as _;
+
 mod battle;
 mod camera;
 mod demo;
