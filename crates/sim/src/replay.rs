@@ -34,6 +34,32 @@ pub const REPLAY_VERSION: u32 = 2;
 /// set otherwise.
 pub const SNAPSHOT_PERIOD: u32 = 600;
 
+/// Deflate level for the saves a [`Playback`] keeps: the fastest.
+const SNAPSHOT_LEVEL: u8 = 1;
+
+/// A save kept for seeking back, deflated.
+struct Snapshot {
+    tick: u32,
+    deflated: Vec<u8>,
+    /// Bytes of the save.
+    len: usize,
+}
+
+impl Snapshot {
+    fn new(tick: u32, save: &[u8]) -> Self {
+        Self {
+            tick,
+            deflated: miniz_oxide::deflate::compress_to_vec(save, SNAPSHOT_LEVEL),
+            len: save.len(),
+        }
+    }
+
+    fn save(&self) -> Result<Vec<u8>, LoadError> {
+        miniz_oxide::inflate::decompress_to_vec_with_limit(&self.deflated, self.len)
+            .map_err(|e| LoadError::Invalid(format!("a kept snapshot does not inflate: {e}")))
+    }
+}
+
 /// A recorded match, or part of one. See the module documentation.
 #[derive(Clone, Debug)]
 pub struct Replay {
@@ -241,7 +267,7 @@ impl ReplayCheck {
 
 /// Plays a replay back: loads its starting save and feeds its commands
 /// tick by tick, checking each tick's hash against the trail. Keeps a
-/// save every so often on the way, to seek back.
+/// deflated save every so often on the way, to seek back.
 pub struct Playback {
     replay: Replay,
     sim: Sim,
@@ -250,7 +276,7 @@ pub struct Playback {
     next: usize,
     divergence: Option<Divergence>,
     /// Saves taken on the way, by tick, for seeking back.
-    snapshots: Vec<(u32, Vec<u8>)>,
+    snapshots: Vec<Snapshot>,
     snapshot_period: u32,
 }
 
@@ -326,9 +352,10 @@ impl Playback {
         let k = tick - self.replay.start_tick;
         if self.snapshot_period > 0
             && k.is_multiple_of(self.snapshot_period)
-            && self.snapshots.last().is_none_or(|s| s.0 < tick)
+            && self.snapshots.last().is_none_or(|s| s.tick < tick)
         {
-            self.snapshots.push((tick, self.sim.save(&self.info)));
+            let save = self.sim.save(&self.info);
+            self.snapshots.push(Snapshot::new(tick, &save));
         }
         let cmds = &self.replay.commands;
         while self.next < cmds.len() && cmds[self.next].tick == tick {
@@ -361,9 +388,9 @@ impl Playback {
     pub fn seek(&mut self, tick: u32) -> Result<(), LoadError> {
         let tick = tick.clamp(self.replay.start_tick, self.replay.end_tick);
         if tick < self.sim.current_tick() {
-            let k = self.snapshots.partition_point(|s| s.0 <= tick);
+            let k = self.snapshots.partition_point(|s| s.tick <= tick);
             let (sim, _) = match k.checked_sub(1) {
-                Some(k) => Sim::load(&self.snapshots[k].1, Some(&self.sim))?,
+                Some(k) => Sim::load(&self.snapshots[k].save()?, Some(&self.sim))?,
                 None => Sim::load(&self.replay.start, Some(&self.sim))?,
             };
             self.sim = sim;
@@ -375,6 +402,13 @@ impl Playback {
             self.step();
         }
         Ok(())
+    }
+
+    /// The snapshots kept for seeking back: how many, and the bytes they
+    /// take, deflated.
+    pub fn snapshot_memory(&self) -> (usize, usize) {
+        let bytes = self.snapshots.iter().map(|s| s.deflated.len()).sum();
+        (self.snapshots.len(), bytes)
     }
 
     /// Plays the rest of the replay and reports how it compared.

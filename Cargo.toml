@@ -8,6 +8,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 libm = "0.2"
+miniz_oxide = "0.9"
 proptest = "1"
 rayon = "1"
 workspace-hack = { path = "crates/workspace-hack" }

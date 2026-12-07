@@ -56,6 +56,7 @@ pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
 pub use replay::{
     Divergence, Playback, REPLAY_MAGIC, REPLAY_VERSION, Recorder, Replay, ReplayCheck,
+    SNAPSHOT_PERIOD,
 };
 pub use save::{
     Controller, LoadError, MapSpec, SAVE_MAGIC, SAVE_VERSION, SaveInfo, balance_fingerprint,

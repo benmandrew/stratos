@@ -570,6 +570,9 @@ fn replays_reproduce_the_hash_trail_and_seek() {
     p.seek(299).unwrap();
     assert_eq!(p.step(), Some(hashes[299]));
     assert!(p.at_end() && p.step().is_none());
+    // A deflated save kept at ticks 0, 100 and 200.
+    let (count, bytes) = p.snapshot_memory();
+    assert!(count == 3 && bytes > 0, "{count} {bytes}");
     p.seek(0).unwrap();
     let check = p.run_to_end();
     assert!(check.ok(), "{check:?}");

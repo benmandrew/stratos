@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 workspace-hack.workspace = true
 libm.workspace = true
+miniz_oxide.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]

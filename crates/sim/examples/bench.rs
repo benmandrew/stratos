@@ -15,6 +15,10 @@
 //! its base, so there are wrecks to reclaim. Players 0 and 1 also field
 //! the two forces.
 //!
+//! With `--replay`, the run is recorded, then played back with the
+//! snapshots kept for seeking back; the bench reports their memory per
+//! game-minute and the time of the slowest seeks back.
+//!
 //! Run with `cargo run --release -p sim --example bench`. Pass a number to
 //! change the tick count, and `--economy` for the economy scenario.
 
@@ -98,6 +102,7 @@ const BASE_MIX: [S; 16] = [
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let economy = args.iter().any(|a| a == "--economy");
+    let record = args.iter().any(|a| a == "--replay");
     let ticks: u32 = args
         .iter()
         .find(|a| !a.starts_with("--"))
@@ -177,6 +182,7 @@ fn main() {
         }
     }
 
+    let mut recorder = record.then(|| sim::Recorder::new(&sim, &sim::SaveInfo::default()));
     let mut times = Vec::with_capacity(ticks as usize);
     let mut phases: Vec<PhaseTimings> = Vec::with_capacity(ticks as usize);
     let mut hash = 0;
@@ -196,6 +202,9 @@ fn main() {
         let t = Instant::now();
         hash = sim.tick();
         times.push(t.elapsed());
+        if let Some(r) = &mut recorder {
+            r.record(&sim, hash);
+        }
         phases.push(sim.timings());
         if sim.projectiles().len() > peak_projectiles {
             peak_projectiles = sim.projectiles().len();
@@ -311,6 +320,9 @@ fn main() {
     let t = Instant::now();
     let bytes = sim.save(&sim::SaveInfo::default());
     let save_time = t.elapsed();
+    if let Ok(path) = std::env::var("BENCH_DUMP_SAVE") {
+        std::fs::write(path, &bytes).unwrap();
+    }
     let t = Instant::now();
     let (loaded, _) = Sim::load(&bytes, Some(&sim)).expect("the save loads");
     let load_time = t.elapsed();
@@ -323,6 +335,53 @@ fn main() {
         sim.projectiles().len(),
         bytes.len() / 1024
     );
+    if let Some(r) = recorder {
+        replay_seeks(&r.replay(&sim));
+    }
+}
+
+/// Plays `replay` back, keeping snapshots for seeking, and reports their
+/// memory and the slowest seeks back: to the tick before each snapshot,
+/// the furthest point from the snapshot that serves it.
+fn replay_seeks(replay: &sim::Replay) {
+    let t = Instant::now();
+    let mut p = sim::Playback::new(replay.clone()).expect("the replay loads");
+    let check = p.run_to_end();
+    assert!(check.ok(), "{check:?}");
+    let play = t.elapsed();
+    let minutes = f64::from(replay.ticks()) / f64::from(sim::TICK_RATE_HZ * 60);
+    let (count, bytes) = p.snapshot_memory();
+    println!(
+        "replay         {:.1} game-minutes played back in {play:.2?}; {count} snapshots, {:.1} MB, \
+         {:.2} MB per game-minute",
+        minutes,
+        bytes as f64 / 1e6,
+        bytes as f64 / 1e6 / minutes
+    );
+    let period = sim::SNAPSHOT_PERIOD;
+    let mut worst = Duration::ZERO;
+    let mut total = Duration::ZERO;
+    let mut seeks = 0;
+    let targets: Vec<u32> = (1..)
+        .map(|k| replay.start_tick + k * period - 1)
+        .take_while(|&t| t < replay.end_tick)
+        .collect();
+    // Latest first, so each seek goes back from a later tick.
+    for &target in targets.iter().rev() {
+        let t = Instant::now();
+        p.seek(target).unwrap();
+        let d = t.elapsed();
+        worst = worst.max(d);
+        total += d;
+        seeks += 1;
+        println!("  seek back to tick {target:>6}: {d:.2?}");
+    }
+    if seeks > 0 {
+        println!(
+            "seeks back     mean {:.2?}, worst {worst:.2?} over {seeks}",
+            total / seeks
+        );
+    }
 }
 
 /// Sends player `p`'s idle units on: at tick 1 the whole force
