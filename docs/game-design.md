@@ -56,6 +56,7 @@ The user makes the game-design decisions recorded here.
 - **Formation facing.** Right-dragging sets the direction a group faces at its goal.
 - **Alerts.** A notice when the commander, the base or an extractor is under attack, with a key that moves the camera there.
 - **Sound.** Procedurally generated sounds for shots, explosions, alerts and order acknowledgements.
+- **Crash damage.** An aircraft that falls deals a small blast where it lands, to units of every side, scaled by the aircraft's size.
 - **Not adopted.** Fire states and a minimap.
 - **Artillery blasts.** An artillery shell's blast is wider than the spacing of a formation, so one shell hurts several massed units. Every enemy in the blast takes full damage, so shells hit less hard than a narrow blast would need to. Each blast shows a flash over the ground it covers, a ring of dust and a scorch that fades.
 
