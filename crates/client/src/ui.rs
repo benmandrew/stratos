@@ -660,6 +660,13 @@ pub fn unit_stat_lines(t: UnitTypeId) -> String {
     if d.is_engineer() {
         let _ = write!(s, "\nbuilds at {}x a T1 engineer", d.build_rate);
     }
+    if d.is_transport() {
+        let _ = write!(
+            s,
+            "\ncarries {} slots: small units take 1, medium 2, large 4",
+            d.capacity
+        );
+    }
     if d.buildable {
         let _ = write!(
             s,
@@ -1183,6 +1190,29 @@ fn update_selection_panel(
             .count();
         if engineers > 0 {
             let _ = write!(s, "{engineers} engineers, {working} working");
+        }
+        // Transports: passengers aboard and slots used.
+        let carried = game.sim.transports();
+        let (mut transports, mut passengers, mut used, mut slots) = (0, 0, 0, 0);
+        for &i in &rows {
+            let def = units.types()[i].def();
+            if def.is_transport() {
+                transports += 1;
+                slots += u32::from(def.capacity);
+                if let Some(e) = carried.get(units.ids()[i]) {
+                    passengers += e.cargo.len();
+                    used += e.used_slots();
+                }
+            }
+        }
+        if transports > 0 {
+            if engineers > 0 {
+                s.push('\n');
+            }
+            let _ = write!(
+                s,
+                "{transports} transports, {passengers} passengers aboard ({used} of {slots} slots)"
+            );
         }
         if listed == 1
             && let Some(k) = counts.iter().position(|&n| n > 0)

@@ -40,12 +40,16 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | G | Guard the unit or structure of your own that is clicked |
 | R | Area reclaim round the point |
 | T | Reclaim patrol to the point |
+| Right-click an own transport | With land units selected: they board it, or, if it has a ferry route, go to the route's pick-up point to wait for it. With Shift, the load goes after the transport's other jobs |
+| Right-click the ground | With loaded transports selected: they set their passengers down round the point; with Shift, after their other jobs. A right-drag moves them without unloading |
+| U | Unload at the point, for transports loaded or not yet loaded; with Shift, after their other jobs |
+| E | Ferry route: the next right-click sets the pick-up point and the one after it the drop-off. The transports carry units sent to the pick-up point across, without end |
 | Shift | Queue move, attack-move and patrol waypoints after the current ones, queue engineer jobs, and keep placing a structure |
-| Escape | Disarm Q, P, G, R or T; stop placing; hide the key help |
+| Escape | Disarm Q, P, G, R, T, U or E; stop placing; hide the key help |
 | H | Stop the selected units, which ends their waypoints, patrol and guard. Selected finished structures halt their upgrade, or drop the unit their factory is building |
 | Delete, Backspace | Cancel the selected unfinished sites, with a refund |
 
-The selected units' waypoints still to come show as a path coloured by order: green for a move, amber for an attack-move and violet for a patrol, whose loop is closed. Guards show a blue line to what they guard.
+The selected units' waypoints still to come show as a path coloured by order: green for a move, amber for an attack-move and violet for a patrol, whose loop is closed. Guards show a blue line to what they guard. Selected transports show their jobs: a lime ring where they load, a yellow ring where they unload, and a pink line for a ferry route, with a double ring at the drop-off. The selection panel counts the passengers aboard. A factory whose rally point is within 50 m of a ferry's pick-up point sends the units it builds to that ferry.
 
 ## Game
 

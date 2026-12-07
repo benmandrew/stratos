@@ -74,6 +74,12 @@ pub enum OrderKind {
     Reclaim,
     /// A factory rally point.
     Rally,
+    /// Land units sent to board a transport.
+    Load,
+    /// Transports sent to set their passengers down.
+    Unload,
+    /// A ferry route, or units sent to one.
+    Ferry,
     /// Units told to drop their orders.
     Stop,
     /// A structure's site, upgrade or current unit cancelled.
@@ -99,6 +105,9 @@ impl OrderKind {
             | CommandKind::AreaReclaim { .. }
             | CommandKind::PatrolReclaim { .. } => Self::Reclaim,
             CommandKind::SetRally { .. } => Self::Rally,
+            CommandKind::Load { .. } => Self::Load,
+            CommandKind::Unload { .. } => Self::Unload,
+            CommandKind::Ferry { .. } | CommandKind::SendToFerry { .. } => Self::Ferry,
             CommandKind::Stop { .. } => Self::Stop,
             CommandKind::Cancel { .. } => Self::Cancel,
             _ => return None,
@@ -135,7 +144,12 @@ impl OrderEvent {
             | CommandKind::Repair { units, .. }
             | CommandKind::Reclaim { units, .. }
             | CommandKind::AreaReclaim { units, .. }
-            | CommandKind::PatrolReclaim { units, .. } => units.len(),
+            | CommandKind::PatrolReclaim { units, .. }
+            | CommandKind::Load { units, .. }
+            | CommandKind::SendToFerry { units, .. } => units.len(),
+            CommandKind::Unload { transports, .. } | CommandKind::Ferry { transports, .. } => {
+                transports.len()
+            }
             CommandKind::SetRally { structures, .. } | CommandKind::Cancel { structures } => {
                 structures.len()
             }

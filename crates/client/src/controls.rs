@@ -64,6 +64,9 @@ Orders     right-click: move, attack, guard your own, reclaim, repair, or a rall
            right-drag: move with the formation facing the drag
            Q or Ctrl+right-click attack-move   P patrol   G guard
            R area reclaim   T reclaim patrol
+           right-click a transport of yours: land units board it, or join its ferry
+           right-click the ground with loaded transports: unload there
+           U unload at the point   E ferry route: right-click pick-up, then drop-off
            Shift queues waypoints, engineer jobs and structures to build
            H stop units, or halt structures' upgrades and units in production
            Delete or Backspace cancel unfinished sites

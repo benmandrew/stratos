@@ -432,6 +432,11 @@ fn update_hud(
             Some(Mode::Guard) => "   GUARD: right-click a unit or structure of yours",
             Some(Mode::AreaReclaim) => "   AREA RECLAIM: right-click the centre",
             Some(Mode::PatrolReclaim) => "   RECLAIM PATROL: right-click the far end",
+            Some(Mode::Unload) => "   UNLOAD: right-click where to set down",
+            Some(Mode::Ferry) if selection.ferry_pickup.is_none() => {
+                "   FERRY: right-click the pick-up point"
+            }
+            Some(Mode::Ferry) => "   FERRY: right-click the drop-off point",
             None => "",
         },
     );

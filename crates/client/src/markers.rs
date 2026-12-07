@@ -48,6 +48,9 @@ const BUILD: Color = Color::srgb(0.3, 0.85, 1.0);
 const REPAIR: Color = Color::srgb(0.3, 1.0, 0.8);
 const RECLAIM: Color = Color::srgb(1.0, 0.6, 0.15);
 const RALLY: Color = Color::srgb(0.95, 0.95, 0.95);
+const LOAD: Color = Color::srgb(0.75, 1.0, 0.3);
+const UNLOAD: Color = Color::srgb(0.95, 0.95, 0.3);
+const FERRY: Color = Color::srgb(1.0, 0.45, 0.75);
 const RANGE_GROUND: Color = Color::srgba(1.0, 0.35, 0.3, 0.55);
 const RANGE_AIR: Color = Color::srgba(0.4, 0.7, 1.0, 0.55);
 
@@ -93,10 +96,13 @@ fn show_markers(
         OrderKind::Repair,
         OrderKind::Reclaim,
         OrderKind::Rally,
+        OrderKind::Load,
+        OrderKind::Unload,
+        OrderKind::Ferry,
     ];
     let step = rts.dist * 0.1;
     for (k, &kind) in kinds.iter().enumerate() {
-        let x = (k as f32 - 4.0) * step;
+        let x = (k as f32 - (kinds.len() - 1) as f32 * 0.5) * step;
         orders.write(OrderEvent {
             player: 0,
             kind,
@@ -123,6 +129,9 @@ pub fn order_colour(kind: OrderKind) -> Option<Color> {
         OrderKind::Repair => REPAIR,
         OrderKind::Reclaim => RECLAIM,
         OrderKind::Rally => RALLY,
+        OrderKind::Load => LOAD,
+        OrderKind::Unload => UNLOAD,
+        OrderKind::Ferry => FERRY,
         OrderKind::Stop | OrderKind::Cancel => return None,
     })
 }
@@ -399,6 +408,7 @@ fn draw_selection_work(
     };
     let rows = selection.unit_rows(&game);
     draw_plans(&game, &rows, mark, &mut gizmos);
+    draw_carry_jobs(&game, &rows, mark, &mut gizmos);
     for i in rows {
         let jobs = &units.work()[i].jobs;
         if jobs.is_empty() {
@@ -463,6 +473,62 @@ fn draw_selection_work(
             };
             gizmos.line(from, at, colour.with_alpha(0.6));
             from = at;
+        }
+    }
+}
+
+/// For each selected transport with jobs, a line from it through each
+/// job: a ring where it loads or unloads, and for a ferry route the line
+/// from pick-up to drop-off with a ring at each end, the drop-off's
+/// doubled.
+fn draw_carry_jobs(game: &Game, rows: &[usize], mark: f32, gizmos: &mut Gizmos<HeldGizmos>) {
+    let units = game.sim.units();
+    let carried = game.sim.transports();
+    let map = game.sim.heightmap();
+    let ground = |p: sim::Vec2| to_world(p.extend(map.sample(p))) + Vec3::Y * 2.0;
+    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let circle = |gizmos: &mut Gizmos<HeldGizmos>, c: Vec3, r: f32, colour: Color| {
+        gizmos
+            .circle(Isometry3d::new(c, flat), r, colour)
+            .resolution(16);
+    };
+    for &i in rows {
+        if !units.types()[i].def().is_transport() {
+            continue;
+        }
+        let Some(e) = carried.get(units.ids()[i]) else {
+            continue;
+        };
+        let mut from = to_world(units.positions()[i]);
+        for job in &e.jobs {
+            match *job {
+                sim::CarryJob::Load { at, .. } => {
+                    let c = ground(at);
+                    circle(gizmos, c, mark * 2.0, LOAD);
+                    gizmos.line(from, c, LOAD.with_alpha(0.6));
+                    from = c;
+                }
+                sim::CarryJob::Unload { at } => {
+                    let c = ground(at);
+                    circle(gizmos, c, mark * 2.0, UNLOAD);
+                    gizmos.line(from, c, UNLOAD.with_alpha(0.6));
+                    from = c;
+                }
+                sim::CarryJob::Ferry {
+                    pickup,
+                    dropoff,
+                    outbound,
+                    ..
+                } => {
+                    let (a, b) = (ground(pickup), ground(dropoff));
+                    gizmos.line(a, b, FERRY.with_alpha(0.7));
+                    circle(gizmos, a, mark * 2.0, FERRY);
+                    circle(gizmos, b, mark * 2.0, FERRY);
+                    circle(gizmos, b, mark * 2.6, FERRY);
+                    let next = if outbound { b } else { a };
+                    gizmos.line(from, next, FERRY.with_alpha(0.4));
+                }
+            }
         }
     }
 }
@@ -559,6 +625,9 @@ mod tests {
             OrderKind::Repair,
             OrderKind::Reclaim,
             OrderKind::Rally,
+            OrderKind::Load,
+            OrderKind::Unload,
+            OrderKind::Ferry,
         ];
         let colours: Vec<Color> = kinds.iter().filter_map(|&k| order_colour(k)).collect();
         assert_eq!(colours.len(), kinds.len());

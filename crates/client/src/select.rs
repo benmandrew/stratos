@@ -16,7 +16,14 @@
 //! structure is guarded; the ground is a move. Q (or Ctrl held) makes the
 //! next order an attack-move, P a patrol, G a guard, R an area reclaim
 //! round the point and T a patrol that reclaims on the way. Shift queues
-//! engineer jobs, and waypoints for the other units. Dragging with the
+//! engineer jobs, and waypoints for the other units.
+//!
+//! Transports: a right-click on an own transport with land units
+//! selected loads them into it, or sends them to its ferry if it has a
+//! ferry route. A right-click on the ground with loaded transports
+//! selected unloads them there, and U arms an unload at the next point
+//! for transports not loaded yet; a right-drag moves them instead. E arms a ferry route: the next
+//! right-click sets the pick-up point and the one after the drop-off. Dragging with the
 //! right button held sets the facing of the formation at the goal, and
 //! shows it. Orders go on release. With only structures selected, a
 //! right-click sets the factories' rally point.
@@ -82,6 +89,10 @@ pub enum Mode {
     Guard,
     AreaReclaim,
     PatrolReclaim,
+    /// Transports set their passengers down at the point.
+    Unload,
+    /// Transports ferry from one point to the next.
+    Ferry,
 }
 
 /// Selected units and structures, by simulation entity ID.
@@ -94,6 +105,8 @@ pub struct Selection {
     pub orders: u32,
     /// The armed order for the next right-click.
     pub mode: Option<Mode>,
+    /// The pick-up point of a ferry route given so far, while E is armed.
+    pub ferry_pickup: Option<sim::Vec2>,
     /// The last click that was not a drag: when, in seconds, and where.
     last_click: Option<(f64, Vec2)>,
     /// Where the right button went down for the order it will give on
@@ -358,10 +371,12 @@ fn select_units(
 }
 
 /// Q arms an attack-move for the next right-click, P a patrol, G a
-/// guard, R an area reclaim and T a reclaiming patrol; Escape disarms.
+/// guard, R an area reclaim, T a reclaiming patrol, U an unload and E a
+/// ferry route; Escape disarms.
 fn arm_modes(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) {
     if selection.ids.is_empty() || keys.just_pressed(KeyCode::Escape) {
         selection.mode = None;
+        selection.ferry_pickup = None;
         return;
     }
     for (key, mode) in [
@@ -370,9 +385,12 @@ fn arm_modes(mut selection: ResMut<Selection>, keys: Res<ButtonInput<KeyCode>>) 
         (KeyCode::KeyG, Mode::Guard),
         (KeyCode::KeyR, Mode::AreaReclaim),
         (KeyCode::KeyT, Mode::PatrolReclaim),
+        (KeyCode::KeyU, Mode::Unload),
+        (KeyCode::KeyE, Mode::Ferry),
     ] {
         if keys.just_pressed(key) {
             selection.mode = Some(mode);
+            selection.ferry_pickup = None;
         }
     }
 }
@@ -535,19 +553,99 @@ fn order_units(
     let Some(point) = point else {
         return;
     };
+    // A ferry route takes two points: the first right-click sets the
+    // pick-up, the second the drop-off.
+    if mode == Some(Mode::Ferry) && selection.ferry_pickup.is_none() {
+        selection.ferry_pickup = Some(point);
+        return;
+    }
+    let carried = game.sim.transports();
+    let is_transport = |i: usize| units.types()[i].def().is_transport();
+    let loaded = |i: usize| {
+        is_transport(i)
+            && carried
+                .get(units.ids()[i])
+                .is_some_and(|e| !e.cargo.is_empty())
+    };
 
-    // Engineers and the rest, by owner, in row order.
+    // Engineers and the rest, by owner, in row order, and transport
+    // orders apart.
     let mut by_owner: BTreeMap<u8, (Vec<_>, Vec<_>)> = BTreeMap::new();
+    let mut carry: BTreeMap<u8, (Vec<_>, Vec<_>)> = BTreeMap::new();
+    // A right-drag moves loaded transports instead.
+    let ground_click = matches!(under, Under::Ground) && mode.is_none() && facing.is_none();
     for i in selection.unit_rows(&game) {
-        let entry = by_owner.entry(units.owners()[i]).or_default();
-        if units.types()[i].def().is_engineer() {
-            entry.0.push(units.handle_at(i));
+        let h = units.handle_at(i);
+        let owner = units.owners()[i];
+        let boards = units.types()[i].def().cargo_slots() > 0;
+        let load_here = match under {
+            Under::Unit(t) => {
+                mode.is_none() && boards && is_transport(t) && units.owners()[t] == owner
+            }
+            _ => false,
+        };
+        let carries = is_transport(i)
+            && (matches!(mode, Some(Mode::Unload | Mode::Ferry)) || (ground_click && loaded(i)));
+        if load_here {
+            carry.entry(owner).or_default().0.push(h);
+        } else if carries {
+            carry.entry(owner).or_default().1.push(h);
+        } else if mode == Some(Mode::Ferry) {
+            // Only transports take a ferry route.
         } else {
-            entry.1.push(units.handle_at(i));
+            let entry = by_owner.entry(owner).or_default();
+            if units.types()[i].def().is_engineer() {
+                entry.0.push(h);
+            } else {
+                entry.1.push(h);
+            }
         }
     }
     let s = game.sim.structures();
     let mut cmds = Vec::new();
+    for (player, (boarders, transports)) in carry {
+        if !boarders.is_empty()
+            && let Under::Unit(t) = under
+        {
+            let transport = units.handle_at(t);
+            let ferry = carried
+                .get(units.ids()[t])
+                .is_some_and(|e| e.ferry().is_some());
+            cmds.push((
+                player,
+                if ferry {
+                    CommandKind::SendToFerry {
+                        units: boarders,
+                        transport,
+                    }
+                } else {
+                    CommandKind::Load {
+                        units: boarders,
+                        transport,
+                        queue: shift,
+                    }
+                },
+            ));
+        }
+        if transports.is_empty() {
+            continue;
+        }
+        cmds.push((
+            player,
+            match (mode, selection.ferry_pickup) {
+                (Some(Mode::Ferry), Some(pickup)) => CommandKind::Ferry {
+                    transports,
+                    pickup,
+                    dropoff: point,
+                },
+                _ => CommandKind::Unload {
+                    transports,
+                    pos: point,
+                    queue: shift,
+                },
+            },
+        ));
+    }
     for (player, (engineers, others)) in by_owner {
         let all: Vec<_> = engineers.iter().chain(&others).copied().collect();
         let engineer_job = match (mode, under) {
@@ -640,6 +738,7 @@ fn order_units(
         cmds.push((player, kind));
     }
     selection.mode = None;
+    selection.ferry_pickup = None;
     // One message per player and kind of order.
     let mut told = Vec::new();
     for (player, kind) in cmds {

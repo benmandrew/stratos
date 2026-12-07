@@ -79,7 +79,7 @@ impl Cue {
     fn order(kind: OrderKind) -> Cue {
         match kind {
             OrderKind::Move | OrderKind::Rally | OrderKind::Stop | OrderKind::Cancel => Cue::Move,
-            OrderKind::Guard => Cue::Move,
+            OrderKind::Guard | OrderKind::Load | OrderKind::Unload | OrderKind::Ferry => Cue::Move,
             OrderKind::Attack | OrderKind::AttackMove | OrderKind::Patrol => Cue::Attack,
             OrderKind::Build | OrderKind::Repair | OrderKind::Reclaim => Cue::Build,
         }
