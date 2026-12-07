@@ -119,20 +119,21 @@ The weaknesses logged below, most visible first.
 - [ ] Balance: energy runs far ahead of mass.
 - [ ] AI: normal against normal drags on or stalls: since M10, seed 1 on a 10 km map has no winner in 120 minutes (`cargo run --release -p ai --example ai_match -- --players 2 --km 10 --minutes 120 --seed 1`); air scouts die early; no transports or ferry routes.
 - [ ] Frames: move gizmo lines (projectiles, health bars, altitude) to instanced geometry; find the cause of the 19–27 ms worst frames, which occur even while paused.
-- [ ] Interceptors miss turning aircraft (linear lead only).
-- [ ] Blips cannot be ordered as attack targets; a Direct shot gets radar spread when its target leaves vision.
-- [ ] HUD: economy text wraps; the opponents row overflows with 8 players; player counts include hidden enemies; selection rings show on units out of view.
-- [ ] Idle engineers left idle; wreck searches and idle long-range gun searches are linear scans.
-- [ ] Fog has blocky 40 m edges.
+- [x] Interceptors miss turning aircraft (linear lead only).
+- [x] Blips cannot be ordered as attack targets; a Direct shot gets radar spread when its target leaves vision.
+- [x] HUD: economy text wraps; the opponents row overflows with 8 players; player counts include hidden enemies; selection rings show on units out of view.
+- [x] Wreck searches and idle long-range gun searches are linear scans.
+- [ ] Idle engineers left idle.
+- [x] Fog has blocky 40 m edges.
 - [ ] Demo: the default start shows little fighting and no strategic weapons; demo tuning is sensitive.
-- [ ] Saves and replays: a unit-table fingerprint so old replays are refused, not diverged; a crafted file can still make load panic; replay seek memory; HUD counts reset after load; recording overwrites one file.
+- [x] Saves and replays: a unit-table fingerprint so old replays are refused, not diverged; a crafted file can still make load panic; replay seek memory; HUD counts reset after load; recording overwrites one file.
 - [ ] Aircraft that die fall in an arc and leave their wreck where they land.
 - [ ] Orders: Stop on H and Cancel; Shift-queued move and attack-move for combat units; patrol and guard; return fire when hit; formation facing by right-drag.
 - [ ] Controls: clock, speed and pause shown in play; control groups; select all of a type on screen; select idle engineers, with a count; camera keys (commander, selection, bookmarks); order markers; queued engineer jobs drawn; unit stats in tooltips and range rings.
 - [ ] Feedback: notices for a finished structure, a ready unit and a done upgrade; under-attack alerts with a jump key; shield-hit ripples; an engineer build stream in place of the line.
 - [ ] Sound: procedural sounds for shots, explosions, alerts and order acknowledgements.
 
-The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; demo tuning.
+The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; demo tuning. A background `caffeinate -ims` keeps the machine awake until M12 is merged; stop it then.
 
 ## Log
 
@@ -145,3 +146,4 @@ The work runs in waves of worktree agents, split so that files do not overlap. W
 - **M9.** The repository has no remote, so the CI workflow has not run on GitHub; `ubuntu-24.04-arm` may be unavailable for a private repository, and `macos-latest` covers ARM anyway. Cross-architecture hashes were checked locally under Rosetta instead. A crafted file with a valid checksum and hash could still make load panic. Files carry no fingerprint of the unit table, so a balance change makes old replays diverge instead of being refused. Seeking back in a long 16,000-unit replay holds about 3 MB of snapshots per game-minute. After a load, the HUD's loss counts and the demo's wave counts restart from zero. Recording overwrites `replays/latest.replay` each run.
 - **M10.** Each worktree's `target` is a symlink to the main checkout's, so a benchmark built in one checkout overwrites the other's `target/release/examples/bench`. Compare branches with a separate `CARGO_TARGET_DIR` for each. Replays recorded before M10 diverge.
 - **M11.** Instanced units were slower than one entity per unit until they were frustum-culled (8.1–8.5 ms against 5.3 ms in the paused battle); culled, they take 5.1 ms, and the frame is bound by Bevy's render thread, not by unit drawing. The worst frame is 19–27 ms running and 20 ms paused, cause unknown. A review found that launching each tick in `FixedUpdate` sent the game away before `Update`, so input on frames with a tick was lost; ticks now launch at the end of the frame. Since M10's line of fire, normal against normal on seed 1 has no winner in 120 minutes, so `ai_against_ai_ends_with_a_winner` failed; it took about a minute and asserted a balance target, so it was removed, and the target moved to M12. Bevy's trace feature writes about 1.2 GB per 300 frames of the battle.
+- **M12.** Seeking back in a 5-minute recording of the 16,000-unit benchmark took 6.2 to 6.7 s, measured under a load average of 20 to 60; check it on a quiet machine. Since the interceptor lead change, the demo's first long-range gun finishes by tick 19,200, after the demo's default start at tick 16,800. In spectator mode the top bar still shows every player's economy.
