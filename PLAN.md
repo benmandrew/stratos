@@ -133,8 +133,9 @@ The weaknesses logged below, most visible first.
 - [x] Feedback: notices for a finished structure, a ready unit and a done upgrade; under-attack alerts with a jump key.
 - [ ] Effects: shield-hit ripples; an engineer build stream in place of the line.
 - [x] Sound: procedural sounds for shots, explosions, alerts and order acknowledgements.
+- [ ] Transports: load, unload and ferry routes. The T2 transport exists only as a unit type, with no commands; the AI uses transports once they exist.
 
-The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; demo tuning. A background `caffeinate -ims` keeps the machine awake until M12 is merged; stop it then.
+The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; transports; demo tuning. A background `caffeinate -ims` keeps the machine awake until M12 is merged; stop it then.
 
 ## Log
 
