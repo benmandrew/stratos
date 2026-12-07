@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/ai", "crates/client", "crates/workspace-hack"]
+members = [
+    "crates/sim",
+    "crates/ai",
+    "crates/client",
+    "crates/test-cache",
+    "crates/workspace-hack",
+]
 
 [workspace.package]
 edition = "2024"
@@ -11,6 +17,7 @@ libm = "0.2"
 miniz_oxide = "0.9"
 proptest = "1"
 rayon = "1"
+test-cache = { path = "crates/test-cache" }
 workspace-hack = { path = "crates/workspace-hack" }
 
 # Release code with line tables, for samplers such as `samply`:

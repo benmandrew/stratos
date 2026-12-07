@@ -1,0 +1,10 @@
+[package]
+name = "test-cache"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Skips a long deterministic test when the same test binary has already passed it."
+publish = false
+
+[dependencies]
+workspace-hack.workspace = true

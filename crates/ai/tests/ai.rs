@@ -3,7 +3,10 @@
 //! The short tests run in every build. The match tests are slow without
 //! optimisation and run in release builds only: `cargo test --release -p
 //! ai`. The longest are ignored even there; run them with `cargo test
-//! --release -p ai -- --ignored`.
+//! --release -p ai -- --ignored`. A match test that this test binary has
+//! passed before is skipped; see the `test-cache` crate. Balance targets,
+//! such as how long matches last, are measured over many seeds by
+//! `examples/balance.rs`, not asserted here.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -46,11 +49,13 @@ fn new_match(
 
 /// Runs the match until it has a result or reaches `end`. `each` runs
 /// before every tick, after the AI players have issued their commands.
+/// Ticks skip the state hash; callers that compare states call
+/// [`Sim::state_hash`].
 fn play(sim: &mut Sim, driver: &mut AiDriver, end: u32, mut each: impl FnMut(&mut Sim)) {
     while sim.current_tick() < end && sim.match_state().result().is_none() {
         driver.before_tick(sim);
         each(sim);
-        sim.tick();
+        sim.tick_unhashed();
     }
 }
 
@@ -139,6 +144,10 @@ fn hashes(seed: u64, ticks: u32, threads: Threads) -> Vec<u64> {
     out
 }
 
+/// Runs `f` on a `rayon` pool of its own. The match tests run on one
+/// thread unless they check thread counts: a two-player match is small,
+/// nextest runs several tests at once, and on a busy machine each
+/// parallel phase of a wider pool waits for its slowest worker.
 fn in_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -194,12 +203,15 @@ fn short_matches_are_deterministic() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn matches_are_deterministic() {
-    let ticks = 12 * MINUTE;
-    let a = hashes(21, ticks, Threads::Workers(2));
-    assert_eq!(a, hashes(21, ticks, Threads::Workers(2)));
-    assert_eq!(a, hashes(21, ticks, Threads::Inline));
-    assert_eq!(a, in_pool(1, || hashes(21, ticks, Threads::Workers(4))));
-    assert_eq!(a, in_pool(8, || hashes(21, ticks, Threads::Inline)));
+    test_cache::once("matches_are_deterministic", || {
+        let ticks = 12 * MINUTE;
+        let a = hashes(21, ticks, Threads::Workers(2));
+        assert_eq!(a, hashes(21, ticks, Threads::Workers(2)));
+        assert_eq!(a, hashes(21, ticks, Threads::Inline));
+        assert_eq!(a, in_pool(1, || hashes(21, ticks, Threads::Workers(4))));
+        assert_eq!(a, in_pool(8, || hashes(21, ticks, Threads::Inline)));
+        String::new()
+    });
 }
 
 /// A match saved mid-game, with the AI driver flushed first, and loaded
@@ -209,55 +221,58 @@ fn matches_are_deterministic() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn saved_ai_matches_continue_identically() {
-    let ais = [(1, Difficulty::Normal), (2, Difficulty::Hard)];
-    let players: Vec<AiPlayer> = ais
-        .iter()
-        .map(|&(player, difficulty)| AiPlayer { player, difficulty })
-        .collect();
-    let save_at = 3 * MINUTE + 7;
-    let end = 5 * MINUTE;
-    let step = |sim: &mut Sim, driver: &mut AiDriver| {
-        driver.before_tick(sim);
-        human(sim);
-        sim.tick()
-    };
-    let (mut a, mut da) = new_match(31, 10, 3, &ais, Threads::Workers(2));
-    let mut hashes = Vec::new();
-    while a.current_tick() < end {
-        hashes.push(step(&mut a, &mut da));
-    }
-    let (mut b, mut db) = new_match(31, 10, 3, &ais, Threads::Workers(2));
-    while b.current_tick() < save_at {
-        step(&mut b, &mut db);
-    }
-    assert!(db.has_pending(), "a think is under way at the save");
-    db.flush(&mut b);
-    assert!(!db.has_pending());
-    let info = SaveInfo {
-        label: "test".into(),
-        controllers: vec![
-            Controller::Human,
-            Controller::Ai { level: 1 },
-            Controller::Ai { level: 2 },
-        ],
-        client: Vec::new(),
-    };
-    let bytes = b.save(&info);
-    let (mut c, back) = Sim::load(&bytes, None).unwrap();
-    assert_eq!(back, info);
-    let mut dc = AiDriver::new(&mut c, &players, Threads::Inline);
-    for t in save_at..end {
-        assert_eq!(
-            step(&mut b, &mut db),
-            hashes[t as usize],
-            "flushed, tick {t}"
-        );
-        assert_eq!(
-            step(&mut c, &mut dc),
-            hashes[t as usize],
-            "loaded, tick {t}"
-        );
-    }
+    test_cache::once("saved_ai_matches_continue_identically", || {
+        let ais = [(1, Difficulty::Normal), (2, Difficulty::Hard)];
+        let players: Vec<AiPlayer> = ais
+            .iter()
+            .map(|&(player, difficulty)| AiPlayer { player, difficulty })
+            .collect();
+        let save_at = 3 * MINUTE + 7;
+        let end = 5 * MINUTE;
+        let step = |sim: &mut Sim, driver: &mut AiDriver| {
+            driver.before_tick(sim);
+            human(sim);
+            sim.tick()
+        };
+        let (mut a, mut da) = new_match(31, 10, 3, &ais, Threads::Workers(2));
+        let mut hashes = Vec::new();
+        while a.current_tick() < end {
+            hashes.push(step(&mut a, &mut da));
+        }
+        let (mut b, mut db) = new_match(31, 10, 3, &ais, Threads::Workers(2));
+        while b.current_tick() < save_at {
+            step(&mut b, &mut db);
+        }
+        assert!(db.has_pending(), "a think is under way at the save");
+        db.flush(&mut b);
+        assert!(!db.has_pending());
+        let info = SaveInfo {
+            label: "test".into(),
+            controllers: vec![
+                Controller::Human,
+                Controller::Ai { level: 1 },
+                Controller::Ai { level: 2 },
+            ],
+            client: Vec::new(),
+        };
+        let bytes = b.save(&info);
+        let (mut c, back) = Sim::load(&bytes, None).unwrap();
+        assert_eq!(back, info);
+        let mut dc = AiDriver::new(&mut c, &players, Threads::Inline);
+        for t in save_at..end {
+            assert_eq!(
+                step(&mut b, &mut db),
+                hashes[t as usize],
+                "flushed, tick {t}"
+            );
+            assert_eq!(
+                step(&mut c, &mut dc),
+                hashes[t as usize],
+                "loaded, tick {t}"
+            );
+        }
+        String::new()
+    });
 }
 
 /// A recorded AI match plays back from its replay alone, with no AI
@@ -266,38 +281,41 @@ fn saved_ai_matches_continue_identically() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn ai_match_replays_reproduce_the_trail() {
-    let ais = [(1, Difficulty::Normal), (2, Difficulty::Easy)];
-    let (mut sim, mut driver) = new_match(41, 10, 3, &ais, Threads::Workers(2));
-    let mut rec = Recorder::new(&sim, &SaveInfo::default());
-    while sim.current_tick() < 3 * MINUTE {
-        driver.before_tick(&mut sim);
-        human(&mut sim);
-        let h = sim.tick();
-        rec.record(&sim, h);
-    }
-    let replay = Replay::from_bytes(&rec.replay(&sim).to_bytes()).unwrap();
-    assert!(replay.commands.iter().any(|c| c.player == 2));
-    let check = Playback::new(replay).unwrap().run_to_end();
-    assert!(check.ok(), "{check:?}");
-    assert_eq!(check.final_hash, sim.state_hash());
+    test_cache::once("ai_match_replays_reproduce_the_trail", || {
+        let ais = [(1, Difficulty::Normal), (2, Difficulty::Easy)];
+        let (mut sim, mut driver) = new_match(41, 10, 3, &ais, Threads::Workers(2));
+        let mut rec = Recorder::new(&sim, &SaveInfo::default());
+        while sim.current_tick() < 3 * MINUTE {
+            driver.before_tick(&mut sim);
+            human(&mut sim);
+            let h = sim.tick();
+            rec.record(&sim, h);
+        }
+        let replay = Replay::from_bytes(&rec.replay(&sim).to_bytes()).unwrap();
+        assert!(replay.commands.iter().any(|c| c.player == 2));
+        let check = Playback::new(replay).unwrap().run_to_end();
+        assert!(check.ok(), "{check:?}");
+        assert_eq!(check.final_hash, sim.state_hash());
 
-    // Save, load, and record on from there.
-    driver.flush(&mut sim);
-    let (mut sim, _) = Sim::load(&sim.save(&SaveInfo::default()), None).unwrap();
-    let players: Vec<AiPlayer> = ais
-        .iter()
-        .map(|&(player, difficulty)| AiPlayer { player, difficulty })
-        .collect();
-    let mut driver = AiDriver::new(&mut sim, &players, Threads::Inline);
-    let mut rec = Recorder::new(&sim, &SaveInfo::default());
-    while sim.current_tick() < 4 * MINUTE {
-        driver.before_tick(&mut sim);
-        human(&mut sim);
-        let h = sim.tick();
-        rec.record(&sim, h);
-    }
-    let check = Playback::new(rec.replay(&sim)).unwrap().run_to_end();
-    assert!(check.ok(), "{check:?}");
+        // Save, load, and record on from there.
+        driver.flush(&mut sim);
+        let (mut sim, _) = Sim::load(&sim.save(&SaveInfo::default()), None).unwrap();
+        let players: Vec<AiPlayer> = ais
+            .iter()
+            .map(|&(player, difficulty)| AiPlayer { player, difficulty })
+            .collect();
+        let mut driver = AiDriver::new(&mut sim, &players, Threads::Inline);
+        let mut rec = Recorder::new(&sim, &SaveInfo::default());
+        while sim.current_tick() < 4 * MINUTE {
+            driver.before_tick(&mut sim);
+            human(&mut sim);
+            let h = sim.tick();
+            rec.record(&sim, h);
+        }
+        let check = Playback::new(rec.replay(&sim)).unwrap().run_to_end();
+        assert!(check.ok(), "{check:?}");
+        String::new()
+    });
 }
 
 /// Checks that a snapshot holds exactly what the player's view shows and
@@ -541,35 +559,23 @@ fn strategic(sim: &Sim, p: u8) -> (u8, usize, usize) {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn normal_ai_beats_a_passive_player() {
-    let (mut sim, mut driver) =
-        new_match(1, 10, 2, &[(0, Difficulty::Normal)], Threads::Workers(1));
-    play(&mut sim, &mut driver, 40 * MINUTE, |_| {});
-    let result = sim.match_state().result().expect("the match ends");
-    assert_eq!(result.winner, Some(0));
-    println!(
-        "won at tick {} ({:.1} min)",
-        result.tick,
-        result.tick as f32 / MINUTE as f32
-    );
+    test_cache::once("normal_ai_beats_a_passive_player", || {
+        let (mut sim, mut driver) =
+            new_match(1, 10, 2, &[(0, Difficulty::Normal)], Threads::Workers(1));
+        in_pool(1, || play(&mut sim, &mut driver, 40 * MINUTE, |_| {}));
+        let result = sim.match_state().result().expect("the match ends");
+        assert_eq!(result.winner, Some(0));
+        won_at(result.tick)
+    });
 }
 
-/// Forty minutes of normal against normal: both players reach T3 and
-/// raise shields and long-range guns. Since the M12 balance change the
-/// first guns finish at 30 to 38 minutes.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "needs a release build")]
-fn ai_reaches_t3_and_builds_strategic_weapons() {
-    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
-    play(&mut sim, &mut driver, 40 * MINUTE, |_| {});
-    for p in 0..2 {
-        let (tier, shields, guns) = strategic(&sim, p);
-        assert_eq!(tier, 3, "player {p}");
-        assert!(
-            shields >= 1 && guns >= 1,
-            "player {p}: {shields} shields, {guns} guns"
-        );
-    }
+fn won_at(tick: u32) -> String {
+    let line = format!(
+        "won at tick {tick} ({:.1} min)\n",
+        tick as f32 / MINUTE as f32
+    );
+    print!("{line}");
+    line
 }
 
 /// Hard against easy on a 10 km map: the hard player wins, and the match
@@ -577,34 +583,50 @@ fn ai_reaches_t3_and_builds_strategic_weapons() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn hard_beats_easy() {
-    let ais = [(0, Difficulty::Hard), (1, Difficulty::Easy)];
-    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
-    play(&mut sim, &mut driver, 60 * MINUTE, |_| {});
-    let result = sim.match_state().result().expect("the match ends");
-    assert_eq!(result.winner, Some(0));
-    println!(
-        "won at tick {} ({:.1} min)",
-        result.tick,
-        result.tick as f32 / MINUTE as f32
-    );
+    test_cache::once("hard_beats_easy", || {
+        let ais = [(0, Difficulty::Hard), (1, Difficulty::Easy)];
+        let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+        in_pool(1, || play(&mut sim, &mut driver, 60 * MINUTE, |_| {}));
+        let result = sim.match_state().result().expect("the match ends");
+        assert_eq!(result.winner, Some(0));
+        won_at(result.tick)
+    });
 }
 
 /// Hard against easy on four seeds, sides swapped on odd seeds: hard wins
-/// at least three. About 90 s in release.
+/// at least three. Each match runs on one thread of its own, and stops
+/// once it stalls.
 #[test]
 #[ignore = "slow: cargo test --release -p ai -- --ignored"]
 fn hard_beats_easy_on_most_seeds() {
+    use ai::balance::{MatchSpec, Stop, play_out};
     let wins: usize = std::thread::scope(|scope| {
         let runs: Vec<_> = (1..=4u64)
             .map(|seed| {
                 scope.spawn(move || {
                     let hard = (seed % 2) as u8;
-                    let ais = [(hard, Difficulty::Hard), (1 - hard, Difficulty::Easy)];
-                    let (mut sim, mut driver) = new_match(seed, 10, 2, &ais, Threads::Inline);
-                    play(&mut sim, &mut driver, 90 * MINUTE, |_| {});
-                    let r = sim.match_state().result();
-                    println!("seed {seed}: hard is player {}, result {r:?}", hard + 1);
-                    usize::from(r.is_some_and(|r| r.winner == Some(hard)))
+                    let mut ais = [
+                        AiPlayer {
+                            player: hard,
+                            difficulty: Difficulty::Hard,
+                        },
+                        AiPlayer {
+                            player: 1 - hard,
+                            difficulty: Difficulty::Easy,
+                        },
+                    ];
+                    ais.sort_by_key(|a| a.player);
+                    let spec = MatchSpec {
+                        seed,
+                        km: 10,
+                        ais: ais.to_vec(),
+                        minutes: 90,
+                        stop_stalls: true,
+                        forecast: false,
+                    };
+                    let stop = in_pool(1, || play_out(&spec)).stop;
+                    println!("seed {seed}: hard is player {}, {stop:?}", hard + 1);
+                    usize::from(matches!(stop, Stop::Result { winner: Some(w), .. } if w == hard))
                 })
             })
             .collect();
@@ -613,73 +635,40 @@ fn hard_beats_easy_on_most_seeds() {
     assert!(wins >= 3, "hard won {wins} of 4");
 }
 
-/// Normal against normal on a 10 km map ends with a winner. Matches
-/// between equal AI players still run long: on seed 1 player 1 wins at
-/// 76 minutes, and 4 of seeds 1 to 6 have no winner within 120. About
-/// 1.5 minutes in release on an idle machine.
+/// One match of normal against normal on seed 1, checked several ways and
+/// stopped once every check holds:
+///
+/// - Both players reach T3 and finish a shield and a long-range gun
+///   within 40 minutes. Since the M12 balance change the first guns
+///   finish at 30 to 38 minutes.
+/// - Over the first twenty minutes, each player's engineers, the
+///   commander left out, are without a job at most a tenth of the time.
+/// - Both players build transports, carry combat units with them and set
+///   them down again; an engineer is carried too.
+/// - A save taken from 30 minutes while units are carried, loaded and run
+///   on with the AI inline or on worker threads and with one or many
+///   simulation threads, goes on exactly as the original.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
-fn normal_against_normal_ends_with_a_winner() {
-    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
-    play(&mut sim, &mut driver, 120 * MINUTE, |_| {});
-    let result = sim.match_state().result().expect("the match ends");
-    assert_eq!(result.winner, Some(0));
-    println!(
-        "won at tick {} ({:.1} min)",
-        result.tick,
-        result.tick as f32 / MINUTE as f32
-    );
-}
-
-/// Engineers stay at work: over twenty minutes of normal against normal,
-/// each player's engineers, the commander left out, are without a job at
-/// most a tenth of the time.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "needs a release build")]
-fn engineers_stay_at_work() {
-    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-    let (mut sim, mut driver) = new_match(2, 10, 2, &ais, Threads::Workers(2));
-    let mut counts = [(0u64, 0u64); 2];
-    play(&mut sim, &mut driver, 20 * MINUTE, |sim| {
-        if !sim.current_tick().is_multiple_of(10) {
-            return;
-        }
-        let u = sim.units();
-        for i in 0..u.len() {
-            let t = u.types()[i];
-            if t.def().is_engineer() && !t.is_commander() {
-                let c = &mut counts[usize::from(u.owners()[i])];
-                c.0 += 1;
-                c.1 += u64::from(u.work()[i].is_idle());
-            }
-        }
+fn normal_ai_builds_up_and_carries_units() {
+    test_cache::once("normal_ai_builds_up_and_carries_units", || {
+        in_pool(1, builds_up_and_carries_units)
     });
-    for (p, &(all, jobless)) in counts.iter().enumerate() {
-        let share = jobless as f64 / all as f64;
-        println!(
-            "player {p}: engineers without a job {:.1}% of the time",
-            100.0 * share
-        );
-        assert!(share <= 0.1, "player {p}: {:.1}%", 100.0 * share);
-    }
 }
 
-/// Normal against normal: both players build transports and carry
-/// combat units with them, and set them down again; an engineer is
-/// carried too. A save taken while units are carried, loaded and run on
-/// with the AI inline or on worker threads and with one or many
-/// simulation threads, goes on exactly as the original.
-#[test]
-#[cfg_attr(debug_assertions, ignore = "needs a release build")]
-fn ai_carries_units_by_transport_deterministically() {
+fn builds_up_and_carries_units() -> String {
     use std::collections::BTreeMap;
+    use std::fmt::Write as _;
     let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
     let players: Vec<AiPlayer> = ais
         .iter()
         .map(|&(player, difficulty)| AiPlayer { player, difficulty })
         .collect();
     let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+    // The tick each player first held T3, a shield and a gun.
+    let mut strategic_at: [Option<u32>; 2] = [None; 2];
+    // Engineers and those without a job, summed every 10th tick.
+    let mut engineers = [(0u64, 0u64); 2];
     // Per player: transports seen, units carried with their types, and
     // carried units seen on the map again.
     let mut transports = [BTreeSet::new(), BTreeSet::new()];
@@ -687,19 +676,42 @@ fn ai_carries_units_by_transport_deterministically() {
     let mut set_down = [BTreeSet::new(), BTreeSet::new()];
     let mut save: Option<(u32, Vec<u8>)> = None;
     let mut trail = Vec::new();
+    let trail_len = 3 * MINUTE as usize;
+    let carrying_done = |transports: &[BTreeSet<_>; 2],
+                         carried: &[BTreeMap<_, UnitTypeId>; 2],
+                         set_down: &[BTreeSet<_>; 2]| {
+        (0..2).all(|p| {
+            let engineers = carried[p]
+                .values()
+                .filter(|t| t.def().is_engineer())
+                .count();
+            transports[p].len() >= 2 && carried[p].len() - engineers >= 8 && set_down[p].len() >= 8
+        }) && carried
+            .iter()
+            .any(|c| c.values().any(|t| t.def().is_engineer()))
+    };
     let end = 45 * MINUTE;
     while sim.current_tick() < end && sim.match_state().result().is_none() {
-        // The first tick from 36 minutes with units in the air.
-        if save.is_none() && sim.current_tick() >= 36 * MINUTE && sim.transports().passengers() > 0
+        let tick = sim.current_tick();
+        if tick >= 20 * MINUTE
+            && strategic_at.iter().all(Option::is_some)
+            && trail.len() >= trail_len
+            && carrying_done(&transports, &carried, &set_down)
         {
+            break;
+        }
+        // The first tick from 30 minutes with units in the air.
+        if save.is_none() && tick >= 30 * MINUTE && sim.transports().passengers() > 0 {
             driver.flush(&mut sim);
-            save = Some((sim.current_tick(), sim.save(&SaveInfo::default())));
+            save = Some((tick, sim.save(&SaveInfo::default())));
         }
         driver.before_tick(&mut sim);
-        let h = sim.tick();
-        if save.is_some() {
-            trail.push(h);
+        if save.is_some() && trail.len() < trail_len {
+            trail.push(sim.tick());
+        } else {
+            sim.tick_unhashed();
         }
+        let tick = sim.current_tick();
         let u = sim.units();
         for i in 0..u.len() {
             let p = usize::from(u.owners()[i]);
@@ -715,32 +727,72 @@ fn ai_carries_units_by_transport_deterministically() {
                 carried[usize::from(t.owner)].insert(c.id, c.unit_type);
             }
         }
+        if tick <= 20 * MINUTE && tick.is_multiple_of(10) {
+            for i in 0..u.len() {
+                let t = u.types()[i];
+                if t.def().is_engineer() && !t.is_commander() {
+                    let c = &mut engineers[usize::from(u.owners()[i])];
+                    c.0 += 1;
+                    c.1 += u64::from(u.work()[i].is_idle());
+                }
+            }
+        }
+        if tick.is_multiple_of(50) {
+            for (p, at) in strategic_at.iter_mut().enumerate() {
+                let (tier, shields, guns) = strategic(&sim, p as u8);
+                if at.is_none() && tier == 3 && shields >= 1 && guns >= 1 {
+                    *at = Some(tick);
+                }
+            }
+        }
     }
+    let mut summary = format!(
+        "stopped at {:.1} min\n",
+        sim.current_tick() as f32 / MINUTE as f32
+    );
     for p in 0..2 {
-        let engineers = carried[p]
+        let at = strategic_at[p].map_or("never".into(), |t| {
+            format!("at {:.1} min", t as f32 / MINUTE as f32)
+        });
+        let (all, jobless) = engineers[p];
+        let share = jobless as f64 / all as f64;
+        let n_eng = carried[p]
             .values()
             .filter(|t| t.def().is_engineer())
             .count();
-        let combat = carried[p].len() - engineers;
-        println!(
-            "player {p}: {} transports, carried {combat} combat units and {engineers} \
-             engineers, {} set down",
+        let combat = carried[p].len() - n_eng;
+        writeln!(
+            summary,
+            "player {p}: T3, shield and gun {at}; engineers without a job {:.1}% of the \
+             first 20 min; {} transports carried {combat} combat units and {n_eng} \
+             engineers, and set {} down",
+            100.0 * share,
             transports[p].len(),
             set_down[p].len()
+        )
+        .unwrap();
+    }
+    print!("{summary}");
+    for p in 0..2 {
+        assert!(
+            strategic_at[p].is_some_and(|t| t <= 40 * MINUTE),
+            "player {p}: T3, shield and gun at tick {:?}",
+            strategic_at[p]
         );
-        assert!(transports[p].len() >= 2, "player {p}");
-        assert!(combat >= 8, "player {p}: {combat} combat units carried");
-        assert!(set_down[p].len() >= 8, "player {p}");
+        let share = engineers[p].1 as f64 / engineers[p].0 as f64;
+        assert!(
+            share <= 0.1,
+            "player {p}: engineers jobless {:.1}%",
+            100.0 * share
+        );
     }
     assert!(
-        carried
-            .iter()
-            .any(|c| c.values().any(|t| t.def().is_engineer())),
-        "an engineer is carried"
+        carrying_done(&transports, &carried, &set_down),
+        "transports carried too little"
     );
 
-    let (save_at, bytes) = save.expect("units are carried after 36 minutes");
-    let ticks = trail.len().min(3 * MINUTE as usize);
+    let (save_at, bytes) = save.expect("units are carried after 30 minutes");
+    let ticks = trail.len();
     let run = |threads: Threads, sim_threads: usize| {
         in_pool(sim_threads, || {
             let (mut sim, _) = Sim::load(&bytes, None).unwrap();
@@ -755,6 +807,7 @@ fn ai_carries_units_by_transport_deterministically() {
                 .collect::<Vec<_>>()
         })
     };
-    assert_eq!(run(Threads::Inline, 1), trail[..ticks]);
-    assert_eq!(run(Threads::Workers(3), 8), trail[..ticks]);
+    assert_eq!(run(Threads::Inline, 1), trail);
+    assert_eq!(run(Threads::Workers(3), 8), trail);
+    summary
 }

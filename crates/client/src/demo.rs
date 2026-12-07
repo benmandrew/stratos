@@ -1542,81 +1542,67 @@ mod tests {
     }
 
     /// Thirty-three minutes of the full-size demo: both sides grow their
-    /// economy, reach T3 by twenty minutes, then raise shields and
-    /// long-range guns. Match-length, so only `--profile full` runs it.
+    /// economy, reach T3 by twenty minutes, then raise shields and finish
+    /// a long-range gun by tick 19,800. Match-length, so only `--profile
+    /// full` runs it, and it is skipped if this test binary has passed it
+    /// before; see the `test-cache` crate.
     #[test]
     fn both_sides_reach_t3_then_build_strategic_weapons() {
-        let (mut sim, mut demo) = new_match(crate::SEED, crate::MAP_SAMPLES);
-        let mut survey = crate::survey::Survey::new(PLAYERS);
-        let start = [0, 1].map(|p| *sim.economy().player(p).unwrap());
-        while sim.current_tick() < 12_000 {
-            demo.issue(&mut sim);
-            sim.tick();
-            survey.update(&sim);
-        }
-        sim.check_invariants().unwrap();
-        for p in 0..PLAYERS {
-            let e = sim.economy().player(p as u8).unwrap();
-            println!(
-                "player {p}: mass {:.0}/s, energy {:.0}/s, {} structures, {} units, \
-                 T2 at {:?}, T3 at {:?}",
-                e.mass_income,
-                e.energy_income,
-                e.structures,
-                e.units,
-                survey.tier_tick[p][0],
-                survey.tier_tick[p][1],
-            );
-            assert!(
-                e.mass_income >= 10.0 * start[p].mass_income,
-                "player {p} mass"
-            );
-            assert!(
-                e.energy_income >= 10.0 * start[p].energy_income,
-                "player {p} energy"
-            );
-            assert_eq!(survey.tier[p], 3, "player {p} reaches T3");
-            assert!(demo.stats.waves[p] > 0, "player {p} attacks");
-        }
-        // Late in the match, both sides raise shields; long-range guns are
-        // checked in `both_sides_build_long_range_guns`.
-        while sim.current_tick() < 19_800 {
-            demo.issue(&mut sim);
-            sim.tick();
-        }
-        sim.check_invariants().unwrap();
-        let s = sim.structures();
-        for p in 0..PLAYERS {
-            let side = Side::new(&sim, p);
-            let built = |k: StructureKind| {
-                side.structures
-                    .iter()
-                    .filter(|&&j| s.is_complete(j) && s.types()[j].def().kind == k)
-                    .count()
-            };
-            assert!(built(StructureKind::Shield) > 0, "player {p} shields");
-        }
-    }
-
-    /// Both sides finish a long-range gun by tick 19,800.
-    #[test]
-    fn both_sides_build_long_range_guns() {
-        let (mut sim, mut demo) = new_match(crate::SEED, crate::MAP_SAMPLES);
-        while sim.current_tick() < 19_800 {
-            demo.issue(&mut sim);
-            sim.tick();
-        }
-        let s = sim.structures();
-        for p in 0..PLAYERS {
-            let side = Side::new(&sim, p);
-            let guns = side
-                .structures
-                .iter()
-                .filter(|&&j| {
-                    s.is_complete(j) && s.types()[j].def().kind == StructureKind::Artillery
-                })
-                .count();
-            assert!(guns > 0, "player {p} long-range gun");
-        }
+        test_cache::once("both_sides_reach_t3_then_build_strategic_weapons", || {
+            let (mut sim, mut demo) = new_match(crate::SEED, crate::MAP_SAMPLES);
+            let mut survey = crate::survey::Survey::new(PLAYERS);
+            let start = [0, 1].map(|p| *sim.economy().player(p).unwrap());
+            while sim.current_tick() < 12_000 {
+                demo.issue(&mut sim);
+                sim.tick_unhashed();
+                survey.update(&sim);
+            }
+            sim.check_invariants().unwrap();
+            for p in 0..PLAYERS {
+                let e = sim.economy().player(p as u8).unwrap();
+                println!(
+                    "player {p}: mass {:.0}/s, energy {:.0}/s, {} structures, {} units, \
+                     T2 at {:?}, T3 at {:?}",
+                    e.mass_income,
+                    e.energy_income,
+                    e.structures,
+                    e.units,
+                    survey.tier_tick[p][0],
+                    survey.tier_tick[p][1],
+                );
+                assert!(
+                    e.mass_income >= 10.0 * start[p].mass_income,
+                    "player {p} mass"
+                );
+                assert!(
+                    e.energy_income >= 10.0 * start[p].energy_income,
+                    "player {p} energy"
+                );
+                assert_eq!(survey.tier[p], 3, "player {p} reaches T3");
+                assert!(demo.stats.waves[p] > 0, "player {p} attacks");
+            }
+            // Late in the match, both sides raise shields and long-range guns.
+            while sim.current_tick() < 19_800 {
+                demo.issue(&mut sim);
+                sim.tick_unhashed();
+            }
+            sim.check_invariants().unwrap();
+            let s = sim.structures();
+            for p in 0..PLAYERS {
+                let side = Side::new(&sim, p);
+                let built = |k: StructureKind| {
+                    side.structures
+                        .iter()
+                        .filter(|&&j| s.is_complete(j) && s.types()[j].def().kind == k)
+                        .count()
+                };
+                assert!(built(StructureKind::Shield) > 0, "player {p} shields");
+                assert!(
+                    built(StructureKind::Artillery) > 0,
+                    "player {p} long-range gun"
+                );
+            }
+            String::new()
+        });
     }
 }

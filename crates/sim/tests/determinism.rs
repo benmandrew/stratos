@@ -459,13 +459,16 @@ fn run(seed: u64) -> Vec<u64> {
 
 #[test]
 fn repeated_runs_match() {
-    let a = run(12345);
-    let b = run(12345);
-    assert_eq!(a, b);
-    // The hash tracks the state: it changes from tick to tick, and with
-    // the seed.
-    assert!(a.windows(2).all(|w| w[0] != w[1]));
-    assert_ne!(a, run(54321));
+    test_cache::once("repeated_runs_match", || {
+        let a = run(12345);
+        let b = run(12345);
+        assert_eq!(a, b);
+        // The hash tracks the state: it changes from tick to tick, and with
+        // the seed.
+        assert!(a.windows(2).all(|w| w[0] != w[1]));
+        assert_ne!(a, run(54321));
+        String::new()
+    });
 }
 
 #[test]
@@ -508,47 +511,50 @@ fn unhashed_ticks_reach_the_same_state() {
 /// falling.
 #[test]
 fn saves_continue_like_the_original() {
-    let seed = 2_024;
-    let info = SaveInfo::default();
-    let mut sim = scenario(seed);
-    let at = [0, 1, 75, 155, 205, 270];
-    let mut saves = Vec::new();
-    let mut hashes = Vec::new();
-    let (mut in_flight, mut recharging, mut mid_defeat) = (false, false, false);
-    let mut mid_fall = false;
-    while sim.current_tick() < TICKS {
-        let t = sim.current_tick();
-        if at.contains(&t) {
-            in_flight |= sim.projectiles().len() > 100;
-            mid_fall |= !sim.falls().is_empty();
-            let st = sim.structures();
-            // Shields first come up at about tick 200; one is knocked
-            // down before 270.
-            let shields = (0..st.len())
-                .filter(|&j| st.types()[j] == StructureTypeId::SHIELD_GENERATOR)
-                .map(|j| st.shields()[j])
-                .collect::<Vec<_>>();
-            recharging |= t > 200
-                && shields.iter().any(|s| s.is_up())
-                && shields.iter().any(|s| !s.is_up() && s.down > 0);
-            let e = sim.economy().player(LOSER).unwrap();
-            mid_defeat |= sim.match_state().is_defeated(LOSER) && e.units + e.structures > 0;
-            saves.push((t, sim.save(&info)));
+    test_cache::once("saves_continue_like_the_original", || {
+        let seed = 2_024;
+        let info = SaveInfo::default();
+        let mut sim = scenario(seed);
+        let at = [0, 1, 75, 155, 205, 270];
+        let mut saves = Vec::new();
+        let mut hashes = Vec::new();
+        let (mut in_flight, mut recharging, mut mid_defeat) = (false, false, false);
+        let mut mid_fall = false;
+        while sim.current_tick() < TICKS {
+            let t = sim.current_tick();
+            if at.contains(&t) {
+                in_flight |= sim.projectiles().len() > 100;
+                mid_fall |= !sim.falls().is_empty();
+                let st = sim.structures();
+                // Shields first come up at about tick 200; one is knocked
+                // down before 270.
+                let shields = (0..st.len())
+                    .filter(|&j| st.types()[j] == StructureTypeId::SHIELD_GENERATOR)
+                    .map(|j| st.shields()[j])
+                    .collect::<Vec<_>>();
+                recharging |= t > 200
+                    && shields.iter().any(|s| s.is_up())
+                    && shields.iter().any(|s| !s.is_up() && s.down > 0);
+                let e = sim.economy().player(LOSER).unwrap();
+                mid_defeat |= sim.match_state().is_defeated(LOSER) && e.units + e.structures > 0;
+                saves.push((t, sim.save(&info)));
+            }
+            hashes.push(sim.tick());
         }
-        hashes.push(sim.tick());
-    }
-    assert!(in_flight && mid_defeat, "{in_flight} {mid_defeat}");
-    assert!(mid_fall, "no save caught an aircraft falling");
-    assert!(recharging, "no save caught a shield down");
-    for (t, bytes) in saves {
-        let (mut b, _) = Sim::load(&bytes, None).unwrap();
-        assert_eq!(b.current_tick(), t);
-        assert_eq!(b.save(&info), bytes, "re-saving tick {t}");
-        for k in t..TICKS {
-            assert_eq!(b.tick(), hashes[k as usize], "saved at {t}, tick {k}");
+        assert!(in_flight && mid_defeat, "{in_flight} {mid_defeat}");
+        assert!(mid_fall, "no save caught an aircraft falling");
+        assert!(recharging, "no save caught a shield down");
+        for (t, bytes) in saves {
+            let (mut b, _) = Sim::load(&bytes, None).unwrap();
+            assert_eq!(b.current_tick(), t);
+            assert_eq!(b.save(&info), bytes, "re-saving tick {t}");
+            for k in t..TICKS {
+                assert_eq!(b.tick(), hashes[k as usize], "saved at {t}, tick {k}");
+            }
+            b.check_invariants().unwrap();
         }
-        b.check_invariants().unwrap();
-    }
+        String::new()
+    });
 }
 
 /// Records the scenario, and returns the replay and its per-tick hashes.
@@ -567,84 +573,90 @@ fn recorded(seed: u64) -> (Replay, Vec<u64>) {
 
 #[test]
 fn replays_reproduce_the_hash_trail_and_seek() {
-    let (replay, hashes) = recorded(99);
-    let bytes = replay.to_bytes();
-    let back = Replay::from_bytes(&bytes).unwrap();
-    assert_eq!(back.to_bytes(), bytes);
-    assert_eq!((back.start_tick, back.end_tick), (0, TICKS));
-    let check = Playback::new(back.clone()).unwrap().run_to_end();
-    assert!(check.ok(), "{check:?}");
-    // Seeking back loads the nearest save on the way and runs on.
-    let mut p = Playback::with_snapshots(back, 100).unwrap();
-    p.seek(250).unwrap();
-    assert_eq!(p.step(), Some(hashes[250]));
-    p.seek(120).unwrap();
-    assert_eq!(p.sim().current_tick(), 120);
-    assert_eq!(p.step(), Some(hashes[120]));
-    p.seek(30).unwrap();
-    assert_eq!(p.step(), Some(hashes[30]));
-    p.seek(299).unwrap();
-    assert_eq!(p.step(), Some(hashes[299]));
-    assert!(p.at_end() && p.step().is_none());
-    // A deflated save kept at ticks 0, 100 and 200.
-    let (count, bytes) = p.snapshot_memory();
-    assert!(count == 3 && bytes > 0, "{count} {bytes}");
-    p.seek(0).unwrap();
-    let check = p.run_to_end();
-    assert!(check.ok(), "{check:?}");
+    test_cache::once("replays_reproduce_the_hash_trail_and_seek", || {
+        let (replay, hashes) = recorded(99);
+        let bytes = replay.to_bytes();
+        let back = Replay::from_bytes(&bytes).unwrap();
+        assert_eq!(back.to_bytes(), bytes);
+        assert_eq!((back.start_tick, back.end_tick), (0, TICKS));
+        let check = Playback::new(back.clone()).unwrap().run_to_end();
+        assert!(check.ok(), "{check:?}");
+        // Seeking back loads the nearest save on the way and runs on.
+        let mut p = Playback::with_snapshots(back, 100).unwrap();
+        p.seek(250).unwrap();
+        assert_eq!(p.step(), Some(hashes[250]));
+        p.seek(120).unwrap();
+        assert_eq!(p.sim().current_tick(), 120);
+        assert_eq!(p.step(), Some(hashes[120]));
+        p.seek(30).unwrap();
+        assert_eq!(p.step(), Some(hashes[30]));
+        p.seek(299).unwrap();
+        assert_eq!(p.step(), Some(hashes[299]));
+        assert!(p.at_end() && p.step().is_none());
+        // A deflated save kept at ticks 0, 100 and 200.
+        let (count, bytes) = p.snapshot_memory();
+        assert!(count == 3 && bytes > 0, "{count} {bytes}");
+        p.seek(0).unwrap();
+        let check = p.run_to_end();
+        assert!(check.ok(), "{check:?}");
 
-    // A replay can start from a save: record from tick 150 of a loaded
-    // game.
-    let mut sim = scenario(99);
-    while sim.current_tick() < 150 {
-        sim.tick();
-    }
-    let (mut sim, _) = Sim::load(&sim.save(&SaveInfo::default()), None).unwrap();
-    let mut rec = Recorder::new(&sim, &SaveInfo::default());
-    while sim.current_tick() < TICKS {
-        let h = sim.tick();
-        rec.record(&sim, h);
-    }
-    let part = rec.replay(&sim);
-    assert_eq!(part.start_tick, 150);
-    let check = Playback::new(part).unwrap().run_to_end();
-    assert!(check.ok(), "{check:?}");
+        // A replay can start from a save: record from tick 150 of a loaded
+        // game.
+        let mut sim = scenario(99);
+        while sim.current_tick() < 150 {
+            sim.tick();
+        }
+        let (mut sim, _) = Sim::load(&sim.save(&SaveInfo::default()), None).unwrap();
+        let mut rec = Recorder::new(&sim, &SaveInfo::default());
+        while sim.current_tick() < TICKS {
+            let h = sim.tick();
+            rec.record(&sim, h);
+        }
+        let part = rec.replay(&sim);
+        assert_eq!(part.start_tick, 150);
+        let check = Playback::new(part).unwrap().run_to_end();
+        assert!(check.ok(), "{check:?}");
+        String::new()
+    });
 }
 
 #[test]
 fn tampering_is_caught_at_the_first_divergent_tick() {
-    let (replay, _) = recorded(99);
-    // Move one of player 0's tick-60 spawns.
-    let mut moved = replay.clone();
-    let k = moved
-        .commands
-        .iter()
-        .position(|c| c.tick == 60 && c.player == 0)
-        .unwrap();
-    let CommandKind::DebugSpawn { pos, .. } = &mut moved.commands[k].kind else {
-        panic!("tick 60 holds spawns");
-    };
-    *pos += Vec2::new(150.0, 0.0);
-    let check = Playback::new(moved).unwrap().run_to_end();
-    assert_eq!(check.divergence.map(|d| d.tick), Some(60), "{check:?}");
-    assert!(!check.ok());
+    test_cache::once("tampering_is_caught_at_the_first_divergent_tick", || {
+        let (replay, _) = recorded(99);
+        // Move one of player 0's tick-60 spawns.
+        let mut moved = replay.clone();
+        let k = moved
+            .commands
+            .iter()
+            .position(|c| c.tick == 60 && c.player == 0)
+            .unwrap();
+        let CommandKind::DebugSpawn { pos, .. } = &mut moved.commands[k].kind else {
+            panic!("tick 60 holds spawns");
+        };
+        *pos += Vec2::new(150.0, 0.0);
+        let check = Playback::new(moved).unwrap().run_to_end();
+        assert_eq!(check.divergence.map(|d| d.tick), Some(60), "{check:?}");
+        assert!(!check.ok());
 
-    // Drop a command.
-    let mut dropped = replay.clone();
-    dropped.commands.remove(k);
-    let check = Playback::new(dropped).unwrap().run_to_end();
-    assert_eq!(check.divergence.map(|d| d.tick), Some(60));
+        // Drop a command.
+        let mut dropped = replay.clone();
+        dropped.commands.remove(k);
+        let check = Playback::new(dropped).unwrap().run_to_end();
+        assert_eq!(check.divergence.map(|d| d.tick), Some(60));
 
-    // A wrong hash in the trail.
-    let mut trail = replay.clone();
-    trail.trail[200] ^= 1;
-    let check = Playback::new(trail).unwrap().run_to_end();
-    assert_eq!(check.divergence.map(|d| d.tick), Some(200));
-    // A wrong final hash.
-    let mut last = replay;
-    last.final_hash ^= 1 << 40;
-    let check = Playback::new(last).unwrap().run_to_end();
-    assert!(!check.ok());
+        // A wrong hash in the trail.
+        let mut trail = replay.clone();
+        trail.trail[200] ^= 1;
+        let check = Playback::new(trail).unwrap().run_to_end();
+        assert_eq!(check.divergence.map(|d| d.tick), Some(200));
+        // A wrong final hash.
+        let mut last = replay;
+        last.final_hash ^= 1 << 40;
+        let check = Playback::new(last).unwrap().run_to_end();
+        assert!(!check.ok());
+        String::new()
+    });
 }
 
 /// A replay written with other balance data is refused, not played into

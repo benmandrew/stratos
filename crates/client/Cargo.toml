@@ -16,6 +16,9 @@ rayon.workspace = true
 ai = { path = "../ai" }
 sim = { path = "../sim" }
 
+[dev-dependencies]
+test-cache.workspace = true
+
 [features]
 # Writes a Chrome trace of every system and render phase to
 # `trace-<timestamp>.json`, for profiling.

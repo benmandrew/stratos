@@ -13,6 +13,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Run every match-length test, even if a restored cache recorded a pass.
+  STRATOS_TEST_CACHE: "off"
 
 jobs:
   test:
