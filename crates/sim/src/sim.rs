@@ -13,7 +13,7 @@ use crate::engineers::Job;
 use crate::events::{Event, EventKind, EventQueue};
 use crate::factories::{FactoryGroups, MAX_QUEUE};
 use crate::falls::{Fall, MIN_FALL_M};
-use crate::groups::{Groups, formation};
+use crate::groups::{Groups, Waypoint, WaypointKind, formation};
 use crate::hash::StateHasher;
 use crate::heightmap::{Heightmap, METRES_PER_UNIT};
 use crate::intel::{INTEL_PERIOD, Intel};
@@ -454,6 +454,9 @@ impl Sim {
         self.engineer_logic();
         timings.engineers = lap();
         self.drop_lost_targets();
+        self.advance_plans();
+        self.guard_groups();
+        self.answer_hits();
         self.follow_attack_targets();
         self.plan_routes();
         timings.paths = lap();
@@ -522,6 +525,14 @@ impl Sim {
                 }
             }
             CommandKind::Stop { units } => self.stop_units(player, units),
+            CommandKind::Waypoint {
+                units,
+                target,
+                kind,
+                queue,
+                facing,
+            } => self.order_waypoint(player, units, *target, *kind, *queue, *facing),
+            CommandKind::Guard { units, target } => self.order_guard(player, units, *target),
             CommandKind::Build {
                 units,
                 structure_type,
@@ -919,7 +930,7 @@ impl Sim {
     /// Whether `player` knows of a unit or structure well enough to
     /// attack it: a unit it detects, or a targetable structure it detects
     /// or remembers. Returns where it is, or `None`.
-    fn known_target(&self, player: u8, target: Target) -> Option<Vec2> {
+    pub(crate) fn known_target(&self, player: u8, target: Target) -> Option<Vec2> {
         match target {
             Target::Unit(h) => {
                 let j = self.units.dense_index(h)?;
@@ -1035,7 +1046,8 @@ impl Sim {
     }
 
     /// Gives one layer's units of an order a group, formation slots and a
-    /// fresh move state.
+    /// fresh move state, and returns the group's ID. A move or
+    /// attack-move gets a plan of one waypoint, so more can be queued.
     pub(crate) fn order_group(
         &mut self,
         layer: Layer,
@@ -1043,8 +1055,33 @@ impl Sim {
         goal: Vec2,
         order: Order,
         attack: Option<Target>,
-    ) {
-        let u = &mut self.units;
+    ) -> u32 {
+        let (centre, speed, _) = self.muster(rows);
+        let heading = heading_to(centre, goal, 0.0);
+        let owner = self.units.owner[rows[0]];
+        let group = self.groups.push(owner, layer, goal, heading, speed, attack);
+        let kind = match order {
+            Order::Move if attack.is_none() => Some(WaypointKind::Move),
+            Order::AttackMove if attack.is_none() => Some(WaypointKind::AttackMove),
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && let Some(g) = self.groups.get_mut(group)
+        {
+            g.plan.push(Waypoint {
+                pos: goal,
+                kind,
+                facing: None,
+            });
+        }
+        self.form(group, rows, order);
+        group
+    }
+
+    /// The centre of units `rows`, the slowest one's top speed and the
+    /// largest one's radius.
+    pub(crate) fn muster(&self, rows: &[usize]) -> (Vec2, f32, f32) {
+        let u = &self.units;
         let mut centre = Vec2::ZERO;
         let mut speed = f32::INFINITY;
         let mut radius = 0.0f32;
@@ -1054,18 +1091,36 @@ impl Sim {
             speed = speed.min(t.max_speed);
             radius = radius.max(t.radius);
         }
-        let centre = centre / rows.len() as f32;
-        let to_goal = goal - centre;
-        let heading = libm::atan2f(to_goal.y, to_goal.x);
-        let gap = match layer {
-            Layer::Land => LAND_GAP_M,
-            Layer::Air => AIR_GAP_M,
+        (centre / rows.len().max(1) as f32, speed, radius)
+    }
+
+    /// Gives units `rows` of group `group` formation slots round its goal,
+    /// facing its heading, and a fresh move state under `order`.
+    pub(crate) fn form(&mut self, group: u32, rows: &[usize], order: Order) {
+        let Some(g) = self.groups.get(group) else {
+            return;
         };
+        let (layer, goal, heading) = (g.layer, g.goal, g.heading);
+        let (_, _, radius) = self.muster(rows);
+        let u = &self.units;
         let members: Vec<(Vec2, u64)> = rows.iter().map(|&i| (u.pos[i].xy(), u.id[i].0)).collect();
-        let slots = formation(goal, heading, 2.0 * radius + gap, &members);
-        let owner = u.owner[rows[0]];
-        let group = self.groups.push(owner, layer, goal, heading, speed, attack);
-        for (&i, &slot) in rows.iter().zip(&slots) {
+        let slots = formation(goal, heading, 2.0 * radius + gap(layer), &members);
+        self.assign(group, layer, rows, &slots, goal, order);
+    }
+
+    /// Sends units `rows` of group `group` to `slots`, one each, moved
+    /// onto cells land units can stand in, under `order`.
+    pub(crate) fn assign(
+        &mut self,
+        group: u32,
+        layer: Layer,
+        rows: &[usize],
+        slots: &[Vec2],
+        goal: Vec2,
+        order: Order,
+    ) {
+        let u = &mut self.units;
+        for (&i, &slot) in rows.iter().zip(slots) {
             let mut slot = self.heightmap.clamp(slot);
             let mut flags = 0;
             if layer == Layer::Land {
@@ -1109,15 +1164,22 @@ impl Sim {
         let died_before = self.stats.died;
         let removed_before = self.stats.structures_removed;
         let placed_before = self.stats.structures_placed;
+        let guarded = self.guarded();
+        let mut answers = Vec::new();
         for e in &events {
             match e.kind {
                 EventKind::Death { unit } => self.kill(unit),
-                EventKind::Damage { unit, amount } => {
+                EventKind::Damage { unit, amount, by } => {
                     if let Some(i) = self.units.dense_index(unit) {
                         let h = &mut self.units.health[i];
                         *h -= amount;
                         if *h <= 0.0 {
                             self.kill(unit);
+                        } else {
+                            self.note_hit(&guarded, Target::Unit(unit), by);
+                            if self.may_answer(i, by) {
+                                answers.push((unit, by));
+                            }
                         }
                     }
                 }
@@ -1161,12 +1223,18 @@ impl Sim {
                         self.remove_structure(structure, &mut touched);
                     }
                 }
-                EventKind::DamageStructure { structure, amount } => {
+                EventKind::DamageStructure {
+                    structure,
+                    amount,
+                    by,
+                } => {
                     if let Some(j) = self.structures.dense_index(structure) {
                         let h = &mut self.structures.health[j];
                         *h -= amount;
                         if *h <= 0.0 {
                             self.destroy_structure(structure, &mut touched);
+                        } else {
+                            self.note_hit(&guarded, Target::Structure(structure), by);
                         }
                     }
                 }
@@ -1193,6 +1261,7 @@ impl Sim {
         }
         self.sorted_events = events;
         self.sorted_events.clear();
+        self.start_replies(answers);
         self.match_state.settle(self.tick);
         if self.stats.died != died_before || self.stats.structures_removed != removed_before {
             self.forget_dead();
@@ -1446,7 +1515,7 @@ impl Sim {
                         w.beam = 0;
                     }
                 }
-                if let Order::Attack(h) = *order
+                if let Order::Attack(h) | Order::Guard(h) = *order
                     && !alive(h)
                 {
                     *order = Order::Move;
@@ -1475,6 +1544,10 @@ impl Sim {
         for g in &mut self.groups.list {
             if g.attack.is_some_and(|h| !alive(h)) {
                 g.attack = None;
+            }
+            if g.guard.is_some_and(|h| !alive(h)) {
+                g.guard = None;
+                g.hit = None;
             }
         }
     }
@@ -1806,7 +1879,12 @@ impl Sim {
                 ));
             }
             let m = &u.mv[i];
-            if u.target[i].is_some() != (m.group != NO_GROUP) {
+            let waiting = m.has(move_flags::WAITING);
+            let ok = match u.target[i] {
+                Some(_) => m.group != NO_GROUP && !waiting,
+                None => (m.group != NO_GROUP) == waiting,
+            };
+            if !ok {
                 return Err(format!("row {i}: target {:?} but {m:?}", u.target[i]));
             }
             if m.group != NO_GROUP {
@@ -2011,6 +2089,15 @@ impl Sim {
                     return Err(format!("row {i} attacks without a move order"));
                 }
             }
+            if let Order::Guard(h) = u.order[i] {
+                let guarding = self
+                    .groups
+                    .get(u.mv[i].group)
+                    .is_some_and(|g| g.guard == Some(h));
+                if !alive(h) || !guarding {
+                    return Err(format!("row {i} guards {h:?} outside a guard group"));
+                }
+            }
         }
         if self
             .projectiles
@@ -2028,6 +2115,14 @@ impl Sim {
             .find(|g| g.attack.is_some_and(|h| !alive(h)))
         {
             return Err(format!("group {} follows a dead target", g.id));
+        }
+        if let Some(g) = self
+            .groups
+            .list
+            .iter()
+            .find(|g| g.guard.is_some_and(|h| !alive(h)))
+        {
+            return Err(format!("group {} guards a dead target", g.id));
         }
         for j in 0..st.len() {
             let t = st.stype[j].def();
@@ -2080,6 +2175,26 @@ impl Sim {
             ));
         }
         Ok(())
+    }
+}
+
+/// The direction from `from` to `to`, in radians, or `fallback` if they
+/// are the same point.
+pub(crate) fn heading_to(from: Vec2, to: Vec2, fallback: f32) -> f32 {
+    let d = to - from;
+    if d.length_squared() > 0.0 {
+        libm::atan2f(d.y, d.x)
+    } else {
+        fallback
+    }
+}
+
+/// The gap left between formation slots in a layer, beyond the members'
+/// size.
+pub(crate) fn gap(layer: Layer) -> f32 {
+    match layer {
+        Layer::Land => LAND_GAP_M,
+        Layer::Air => AIR_GAP_M,
     }
 }
 

@@ -19,7 +19,7 @@
 use rayon::prelude::*;
 
 use crate::combat::{Impact, StructView, World};
-use crate::events::{Event, NewProjectile};
+use crate::events::{Event, NewProjectile, ShotFrom};
 use crate::hash::StateHasher;
 use crate::math::Vec3;
 use crate::sim::{Sim, TICK_RATE_HZ, TICK_SECONDS};
@@ -108,6 +108,9 @@ pub struct Projectiles {
     pub(crate) age: Vec<u16>,
     /// What a homing missile steers towards.
     pub(crate) target: Vec<Option<Target>>,
+    /// The unit or structure that fired it; the handle goes stale if the
+    /// shooter dies.
+    pub(crate) shooter: Vec<Target>,
 }
 
 impl Projectiles {
@@ -162,6 +165,7 @@ impl Projectiles {
         self.prev_pos.push(p.origin);
         self.age.push(0);
         self.target.push(p.target);
+        self.shooter.push(p.shooter);
     }
 
     /// Removes the given rows, which must be sorted and distinct, keeping
@@ -191,6 +195,7 @@ impl Projectiles {
         retain(&mut self.prev_pos, &keep);
         retain(&mut self.age, &keep);
         retain(&mut self.target, &keep);
+        retain(&mut self.shooter, &keep);
     }
 
     pub(crate) fn hash_into(&self, h: &mut StateHasher) {
@@ -205,6 +210,7 @@ impl Projectiles {
         h.write_column(&self.prev_pos, write_vec3);
         h.write_column(&self.age, |h, &a| h.write_u16(a));
         h.write_column(&self.target, |h, &t| write_target(h, t));
+        h.write_column(&self.shooter, |h, &t| write_target(h, Some(t)));
     }
 
     pub fn check_invariants(&self) -> Result<(), String> {
@@ -218,6 +224,7 @@ impl Projectiles {
             self.prev_pos.len(),
             self.age.len(),
             self.target.len(),
+            self.shooter.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(format!(
@@ -321,8 +328,8 @@ impl Sim {
         };
         let extent = self.heightmap.extent();
         let p = &mut self.projectiles;
-        let (pid, powner, pweapon, porigin, ptarget) =
-            (&p.id, &p.owner, &p.weapon, &p.origin, &p.target);
+        let (pid, powner, pweapon, porigin, ptarget, pshooter) =
+            (&p.id, &p.owner, &p.weapon, &p.origin, &p.target, &p.shooter);
         let out = (
             p.pos.par_iter_mut(),
             p.prev_pos.par_iter_mut(),
@@ -361,8 +368,12 @@ impl Sim {
                 {
                     *pos = hit.point;
                     let mut seq = 0;
+                    let by = ShotFrom {
+                        attacker: pshooter[k],
+                        from: origin.xy(),
+                    };
                     let mut damage = |out: &mut Out, r| {
-                        let (target, kind) = world.damage(r, w.damage);
+                        let (target, kind) = world.damage(r, w.damage, by);
                         out.events.push(Event {
                             target,
                             source,

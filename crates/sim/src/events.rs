@@ -27,6 +27,16 @@ pub struct NewProjectile {
     pub vel: Vec3,
     /// What a homing missile steers towards.
     pub target: Option<Target>,
+    /// The unit or structure that fired it.
+    pub shooter: Target,
+}
+
+/// Who fired a shot that did damage, and where it was when it fired,
+/// for return fire and guards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShotFrom {
+    pub attacker: Target,
+    pub from: Vec2,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,8 +54,13 @@ pub enum EventKind {
     /// gone.
     Death { unit: UnitHandle },
     /// Take health from a unit; at zero it dies and leaves a wreck.
-    /// Ignored if the unit is already gone.
-    Damage { unit: UnitHandle, amount: f32 },
+    /// Ignored if the unit is already gone. An idle unit that survives
+    /// may answer the shot.
+    Damage {
+        unit: UnitHandle,
+        amount: f32,
+        by: ShotFrom,
+    },
     /// Create a projectile. The target is [`EntityId::NONE`], as for
     /// spawns; the source is the shooter.
     SpawnProjectile(NewProjectile),
@@ -72,6 +87,7 @@ pub enum EventKind {
     DamageStructure {
         structure: StructureHandle,
         amount: f32,
+        by: ShotFrom,
     },
     /// Destroy a structure, leaving a wreck, whatever its health: a
     /// defeated player's base going down. Ignored if it is already gone.

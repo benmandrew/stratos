@@ -36,10 +36,12 @@ use crate::commands::{Command, CommandKind, CommandLog};
 use crate::defeat::{MatchResult, MatchState, PlayerStatus};
 use crate::economy::{Economy, MAX_PLAYERS, PlayerEconomy};
 use crate::engineers::{Active, Job, Work};
-use crate::events::{Event, EventKind, EventQueue, NewProjectile};
+use crate::events::{Event, EventKind, EventQueue, NewProjectile, ShotFrom};
 use crate::factories::{FactoryGroup, FactoryGroups};
 use crate::falls::Fall;
-use crate::groups::{Group, Groups, Route};
+use crate::groups::{
+    Group, Groups, Hit, MAX_WAYPOINTS, NO_LOOP, NOT_ARRIVED, Reply, Route, Waypoint, WaypointKind,
+};
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
 use crate::map::{MapInfo, generate_skirmish_map};
@@ -62,7 +64,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 3;
+pub const SAVE_VERSION: u32 = 4;
 
 /// Magic, version, balance fingerprint and body length.
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
@@ -491,10 +493,14 @@ impl Sim {
             return Err("a unit has an unknown owner".into());
         }
         // Only land units follow routes; aircraft steer straight.
-        let known = move_flags::NEED_ROUTE | move_flags::DIRECT | move_flags::CHECK_LINE;
+        let known = move_flags::NEED_ROUTE
+            | move_flags::DIRECT
+            | move_flags::CHECK_LINE
+            | move_flags::WAITING;
         for (i, m) in u.mv.iter().enumerate() {
             let air = u.unit_type[i].def().layer == Layer::Air;
-            if m.flags & !known != 0 || (air && (m.flags != 0 || m.route != NO_ROUTE)) {
+            let air_flags = m.flags & !move_flags::WAITING;
+            if m.flags & !known != 0 || (air && (air_flags != 0 || m.route != NO_ROUTE)) {
                 return Err(format!("row {i} has move state {m:?}"));
             }
         }
@@ -582,6 +588,25 @@ impl Sim {
             {
                 return Err(format!("group {} is not valid", g.id));
             }
+            let n = g.plan.len();
+            let points = n <= MAX_WAYPOINTS + 1
+                && g.plan
+                    .iter()
+                    .all(|w| in_map(w.pos) && w.facing.is_none_or(f32::is_finite));
+            let indices = if n == 0 {
+                g.current == 0 && g.loop_start == NO_LOOP
+            } else {
+                usize::from(g.current) < n
+                    && (g.loop_start == NO_LOOP || usize::from(g.loop_start) < n)
+            };
+            let hit = |h: &Hit| h.from.is_finite() && h.tick <= self.tick;
+            let orders = (g.arrived == NOT_ARRIVED || g.arrived <= self.tick)
+                && g.hit.as_ref().is_none_or(hit)
+                && g.reply.as_ref().is_none_or(|r| hit(&r.hit))
+                && !(g.guard.is_some() && (g.attack.is_some() || n > 0));
+            if !(points && indices && orders) {
+                return Err(format!("group {} has an unusable plan or order", g.id));
+            }
         }
         let p = &self.projectiles;
         let lens = [
@@ -593,6 +618,7 @@ impl Sim {
             p.prev_pos.len(),
             p.age.len(),
             p.target.len(),
+            p.shooter.len(),
         ];
         if lens.iter().any(|&l| l != p.len()) {
             return Err(format!("projectile column lengths {lens:?} differ"));
@@ -659,6 +685,9 @@ impl Sim {
                     footprint,
                     ..
                 } => player(*owner) && structure(*stype) && on_map(footprint),
+                EventKind::Damage { by, .. } | EventKind::DamageStructure { by, .. } => {
+                    by.from.is_finite()
+                }
                 _ => true,
             };
             if !ok {
@@ -777,6 +806,7 @@ persist_enum!(Order {
     0 => Move {},
     1 => AttackMove {},
     2 => Attack { 0: a },
+    3 => Guard { 0: a },
 });
 
 persist_struct!(Stats {
@@ -883,6 +913,18 @@ persist_struct!(Route {
     region,
     path
 });
+persist_enum!(WaypointKind {
+    0 => Move {},
+    1 => AttackMove {},
+    2 => Patrol {},
+});
+persist_struct!(Waypoint { pos, kind, facing });
+persist_struct!(Hit {
+    attacker,
+    from,
+    tick
+});
+persist_struct!(Reply { hit, until });
 persist_struct!(Group {
     id,
     owner,
@@ -892,6 +934,13 @@ persist_struct!(Group {
     speed,
     attack,
     routes,
+    plan,
+    current,
+    loop_start,
+    arrived,
+    guard,
+    hit,
+    reply,
 });
 persist_struct!(Groups { list, next_id });
 
@@ -910,6 +959,7 @@ persist_struct!(Projectiles {
     prev_pos,
     age,
     target,
+    shooter,
 });
 
 persist_enum!(WreckSource {
@@ -1027,16 +1077,18 @@ persist_struct!(NewProjectile {
     weapon,
     origin,
     vel,
-    target
+    target,
+    shooter
 });
+persist_struct!(ShotFrom { attacker, from });
 persist_enum!(EventKind {
     0 => Spawn { owner: a, unit_type: b, pos: c, rally: d },
     1 => Death { unit: a },
-    2 => Damage { unit: a, amount: b },
+    2 => Damage { unit: a, amount: b, by: c },
     3 => SpawnProjectile { 0: a },
     4 => PlaceStructure { owner: a, stype: b, footprint: c, complete: d, engineer: e },
     5 => RemoveStructure { structure: a, refund: b },
-    6 => DamageStructure { structure: a, amount: b },
+    6 => DamageStructure { structure: a, amount: b, by: c },
     7 => DestroyStructure { structure: a },
     8 => DamageShield { structure: a, amount: b },
     9 => RemoveWreck { wreck: a },
@@ -1073,6 +1125,8 @@ persist_enum!(CommandKind {
     21 => DebugPlaceStructure { pos: a, size: b },
     22 => DebugRemoveStructure { structures: a },
     23 => AttackBlip { units: a, blip: b },
+    24 => Waypoint { units: a, target: b, kind: c, queue: d, facing: e },
+    25 => Guard { units: a, target: b },
 });
 persist_struct!(Command {
     tick,
@@ -1568,6 +1622,17 @@ mod tests {
             CommandKind::DebugSpawn {
                 pos: Vec2::new(f32::NAN, 0.0),
                 unit_type: UnitTypeId(250),
+            },
+            CommandKind::Waypoint {
+                units: u.clone(),
+                target: p,
+                kind: WaypointKind::Patrol,
+                queue: true,
+                facing: Some(f32::NAN),
+            },
+            CommandKind::Guard {
+                units: u.clone(),
+                target: Target::Unit(u[0]),
             },
             CommandKind::DebugRemoveStructure { structures: s },
         ];

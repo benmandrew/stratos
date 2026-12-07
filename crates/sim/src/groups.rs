@@ -5,12 +5,77 @@
 //! start in the same sector region share a route, and so share flow
 //! fields. Groups are created in phase 1 and dropped in phase 6 once no
 //! unit refers to them. They are kept sorted by ID.
+//!
+//! A group also holds what its members do next, so they keep together
+//! through it: the waypoints of a move, attack-move or patrol plan, the
+//! unit or structure it guards, or the attacker it answers.
 
 use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::nav::{FlowTarget, Path};
 use crate::unit_types::Layer;
-use crate::units::{Target, write_target};
+use crate::units::{Order, Target, write_target};
+
+/// Most waypoints a plan holds; later ones are refused.
+pub const MAX_WAYPOINTS: usize = 32;
+
+/// "No patrol loop".
+pub const NO_LOOP: u16 = u16::MAX;
+
+/// "No member has arrived yet".
+pub const NOT_ARRIVED: u32 = u32::MAX;
+
+/// What a group does on the way to a waypoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaypointKind {
+    /// Move, firing at will.
+    Move,
+    /// Stop to fight enemies met on the way, then go on.
+    AttackMove,
+    /// As attack-move, on a loop of patrol points that never ends.
+    Patrol,
+}
+
+impl WaypointKind {
+    /// The members' order on the way to a waypoint of this kind.
+    pub fn order(self) -> Order {
+        match self {
+            Self::Move => Order::Move,
+            Self::AttackMove | Self::Patrol => Order::AttackMove,
+        }
+    }
+}
+
+/// One point of a group's plan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waypoint {
+    /// Inside the map.
+    pub pos: Vec2,
+    pub kind: WaypointKind,
+    /// The formation's facing there, in radians, if the order set one;
+    /// otherwise the direction from the previous point.
+    pub facing: Option<f32>,
+}
+
+/// A shot that hit a unit or structure: who fired it, and from where.
+/// The shooter's position when it fired is what the victim could see of
+/// it; the shooter itself is known only once the victim's owner detects
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub attacker: Target,
+    pub from: Vec2,
+    /// The tick the shot landed.
+    pub tick: u32,
+}
+
+/// Return fire under way: the hit being answered, and the tick at which
+/// the members give up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reply {
+    pub hit: Hit,
+    pub until: u32,
+}
 
 /// Planned route shared by the group's members of one clearance class that
 /// start in one sector region.
@@ -32,8 +97,9 @@ pub struct Group {
     pub layer: Layer,
     /// The ordered point, clamped to the map.
     pub goal: Vec2,
-    /// Formation facing, in radians: the direction from the members'
-    /// centre to the goal when the order was given.
+    /// Formation facing, in radians: the waypoint's facing if it has one,
+    /// else the direction to the goal from the members' centre, or from
+    /// the last waypoint, when the group set out for it.
     pub heading: f32,
     /// The slowest member's top speed.
     pub speed: f32,
@@ -41,6 +107,48 @@ pub struct Group {
     /// follows a unit.
     pub attack: Option<Target>,
     pub routes: Vec<Route>,
+    /// The waypoints of a move, attack-move or patrol order, in order;
+    /// empty for other orders. The goal is `plan[current]`.
+    pub plan: Vec<Waypoint>,
+    pub current: u16,
+    /// The first point of the patrol loop, `plan[loop_start..]`, which
+    /// the group goes round after the last point; [`NO_LOOP`] if none.
+    pub loop_start: u16,
+    /// The tick the first member reached the current waypoint, or
+    /// [`NOT_ARRIVED`].
+    pub arrived: u32,
+    /// For a guard order, the own unit or structure guarded. The goal
+    /// follows it, or the enemy the guards fight.
+    pub guard: Option<Target>,
+    /// For a guard order, the last hit on what is guarded.
+    pub hit: Option<Hit>,
+    /// For return fire, the hit the members answer.
+    pub reply: Option<Reply>,
+}
+
+impl Group {
+    /// Whether the plan goes on after the current waypoint.
+    pub fn has_next(&self) -> bool {
+        usize::from(self.current) + 1 < self.plan.len() || self.loop_start != NO_LOOP
+    }
+
+    /// Whether members that reach their slots stay in the group and wait:
+    /// for the next waypoint, or by what they guard.
+    pub fn keeps_members(&self) -> bool {
+        self.has_next() || self.guard.is_some()
+    }
+
+    /// The waypoints still to come, from the current one, and then, for a
+    /// patrol, the loop's points before the current one.
+    pub fn remaining(&self) -> impl Iterator<Item = &Waypoint> + '_ {
+        let cur = usize::from(self.current).min(self.plan.len());
+        let looped = if self.loop_start == NO_LOOP {
+            &self.plan[..0]
+        } else {
+            &self.plan[usize::from(self.loop_start).min(cur)..cur]
+        };
+        self.plan[cur..].iter().chain(looped)
+    }
 }
 
 /// All live groups, sorted by ID.
@@ -86,8 +194,26 @@ impl Groups {
             speed,
             attack,
             routes: Vec::new(),
+            plan: Vec::new(),
+            current: 0,
+            loop_start: NO_LOOP,
+            arrived: NOT_ARRIVED,
+            guard: None,
+            hit: None,
+            reply: None,
         });
         id
+    }
+
+    /// Adds a copy of group `id` with the next ID, for members split off
+    /// it, and returns the new ID.
+    pub(crate) fn split(&mut self, id: u32) -> Option<u32> {
+        let mut g = self.get(id)?.clone();
+        g.id = self.next_id;
+        self.next_id += 1;
+        let new = g.id;
+        self.list.push(g);
+        Some(new)
     }
 
     pub(crate) fn hash_into(&self, h: &mut StateHasher) {
@@ -98,6 +224,19 @@ impl Groups {
             h.write_f32x2(g.goal.x, g.goal.y);
             h.write_f32x2(g.heading, g.speed);
             write_target(h, g.attack);
+            h.write_u64(g.plan.len() as u64);
+            for w in &g.plan {
+                h.write_f32x2(w.pos.x, w.pos.y);
+                h.write_u32x2(w.kind as u32, w.facing.map_or(u32::MAX, f32::to_bits));
+                h.write_u8(u8::from(w.facing.is_some()));
+            }
+            h.write_u32x2(u32::from(g.current), u32::from(g.loop_start));
+            h.write_u32(g.arrived);
+            write_target(h, g.guard);
+            write_hit(h, g.hit.as_ref());
+            write_hit(h, g.reply.as_ref().map(|r| &r.hit));
+            h.write_u32(g.reply.map_or(u32::MAX, |r| r.until));
+            h.write_u8(u8::from(g.reply.is_some()));
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {
                 h.write_u8(r.class);
@@ -129,6 +268,55 @@ impl Groups {
             }
         }
     }
+}
+
+fn write_hit(h: &mut StateHasher, hit: Option<&Hit>) {
+    match hit {
+        None => h.write_u64(u64::MAX),
+        Some(x) => {
+            write_target(h, Some(x.attacker));
+            h.write_f32x2(x.from.x, x.from.y);
+            h.write_u32(x.tick);
+        }
+    }
+}
+
+/// Slots in a ring round `centre`, for guards: `members` gives each
+/// guard's position and entity ID, and the result each guard's slot, in
+/// the same order. The ring's radius is at least `inner`, and wide enough
+/// to space the guards `spacing` apart. Guards keep their order round the
+/// centre, so paths rarely cross; the first slot faces `heading`.
+pub fn ring(
+    centre: Vec2,
+    heading: f32,
+    inner: f32,
+    spacing: f32,
+    members: &[(Vec2, u64)],
+) -> Vec<Vec2> {
+    let n = members.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let tau = std::f32::consts::TAU;
+    let radius = inner.max(n as f32 * spacing / tau);
+    let angle = |i: usize| {
+        let d = members[i].0 - centre;
+        let a = libm::atan2f(d.y, d.x) - heading;
+        // Into [0, τ).
+        a - tau * libm::floorf(a / tau)
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        angle(a)
+            .total_cmp(&angle(b))
+            .then(members[a].1.cmp(&members[b].1))
+    });
+    let mut slots = vec![Vec2::ZERO; n];
+    for (k, &i) in order.iter().enumerate() {
+        let a = heading + tau * k as f32 / n as f32;
+        slots[i] = centre + Vec2::new(libm::cosf(a), libm::sinf(a)) * radius;
+    }
+    slots
 }
 
 /// Formation slots for a group: rows across the direction of travel, the

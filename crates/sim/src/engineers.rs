@@ -17,8 +17,7 @@ use crate::math::Vec2;
 use crate::sim::Sim;
 use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, StructureHandle};
-use crate::unit_types::Layer;
-use crate::units::{EntityId, MoveState, Order, Target, UnitHandle};
+use crate::units::{EntityId, NO_GROUP, Order, Target, UnitHandle};
 use crate::wrecks::WreckHandle;
 
 /// An engineer works on things within this distance of its centre, in
@@ -263,11 +262,8 @@ impl Sim {
     fn halt(&mut self, i: usize) {
         let u = &mut self.units;
         u.work[i].goal = None;
-        if u.target[i].is_some() {
-            u.target[i] = None;
-            u.mv[i] = MoveState::IDLE;
-            u.order[i] = Order::Move;
-            u.dest[i] = u.pos[i].xy();
+        if u.target[i].is_some() || u.mv[i].group != NO_GROUP {
+            u.clear_order(i);
         }
     }
 
@@ -513,22 +509,16 @@ impl Sim {
         }
     }
 
-    /// Stops a player's units: clears their jobs and move orders.
+    /// Stops a player's units: clears their jobs and move orders, and so
+    /// their queued waypoints, patrols, guard orders and return fire,
+    /// which their groups hold. Aircraft circle round where they are.
     pub(crate) fn stop_units(&mut self, player: u8, units: &[UnitHandle]) {
         for &h in units {
             if let Some(i) = self.units.dense_index(h)
                 && self.units.owner[i] == player
             {
                 self.units.work[i].clear();
-                let u = &mut self.units;
-                u.target[i] = None;
-                u.mv[i] = MoveState::IDLE;
-                u.order[i] = Order::Move;
-                u.dest[i] = u.pos[i].xy();
-                if u.unit_type[i].def().layer == Layer::Air {
-                    // Aircraft circle round where they are.
-                    u.dest[i] = u.pos[i].xy();
-                }
+                self.units.clear_order(i);
             }
         }
     }

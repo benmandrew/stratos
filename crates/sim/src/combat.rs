@@ -33,7 +33,7 @@
 
 use rayon::prelude::*;
 
-use crate::events::{Event, EventKind, NewProjectile};
+use crate::events::{Event, EventKind, NewProjectile, ShotFrom};
 use crate::heightmap::Heightmap;
 use crate::intel::{Intel, RADAR_SPREAD, flags};
 use crate::math::{Vec2, Vec3};
@@ -339,14 +339,15 @@ impl World<'_> {
         }
     }
 
-    /// The damage event for a hit on a target.
-    pub fn damage(&self, r: Row, amount: f32) -> (EntityId, EventKind) {
+    /// The damage event for a hit on a target, by a shot fired as `by`.
+    pub fn damage(&self, r: Row, amount: f32, by: ShotFrom) -> (EntityId, EventKind) {
         match r {
             Row::Unit(j) => (
                 self.id[j],
                 EventKind::Damage {
                     unit: handle_of_row(self.slot, self.slots, j),
                     amount,
+                    by,
                 },
             ),
             Row::Structure(j) => (
@@ -354,6 +355,7 @@ impl World<'_> {
                 EventKind::DamageStructure {
                     structure: self.st.handle(j),
                     amount,
+                    by,
                 },
             ),
         }
@@ -738,6 +740,7 @@ impl Out {
 /// One shooter: a unit or a turret.
 struct Shooter<'a> {
     id: EntityId,
+    handle: Target,
     owner: u8,
     /// The centre of a unit's bounding sphere, or a turret's guns.
     me: Vec3,
@@ -903,6 +906,7 @@ impl Sim {
                 if !t.weapons.is_empty() {
                     let sh = Shooter {
                         id: world.id[i],
+                        handle: Target::Unit(handle_of_row(world.slot, world.slots, i)),
                         owner: world.owner[i],
                         me: world.centre(i),
                         vel: world.velocity(i),
@@ -943,6 +947,7 @@ impl Sim {
                 if !t.weapons.is_empty() && build[j] >= 1.0 {
                     let sh = Shooter {
                         id: world.st.id[j],
+                        handle: Target::Structure(world.st.handle(j)),
                         owner: world.st.owner[j],
                         me: turret_guns(&world.st, j),
                         vel: Vec3::ZERO,
@@ -1230,6 +1235,7 @@ fn fire(
             origin,
             vel,
             target,
+            shooter: sh.handle,
         };
         let shot = match w.kind {
             WeaponKind::Direct => {
@@ -1326,7 +1332,11 @@ fn fire_ray(
         return;
     };
     if let Some(row) = hit.row {
-        let (target, kind) = world.damage(row, w.damage);
+        let by = ShotFrom {
+            attacker: sh.handle,
+            from: me.xy(),
+        };
+        let (target, kind) = world.damage(row, w.damage, by);
         push(out, target, kind);
     } else if let Some(j) = hit.shield {
         let (target, kind) = world.shield_damage(j, w.damage);

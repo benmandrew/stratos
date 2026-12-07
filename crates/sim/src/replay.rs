@@ -28,7 +28,7 @@ use crate::sim::Sim;
 pub const REPLAY_MAGIC: [u8; 8] = *b"STRGRPLY";
 
 /// The replay format version. Files of another version are refused.
-pub const REPLAY_VERSION: u32 = 2;
+pub const REPLAY_VERSION: u32 = 3;
 
 /// Ticks between the saves a [`Playback`] keeps for seeking back, unless
 /// set otherwise.

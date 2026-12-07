@@ -6,6 +6,7 @@
 //! a dead unit, another player's unit or a non-finite point is ignored, in
 //! whole or in part, and never panics.
 
+use crate::groups::WaypointKind;
 use crate::math::Vec2;
 use crate::structure_types::StructureTypeId;
 use crate::structures::StructureHandle;
@@ -70,8 +71,42 @@ pub enum CommandKind {
         units: Vec<UnitHandle>,
         blip: BlipKey,
     },
-    /// Stop: clear move orders and engineers' jobs.
+    /// Stop: clear move orders and engineers' jobs, and with them queued
+    /// waypoints, patrols, guard orders and return fire.
     Stop { units: Vec<UnitHandle> },
+    /// A move, attack-move or patrol waypoint. Without `queue` it replaces
+    /// the units' orders, as [`Move`](Self::Move) and
+    /// [`AttackMove`](Self::AttackMove) do. With `queue` it goes after the
+    /// waypoints the units' groups already have, and the members of a
+    /// group go through them together: a group moves on to its next
+    /// waypoint once every member has reached its slot, or
+    /// [`WAYPOINT_WAIT_TICKS`](crate::orders::WAYPOINT_WAIT_TICKS) after
+    /// the first did. Units without waypoints start a plan with this one.
+    /// Engineers with jobs ignore queued waypoints.
+    ///
+    /// A patrol goes round its points without end, fighting as
+    /// attack-move does: from where the group stands, or from its last
+    /// waypoint if queued after others, to each patrol point in turn and
+    /// back. Further queued patrol points join the loop; queued moves
+    /// after a patrol are ignored. `facing`, in radians, sets the
+    /// formation's facing at the point; otherwise the formation faces the
+    /// way it came. A non-finite facing counts as none.
+    Waypoint {
+        units: Vec<UnitHandle>,
+        target: Vec2,
+        kind: WaypointKind,
+        queue: bool,
+        facing: Option<f32>,
+    },
+    /// Guard one of the player's own units or structures: the units
+    /// follow it, and fight enemies that come near it or attack it,
+    /// returning to it afterwards. Aircraft circle it. Ignored if the
+    /// target is dead, stale or not the player's; a unit does not guard
+    /// itself. The order ends when the guarded unit or structure dies.
+    Guard {
+        units: Vec<UnitHandle>,
+        target: Target,
+    },
     /// Engineers build a structure of a type centred on `pos`, after the
     /// jobs they hold if `queue` is set, otherwise instead of them.
     /// Extractors snap to the nearest deposit within

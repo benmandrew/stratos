@@ -10,6 +10,7 @@ use sim::intel::flags;
 use sim::{
     BlipKey, Command, CommandKind, Heightmap, INTEL_CELL_M, INTEL_PERIOD, MapInfo, OrderInfo, Sim,
     StructureHandle, StructureTypeId as S, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId as U, Vec2,
+    WaypointKind,
 };
 
 /// 2 km square, 10 m between samples. The scenes use the south-west
@@ -751,8 +752,16 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
                 let f = sim.intel().footprint_flags(me, st.footprints()[j]);
                 prop_assert!(f & flags::VISION != 0 || sim.intel().remembers(me, st.ids()[j]));
             }
+            // A guard order names only the player's own.
+            OrderInfo::Guard(Target::Unit(h)) => {
+                prop_assert_eq!(u.owners()[u.dense_index(h).unwrap()], me);
+            }
+            OrderInfo::Guard(Target::Structure(h)) => {
+                prop_assert_eq!(st.owners()[st.dense_index(h).unwrap()], me);
+            }
             _ => {}
         }
+        prop_assert!(x.loop_back.is_none_or(|k| k < x.plan.len()));
     }
     let own: Vec<_> = v.own_structures().map(|x| x.handle).collect();
     let detailed: Vec<_> = v.own_structure_details().map(|x| x.info.handle).collect();
@@ -794,23 +803,35 @@ proptest! {
     fn views_never_leak(
         seed in any::<u64>(),
         spawns in prop::collection::vec((0u8..3, spawn_kind()), 1..60),
-        moves in prop::collection::vec((1u32..60, 0u8..3, 0.0f32..1000.0, 0.0f32..1000.0), 0..20),
+        moves in prop::collection::vec(
+            (1u32..60, 0u8..3, 0.0f32..1000.0, 0.0f32..1000.0, 0u8..4),
+            0..20,
+        ),
     ) {
         let map = Arc::new(Heightmap::flat(SAMPLES, SAMPLES));
         let mut sim = Sim::with_map(seed, map, Arc::new(MapInfo::default()));
         for (seq, (player, kind)) in spawns.into_iter().enumerate() {
             sim.insert_command(Command { tick: 0, player, seq: seq as u32, kind }).unwrap();
         }
-        for (seq, (tick, player, x, y)) in moves.into_iter().enumerate() {
+        for (seq, (tick, player, x, y, how)) in moves.into_iter().enumerate() {
             // Every unit the player may have: handles of low slots.
-            let units = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
-            sim.insert_command(Command {
-                tick,
-                player,
-                seq: seq as u32,
-                kind: CommandKind::AttackMove { units, target: p(x, y) },
-            })
-            .unwrap();
+            let units: Vec<_> = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
+            let kind = match how {
+                0 | 1 => CommandKind::AttackMove { units, target: p(x, y) },
+                // Patrols, and guards of whatever unit is in a slot.
+                2 => CommandKind::Waypoint {
+                    units,
+                    target: p(x, y),
+                    kind: WaypointKind::Patrol,
+                    queue: false,
+                    facing: None,
+                },
+                _ => {
+                    let target = Target::Unit(units[x as usize % 40]);
+                    CommandKind::Guard { units, target }
+                }
+            };
+            sim.insert_command(Command { tick, player, seq: seq as u32, kind }).unwrap();
         }
         for _ in 0..80 {
             // Now and then each player sends its units at its first blip.

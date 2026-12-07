@@ -22,7 +22,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use sim::{
     Command, CommandKind, Heightmap, MapInfo, SaveInfo, Sim, StructureHandle, StructureTypeId,
-    Target, UnitHandle, UnitTypeId, Vec2, WreckHandle,
+    Target, UnitHandle, UnitTypeId, Vec2, WaypointKind, WreckHandle,
 };
 
 const TICKS: u32 = 160;
@@ -155,6 +155,26 @@ fn kind() -> impl Strategy<Value = CommandKind> {
             .prop_map(|(units, target)| CommandKind::Move { units, target }),
         2 => (prop::collection::vec(handle(), 0..12), target())
             .prop_map(|(units, target)| CommandKind::AttackMove { units, target }),
+        4 => (
+            prop::collection::vec(handle(), 0..12),
+            target(),
+            prop_oneof![
+                Just(WaypointKind::Move),
+                Just(WaypointKind::AttackMove),
+                Just(WaypointKind::Patrol),
+            ],
+            any::<bool>(),
+            prop::option::of(coord()),
+        )
+            .prop_map(|(units, target, kind, queue, facing)| CommandKind::Waypoint {
+                units,
+                target,
+                kind,
+                queue,
+                facing,
+            }),
+        2 => (prop::collection::vec(handle(), 0..12), any_target())
+            .prop_map(|(units, target)| CommandKind::Guard { units, target }),
         2 => (prop::collection::vec(handle(), 0..12), handle())
             .prop_map(|(units, target)| CommandKind::Attack {
                 units,

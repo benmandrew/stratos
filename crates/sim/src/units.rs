@@ -113,6 +113,9 @@ pub enum Order {
     AttackMove,
     /// Close in on one enemy unit or structure and fire at it.
     Attack(Target),
+    /// Stay by one of the player's own units or structures and fight
+    /// enemies that come near it or attack it, as attack-move does.
+    Guard(Target),
 }
 
 /// One weapon's state.
@@ -147,6 +150,10 @@ pub mod move_flags {
     pub const DIRECT: u8 = 2;
     /// Phase 2 checks the straight line to the slot.
     pub const CHECK_LINE: u8 = 4;
+    /// The unit has reached its slot and waits there, still in its
+    /// group, for the group's next waypoint or for what it guards. Its
+    /// target is `None`, so it counts as standing still.
+    pub const WAITING: u8 = 8;
 }
 
 /// Structure-of-arrays unit storage.
@@ -294,6 +301,17 @@ impl Units {
         UnitHandle { index, generation }
     }
 
+    /// Drops unit `i`'s move order, so it stands where it is: no target,
+    /// no group and a plain move order. Aircraft circle round where they
+    /// are.
+    pub(crate) fn clear_order(&mut self, i: usize) {
+        self.target[i] = None;
+        self.mv[i] = MoveState::IDLE;
+        self.order[i] = Order::Move;
+        self.dest[i] = self.pos[i].xy();
+        self.combat[i].engaged = false;
+    }
+
     /// Removes a unit by swap-remove. Returns `false` if the handle does not
     /// resolve.
     pub(crate) fn remove(&mut self, h: UnitHandle) -> bool {
@@ -349,6 +367,10 @@ impl Units {
             Order::AttackMove => h.write_u8(1),
             Order::Attack(t) => {
                 h.write_u8(2);
+                write_target(h, Some(*t));
+            }
+            Order::Guard(t) => {
+                h.write_u8(3);
                 write_target(h, Some(*t));
             }
         });

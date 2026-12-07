@@ -496,10 +496,18 @@ fn artillery_shell_hurts_several_massed_tanks() {
     }
     let mut s = Scene::flat(&units);
     let tanks = 2..units.len();
+    let block: Vec<UnitHandle> = tanks.clone().map(|k| s.handles[k]).collect();
     let mut shells = 0;
     let mut hurt_total = 0;
     for _ in 0..40 * TICK_RATE_HZ {
         let before: Vec<f32> = tanks.clone().map(|k| s.health(k)).collect();
+        // The block holds its place instead of returning fire.
+        s.command(
+            1,
+            CommandKind::Stop {
+                units: block.clone(),
+            },
+        );
         s.run_ticks(1);
         if s.sim.impacts().iter().any(|i| i.radius > 0.0) {
             shells += 1;

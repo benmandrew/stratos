@@ -492,10 +492,23 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
-    fn arrive(&mut self) {
+    /// Ends the unit's move order where it stands, or, if `wait`, keeps
+    /// it in its group to wait for the next waypoint or by what it
+    /// guards.
+    fn arrive(&mut self, wait: bool) {
         *self.target = None;
-        *self.mv = MoveState::IDLE;
-        *self.order = Order::Move;
+        if wait {
+            *self.mv = MoveState {
+                route: NO_ROUTE,
+                step: 0,
+                flags: move_flags::WAITING,
+                stuck: 0,
+                ..*self.mv
+            };
+        } else {
+            *self.mv = MoveState::IDLE;
+            *self.order = Order::Move;
+        }
     }
 }
 
@@ -508,6 +521,11 @@ fn holds(c: &Combat, target: &Option<Vec2>, order: &Order) -> bool {
 impl MoveCtx<'_> {
     fn group(&self, m: &MoveState) -> Option<&Group> {
         self.groups.get(m.group)
+    }
+
+    /// Whether a unit that reaches its slot waits in its group.
+    fn waits(&self, m: &MoveState) -> bool {
+        self.group(m).is_some_and(Group::keeps_members)
     }
 
     /// The summed push from overlapping neighbours in the same layer, in
@@ -781,7 +799,8 @@ impl MoveCtx<'_> {
             return;
         }
         if next == self.dest[i] || (self.dest[i] - next).length_squared() < ARRIVE_M * ARRIVE_M {
-            row.arrive();
+            let wait = self.waits(row.mv);
+            row.arrive(wait);
             return;
         }
         let m = &mut *row.mv;
@@ -794,7 +813,8 @@ impl MoveCtx<'_> {
             m.stuck = m.stuck.saturating_sub(1);
         }
         if m.stuck >= STUCK_GIVE_UP || (m.stuck >= STUCK_REPLAN && dist < STUCK_NEAR_M) {
-            row.arrive();
+            let wait = self.waits(row.mv);
+            row.arrive(wait);
         } else if before < STUCK_REPLAN && m.stuck >= STUCK_REPLAN {
             m.flags = move_flags::NEED_ROUTE;
         }
@@ -816,7 +836,8 @@ impl MoveCtx<'_> {
         let to_dest = dest - p;
         let dist = to_dest.length();
         if row.target.is_some() && chase.is_none() && dist <= circle {
-            row.arrive();
+            let wait = self.waits(row.mv);
+            row.arrive(wait);
         }
         let desired = if row.target.is_some() || chase.is_some() || dist > 2.0 * circle {
             to_dest

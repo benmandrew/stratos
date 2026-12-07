@@ -25,6 +25,7 @@ use crate::economy::PlayerEconomy;
 use crate::engineers::{Active, Job};
 use crate::factories::FactoryGroup;
 use crate::falls::Fall;
+use crate::groups::{Group, NO_LOOP, Waypoint};
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, INTEL_CELL_M, flags};
 use crate::map::MapInfo;
@@ -82,6 +83,15 @@ pub struct OwnUnitInfo {
     pub jobs: Vec<Job>,
     /// What an engineer is working on now.
     pub active: Active,
+    /// The unit's group's waypoints, from the one it moves to now, if
+    /// any come after it; empty otherwise.
+    pub plan: Vec<Waypoint>,
+    /// For a patrol, the index in `plan` the group goes back to after its
+    /// last waypoint.
+    pub loop_back: Option<usize>,
+    /// Where the shot that hit the unit came from, while it answers it.
+    /// The shooter shows in `order` once the player detects it.
+    pub return_fire: Option<Vec2>,
 }
 
 /// One of the player's own structures, with the production state that
@@ -108,6 +118,28 @@ pub enum OrderInfo {
     Attack(Target),
     /// Attack an enemy the player does not see.
     AttackBlip(BlipKey),
+    /// Guard one of the player's own units or structures.
+    Guard(Target),
+}
+
+/// A group's waypoints from its current one, when more come after it,
+/// and the index a patrol loops back to.
+fn plan_of(g: &Group) -> (Vec<Waypoint>, Option<usize>) {
+    if !g.has_next() {
+        return (Vec::new(), None);
+    }
+    let cur = usize::from(g.current);
+    let mut plan = g.plan[cur..].to_vec();
+    let loop_back = (g.loop_start != NO_LOOP).then(|| {
+        let start = usize::from(g.loop_start);
+        if start <= cur {
+            plan.extend_from_slice(&g.plan[start..cur]);
+            0
+        } else {
+            start - cur
+        }
+    });
+    (plan, loop_back)
 }
 
 /// An opaque name for an enemy on radar, for attack orders. See the
@@ -243,13 +275,20 @@ impl<'a> PlayerView<'a> {
         let u = &self.sim.units;
         (0..u.len())
             .filter(move |&i| u.owner[i] == self.player)
-            .map(move |i| OwnUnitInfo {
-                info: self.unit(i),
-                move_target: u.target[i],
-                order: self.order_info(u.order[i]),
-                engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some()),
-                jobs: u.work[i].jobs.clone(),
-                active: u.work[i].active,
+            .map(move |i| {
+                let group = self.sim.groups.get(u.mv[i].group);
+                let (plan, loop_back) = group.map_or((Vec::new(), None), plan_of);
+                OwnUnitInfo {
+                    info: self.unit(i),
+                    move_target: u.target[i],
+                    order: self.order_info(u.order[i]),
+                    engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some()),
+                    jobs: u.work[i].jobs.clone(),
+                    active: u.work[i].active,
+                    plan,
+                    loop_back,
+                    return_fire: group.and_then(|g| g.reply).map(|r| r.hit.from),
+                }
             })
     }
 
@@ -338,6 +377,7 @@ impl<'a> PlayerView<'a> {
         let target = match order {
             Order::Move => return OrderInfo::Move,
             Order::AttackMove => return OrderInfo::AttackMove,
+            Order::Guard(t) => return OrderInfo::Guard(t),
             Order::Attack(t) => t,
         };
         let (id, shown) = match target {
