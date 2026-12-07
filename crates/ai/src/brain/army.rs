@@ -15,6 +15,9 @@ use super::{Brain, stream};
 const BASE_RADIUS_M: f32 = 900.0;
 /// Idle units this close to the rally point wait there for a wave.
 const RALLY_RADIUS_M: f32 = 500.0;
+/// Units on their way to the rally point wait for a wave this close to
+/// it.
+const RALLY_CROWD_M: f32 = 1_500.0;
 /// Units scatter this far around the rally point.
 const RALLY_SPREAD_M: f32 = 250.0;
 /// Enemies this close to the base are a threat to answer.
@@ -58,7 +61,7 @@ const SEARCH_RADIUS_M: f32 = 900.0;
 
 /// What a unit is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Role {
+pub(super) enum Role {
     Land,
     Scout,
     AirScout,
@@ -67,7 +70,7 @@ enum Role {
     None,
 }
 
-fn role(t: U) -> Role {
+pub(super) fn role(t: U) -> Role {
     let d = t.def();
     if d.is_engineer() || t.is_commander() {
         return Role::None;
@@ -117,7 +120,7 @@ impl Brain<'_> {
     }
 
     /// Whether `owner` is an enemy still in the match.
-    fn standing_enemy(&self, owner: u8) -> bool {
+    pub(super) fn standing_enemy(&self, owner: u8) -> bool {
         owner != self.me
             && self.s.match_state.player(owner).is_some_and(|p| p.in_match)
             && !self.s.match_state.is_defeated(owner)
@@ -347,11 +350,13 @@ impl Brain<'_> {
         }
     }
 
-    /// Whether a unit waits at the staging point: there, not fighting,
-    /// and idle or on its way to a point near it.
+    /// Whether a unit waits at the staging point: there, and idle,
+    /// fighting or on its way to a point near it. Units fighting there
+    /// count: a staging point in contested ground would otherwise never
+    /// fill, and the armies would grind there for the rest of the match.
     fn staged(&self, u: &OwnUnitInfo, stage: Vec2) -> bool {
         let near = |p: Vec2| (p - stage).length() < STAGE_RADIUS_M;
-        !u.engaged && near(u.info.pos.xy()) && u.move_target.is_none_or(near)
+        near(u.info.pos.xy()) && u.move_target.is_none_or(near)
     }
 
     /// Sends the units at the staging point at the objective once most of
@@ -363,13 +368,16 @@ impl Brain<'_> {
         let mut fast = Vec::new();
         let mut slow = Vec::new();
         for u in self.free_units() {
-            if role(u.info.unit_type) != Role::Land
-                || (u.info.pos.xy() - base).length() < FIELD_RADIUS_M
-            {
+            if role(u.info.unit_type) != Role::Land {
+                continue;
+            }
+            // A staging point near home still counts its units.
+            let staged = self.staged(u, stage);
+            if !staged && (u.info.pos.xy() - base).length() < FIELD_RADIUS_M {
                 continue;
             }
             out += 1;
-            if self.staged(u, stage) {
+            if staged {
                 if u.info.unit_type.def().max_speed >= FAST_SPEED {
                     fast.push(u.info.handle);
                 } else {
@@ -391,14 +399,21 @@ impl Brain<'_> {
     }
 
     /// Whether a unit waits at the rally point: idle there, or on a plain
-    /// move to it and close. Units sent to one point crowd it, and the
-    /// last to come may never reach their slots.
+    /// move to it and within the crowd round it. Units sent to one point
+    /// crowd it, and the last to come may never reach their slots: a
+    /// large army queues far out, and would otherwise never leave.
     fn waiting(&self, u: &OwnUnitInfo) -> bool {
         let near = |p: Vec2| (p - self.rally).length() < RALLY_RADIUS_M;
+        let here = u.info.pos.xy();
         !u.engaged
-            && near(u.info.pos.xy())
-            && u.move_target
-                .is_none_or(|t| u.order == OrderInfo::Move && near(t))
+            && match u.move_target {
+                None => near(here),
+                Some(t) => {
+                    u.order == OrderInfo::Move
+                        && near(t)
+                        && (here - self.rally).length() < RALLY_CROWD_M
+                }
+            }
     }
 
     /// Whether this think falls in the player's window of a period.
@@ -516,10 +531,13 @@ impl Brain<'_> {
             });
         }
         if strike_window && strike_home.len() >= air_wave_min(self.tick) {
-            // In an assault, at the enemy base, where the commander
-            // stays; otherwise at the enemy's economy.
-            let target = if self.assault() {
-                objective
+            // In an assault, straight for the enemy commander, or where it
+            // should be: on a plain move, so that the strike is not drawn
+            // off by every target on the way, and goes for the commander
+            // once it sees it. Otherwise at the enemy's economy.
+            let assault = self.assault();
+            let target = if assault {
+                self.watch_centre()
             } else {
                 self.strike_target().unwrap_or(objective)
             };
@@ -532,9 +550,16 @@ impl Brain<'_> {
                 .filter(|(k, _)| k % 2 == 0)
                 .map(|(_, h)| h)
                 .collect();
-            self.push(CommandKind::AttackMove {
-                units: strike_home,
-                target,
+            self.push(if assault {
+                CommandKind::Move {
+                    units: strike_home,
+                    target,
+                }
+            } else {
+                CommandKind::AttackMove {
+                    units: strike_home,
+                    target,
+                }
             });
             if !escort.is_empty() {
                 self.push(CommandKind::AttackMove {
@@ -572,60 +597,5 @@ impl Brain<'_> {
                     .then(a.x.total_cmp(&b.x))
                     .then(a.y.total_cmp(&b.y))
             })
-    }
-
-    /// Idle scouts head for a random deposit or enemy start; air scouts
-    /// for a random enemy start or point on the map.
-    fn scout(&mut self) {
-        let s = self.s;
-        let info = &s.map.info;
-        let enemy_starts: Vec<Vec2> = s
-            .match_state
-            .standing()
-            .filter(|&p| p != self.me)
-            .filter_map(|p| info.starts.get(usize::from(p)).copied())
-            .collect();
-        let mut orders = Vec::new();
-        // The first air scout watches the nearest enemy base, where the
-        // commander stays: bombers need to see it.
-        let watcher = self
-            .s
-            .units
-            .iter()
-            .find(|u| u.info.unit_type == U::AIR_SCOUT)
-            .map(|u| u.info.handle);
-        for u in self.free_units() {
-            let r = role(u.info.unit_type);
-            if !matches!(r, Role::Scout | Role::AirScout) || u.move_target.is_some() {
-                continue;
-            }
-            if Some(u.info.handle) == watcher {
-                if (u.info.pos.xy() - self.enemy_base).length() > 400.0 {
-                    orders.push((u.info.handle, self.clamp(self.enemy_base)));
-                }
-                continue;
-            }
-            let key = u.info.id.0;
-            let pick = self.rand(key, stream::SCOUT);
-            let target = if r == Role::Scout && !info.deposits.is_empty() && !pick.is_multiple_of(3)
-            {
-                info.deposits[(pick >> 8) as usize % info.deposits.len()]
-            } else if !enemy_starts.is_empty() && pick.is_multiple_of(2) {
-                enemy_starts[(pick >> 8) as usize % enemy_starts.len()]
-            } else {
-                let r = self.rand(key, stream::JITTER);
-                Vec2::new(
-                    unit_f32(r) * self.extent.x,
-                    unit_f32(r << 24) * self.extent.y,
-                )
-            };
-            orders.push((u.info.handle, self.clamp(target)));
-        }
-        for (h, target) in orders {
-            self.push(CommandKind::Move {
-                units: vec![h],
-                target,
-            });
-        }
     }
 }

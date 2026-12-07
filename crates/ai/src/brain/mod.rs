@@ -21,6 +21,7 @@
 
 mod army;
 mod economy;
+mod scout;
 
 use std::collections::BTreeMap;
 

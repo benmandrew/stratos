@@ -613,6 +613,25 @@ fn hard_beats_easy_on_most_seeds() {
     assert!(wins >= 3, "hard won {wins} of 4");
 }
 
+/// Normal against normal on a 10 km map ends with a winner. Matches
+/// between equal AI players still run long: on seed 3 player 2 wins at
+/// 112 minutes, and most other seeds have no winner within 120. About
+/// 2 minutes in release on an idle machine.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn normal_against_normal_ends_with_a_winner() {
+    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
+    let (mut sim, mut driver) = new_match(3, 10, 2, &ais, Threads::Workers(2));
+    play(&mut sim, &mut driver, 120 * MINUTE, |_| {});
+    let result = sim.match_state().result().expect("the match ends");
+    assert_eq!(result.winner, Some(1));
+    println!(
+        "won at tick {} ({:.1} min)",
+        result.tick,
+        result.tick as f32 / MINUTE as f32
+    );
+}
+
 /// Engineers stay at work: over twenty minutes of normal against normal,
 /// each player's engineers, the commander left out, are without a job at
 /// most a tenth of the time.
