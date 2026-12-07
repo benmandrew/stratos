@@ -429,14 +429,31 @@ fn passengers_die_with_their_transport() {
     for k in 1..5 {
         assert!(!s.alive(k) && !s.carried(k));
     }
-    // Each lands on an arc of its own and leaves a wreck there.
-    s.run_until(30, "land", |s| s.sim.falls().is_empty());
+    // Each lands on an arc of its own and leaves a wreck there. Only the
+    // transport's hull deals a blast where it lands.
+    let falls = s.sim.falls().to_vec();
+    let mut crashes = Vec::new();
+    for _ in 0..30 * TICK_RATE_HZ {
+        if s.sim.falls().is_empty() {
+            break;
+        }
+        s.tick();
+        let impacts = s.sim.impacts().iter();
+        crashes.extend(impacts.filter(|i| i.radius > 0.0).map(|i| i.source));
+    }
+    assert!(s.sim.falls().is_empty());
     assert_eq!(s.sim.wrecks().len(), wrecks + 5);
     let spots: Vec<Vec2> = s.sim.wrecks().positions().iter().map(|p| p.xy()).collect();
     for (k, a) in spots.iter().enumerate() {
         assert!(spots[k + 1..].iter().all(|b| a != b), "two wrecks at {a:?}");
     }
     assert_eq!(s.sim.economy().player(0).unwrap().units, 0);
+
+    // Only the transport's own fall dealt a crash blast.
+    let blasts: Vec<_> = falls.iter().filter(|f| f.crash_blast().is_some()).collect();
+    assert_eq!(blasts.len(), 1);
+    assert_eq!(blasts[0].unit_type, UnitTypeId::TRANSPORT);
+    assert_eq!(crashes, [blasts[0].id]);
 
     // Killed on the ground, while loading, it leaves the wrecks there.
     let mut s = scene(4, UnitTypeId::LIGHT_TANK);

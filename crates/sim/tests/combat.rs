@@ -769,3 +769,210 @@ fn interceptors_hit_circling_aircraft() {
     assert!(stats.shots_done >= 150, "{stats:?}");
     assert!(rate >= 0.95, "hit rate {rate:.2}, {hits} hits of {stats:?}");
 }
+
+/// A strategic bomber of player 0, flying east over the middle of the map,
+/// killed after 3 s. Returns the scene, one tick after the kill, and the
+/// bomber's fall.
+fn crashing_bomber() -> (Scene, sim::Fall) {
+    let mut s = Scene::flat(&[(0, UnitTypeId::STRATEGIC_BOMBER, p(300.0, 500.0))]);
+    let units = vec![s.handles[0]];
+    s.command(
+        0,
+        CommandKind::Move {
+            units,
+            target: p(900.0, 500.0),
+        },
+    );
+    s.run_secs(3);
+    let units = vec![s.handles[0]];
+    s.command(0, CommandKind::DebugKill { units });
+    s.run_ticks(1);
+    assert_eq!(s.sim.falls().len(), 1);
+    let f = s.sim.falls()[0];
+    assert!(f.land_tick > s.sim.current_tick() + 5, "{f:?}");
+    (s, f)
+}
+
+/// Spawns units this tick, as (player, type, position), runs the tick,
+/// and returns their handles in the order given.
+fn spawn_more(s: &mut Scene, units: &[(u8, UnitTypeId, Vec2)]) -> Vec<UnitHandle> {
+    let tick = s.sim.current_tick();
+    let before = s.sim.units().ids().to_vec();
+    for (seq, &(player, unit_type, pos)) in units.iter().enumerate() {
+        s.sim
+            .insert_command(Command {
+                tick,
+                player,
+                seq: 100 + seq as u32,
+                kind: CommandKind::DebugSpawn { pos, unit_type },
+            })
+            .unwrap();
+    }
+    s.run_ticks(1);
+    let u = s.sim.units();
+    let mut new: Vec<usize> = (0..u.len())
+        .filter(|&i| !before.contains(&u.ids()[i]))
+        .collect();
+    new.sort_by_key(|&i| u.ids()[i]);
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by_key(|&k| (units[k].0, k));
+    let mut handles = vec![u.handle_at(new[0]); units.len()];
+    for (&k, &i) in order.iter().zip(&new) {
+        handles[k] = u.handle_at(i);
+    }
+    handles
+}
+
+/// A crashing aircraft hurts units of every side, its own included, whose
+/// footprint meets its blast, each by the same amount, and no unit
+/// further away. The client gets an impact with the blast's radius.
+#[test]
+fn crashes_hurt_units_of_every_side_in_the_blast() {
+    let (mut s, f) = crashing_bomber();
+    let (radius, damage) = f.crash_blast().unwrap();
+    let bomber = UnitTypeId::STRATEGIC_BOMBER.def();
+    assert_eq!(radius, sim::falls::CRASH_RADIUS * bomber.radius);
+    assert_eq!(damage, sim::falls::CRASH_DAMAGE * bomber.health);
+    let at = f.land.xy();
+    let eng = UnitTypeId::ENGINEER_T3;
+    let far = radius + eng.def().radius + 20.0;
+    let units = [
+        (0, eng, at),
+        (1, eng, at + p(16.0, 0.0)),
+        (1, eng, at + p(-16.0, 0.0)),
+        (0, eng, at + p(0.0, far)),
+        (1, eng, at + p(0.0, -far)),
+        (1, eng, at + p(far, far)),
+    ];
+    let handles = spawn_more(&mut s, &units);
+    while s.sim.current_tick() < f.land_tick {
+        s.run_ticks(1);
+    }
+    let u = s.sim.units();
+    let near: Vec<bool> = handles
+        .iter()
+        .map(|&h| {
+            let i = u.dense_index(h).unwrap();
+            let c = u.positions()[i] + sim::Vec3::new(0.0, 0.0, eng.def().centre_height());
+            let r = radius + eng.def().radius;
+            (c - f.land).length_squared() <= r * r
+        })
+        .collect();
+    assert_eq!(near, [true, true, true, false, false, false]);
+    s.run_ticks(1);
+    let full = eng.def().health;
+    for (k, &h) in handles.iter().enumerate() {
+        let i = s.sim.units().dense_index(h).unwrap();
+        let want = if near[k] { full - damage } else { full };
+        assert_eq!(s.sim.units().health()[i], want, "unit {k}");
+    }
+    let blasts: Vec<_> = s
+        .sim
+        .impacts()
+        .iter()
+        .filter(|i| i.source == f.id)
+        .collect();
+    assert_eq!(blasts.len(), 1);
+    assert_eq!((blasts[0].pos, blasts[0].radius), (f.land, radius));
+    assert!(blasts[0].shield.is_none());
+    assert_eq!(s.sim.stats().wrecks_created, 1);
+}
+
+/// A crash has no shooter: idle armed units it hurts stay idle, and the
+/// guards of a unit it hurts do not respond.
+#[test]
+fn crashes_set_off_no_return_fire_or_guards() {
+    let (mut s, f) = crashing_bomber();
+    let (radius, damage) = f.crash_blast().unwrap();
+    assert!(radius > 16.0);
+    let at = f.land.xy();
+    let mbt = UnitTypeId::MAIN_BATTLE_TANK;
+    let units = [
+        (1, mbt, at + p(16.0, 0.0)),
+        (1, mbt, at + p(-16.0, 0.0)),
+        (1, UnitTypeId::ENGINEER_T3, at + p(0.0, 14.0)),
+        (1, mbt, at + p(0.0, 150.0)),
+        (1, mbt, at + p(20.0, 150.0)),
+    ];
+    let h = spawn_more(&mut s, &units);
+    s.command(
+        1,
+        CommandKind::Guard {
+            units: vec![h[3], h[4]],
+            target: Target::Unit(h[2]),
+        },
+    );
+    let pos = |s: &Scene, k: usize| {
+        let u = s.sim.units();
+        u.positions()[u.dense_index(h[k]).unwrap()].xy()
+    };
+    let idle_at = [pos(&s, 0), pos(&s, 1)];
+    while s.sim.current_tick() <= f.land_tick {
+        s.run_ticks(1);
+    }
+    let u = s.sim.units();
+    let health = |k: usize| u.health()[u.dense_index(h[k]).unwrap()];
+    assert_eq!(health(0), mbt.def().health - damage);
+    assert_eq!(health(1), mbt.def().health - damage);
+    assert!(health(2) < UnitTypeId::ENGINEER_T3.def().health);
+    s.run_secs(10);
+    let u = s.sim.units();
+    for (k, &was) in idle_at.iter().enumerate() {
+        let i = u.dense_index(h[k]).unwrap();
+        assert_eq!(u.move_states()[i].group, sim::units::NO_GROUP, "unit {k}");
+        assert!(u.targets()[i].is_none(), "unit {k}");
+        assert!((pos(&s, k) - was).length() < 1.0, "unit {k}");
+    }
+    let groups = s.sim.groups().as_slice();
+    assert!(groups.iter().any(|g| g.guard.is_some()), "the guards hold");
+    for g in groups {
+        assert!(g.hit.is_none() && g.reply.is_none(), "{g:?}");
+    }
+}
+
+/// Aircraft of both sides crashing into a crowd give the same state hash
+/// every tick on one thread and on six.
+#[test]
+fn crashes_match_across_thread_counts() {
+    let run = || {
+        let mut units = Vec::new();
+        for k in 0..6 {
+            let x = 380.0 + 40.0 * k as f32;
+            units.push((0, UnitTypeId::GUNSHIP, p(x, 420.0)));
+            units.push((1, UnitTypeId::HEAVY_GUNSHIP, p(x, 580.0)));
+        }
+        for row in 0..8 {
+            for col in 0..12 {
+                let at = p(330.0 + 30.0 * col as f32, 400.0 + 25.0 * row as f32);
+                units.push(((row + col) as u8 % 2, UnitTypeId::ENGINEER_T3, at));
+            }
+        }
+        let mut s = Scene::flat(&units);
+        for player in [0u8, 1] {
+            let units = (0..12)
+                .filter(|&k| k % 2 == usize::from(player))
+                .map(|k| s.handles[k])
+                .collect();
+            let target = p(500.0, if player == 0 { 600.0 } else { 400.0 });
+            s.command(player, CommandKind::Move { units, target });
+        }
+        s.run_secs(2);
+        let units = s.handles[..12].to_vec();
+        s.command(0, CommandKind::DebugKill { units });
+        let hashes: Vec<u64> = (0..10 * TICK_RATE_HZ).map(|_| s.sim.tick()).collect();
+        assert!(s.sim.falls().is_empty());
+        let full = UnitTypeId::ENGINEER_T3.def().health;
+        let hurt = s.sim.units().health().iter().filter(|&&h| h < full).count();
+        (hashes, hurt)
+    };
+    let in_pool = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(run)
+    };
+    let (one, hurt) = in_pool(1);
+    assert!(hurt >= 6, "{hurt} engineers hurt");
+    assert_eq!(one, in_pool(6).0);
+}

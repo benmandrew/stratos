@@ -9,13 +9,20 @@
 //! appears there. A falling hull needs no per-tick update, and its
 //! position at any time is a pure function of the stored fall, so the
 //! client draws it from the same numbers.
+//!
+//! An aircraft's hull deals a small blast where it lands, to units of
+//! every side; a transport's passengers falling with it do not. The blast
+//! has no shooter, so it sets off no return fire and no guard response.
 
+use crate::combat::{Impact, centre};
+use crate::events::{Event, EventKind};
 use crate::hash::StateHasher;
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
 use crate::rng::{rand_f32, stream};
-use crate::sim::TICK_SECONDS;
-use crate::unit_types::{GRAVITY, UnitTypeId};
+use crate::sim::{Sim, TICK_SECONDS};
+use crate::spatial::MAX_STEP_M;
+use crate::unit_types::{GRAVITY, Layer, MAX_RADIUS, UnitTypeId};
 use crate::units::{EntityId, write_vec3};
 
 /// The longest fall, in ticks. From the highest terrain an aircraft
@@ -35,6 +42,13 @@ pub const FALL_DRIFT: f32 = 0.2;
 pub const FALL_LIFT: f32 = 3.0;
 /// Yaw rate at most while falling, in radians per second.
 pub const FALL_SPIN: f32 = 1.5;
+
+/// A crash's blast radius, as a multiple of the aircraft's footprint
+/// radius.
+pub const CRASH_RADIUS: f32 = 1.5;
+/// A crash's damage to each unit in its blast, as a fraction of the
+/// aircraft's full health.
+pub const CRASH_DAMAGE: f32 = 0.1;
 
 /// Steps of halving the last tick of the fall, to place the landing
 /// point within a few centimetres of where the arc meets the terrain.
@@ -182,6 +196,13 @@ impl Fall {
         (i64::from(tick) - i64::from(self.tick)) as f32 * TICK_SECONDS
     }
 
+    /// The blast where the hull lands, as radius and damage, or `None`
+    /// for a unit that is not an aircraft: a transport's passenger.
+    pub fn crash_blast(&self) -> Option<(f32, f32)> {
+        let t = self.unit_type.def();
+        (t.layer == Layer::Air).then_some((CRASH_RADIUS * t.radius, CRASH_DAMAGE * t.health))
+    }
+
     /// The wreck's heading, in `[-π, π]`.
     pub(crate) fn wreck_heading(&self) -> f32 {
         use std::f32::consts::TAU;
@@ -219,6 +240,51 @@ impl Fall {
             return Err(format!("fall is not valid: {self:?}"));
         }
         Ok(())
+    }
+}
+
+impl Sim {
+    /// Phase 6, as `f` lands: queues crash damage for every unit of any
+    /// side whose bounding sphere meets the blast, found through the
+    /// spatial grid, and puts out an impact for the client. Structures
+    /// are not hurt. Each event's source is the dead aircraft's ID, which
+    /// queues nothing else this tick.
+    pub(crate) fn crash(&mut self, f: &Fall) {
+        let Some((radius, amount)) = f.crash_blast() else {
+            return;
+        };
+        let p = f.land;
+        // The grid holds start-of-tick positions.
+        let reach = radius + MAX_RADIUS + MAX_STEP_M;
+        let u = &self.units;
+        let mut seq = 0;
+        for layer in [Layer::Land, Layer::Air] {
+            let g = self.spatial.layer(layer);
+            self.spatial.for_each_near(layer, p.xy(), reach, |e| {
+                let j = g.rows[e] as usize;
+                let t = u.unit_type[j].def();
+                let r = radius + t.radius;
+                if (centre(u.pos[j], t) - p).length_squared() <= r * r {
+                    self.events.push(Event {
+                        target: u.id[j],
+                        source: f.id,
+                        seq,
+                        kind: EventKind::Crash {
+                            unit: u.handle_at(j),
+                            amount,
+                        },
+                    });
+                    seq += 1;
+                }
+            });
+        }
+        self.impacts.push(Impact {
+            pos: p,
+            radius,
+            source: f.id,
+            seq: 0,
+            shield: None,
+        });
     }
 }
 

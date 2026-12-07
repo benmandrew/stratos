@@ -1196,18 +1196,15 @@ impl Sim {
             match e.kind {
                 EventKind::Death { unit } => self.kill(unit),
                 EventKind::Damage { unit, amount, by } => {
-                    if let Some(i) = self.units.dense_index(unit) {
-                        let h = &mut self.units.health[i];
-                        *h -= amount;
-                        if *h <= 0.0 {
-                            self.kill(unit);
-                        } else {
-                            self.note_hit(&guarded, Target::Unit(unit), by);
-                            if self.may_answer(i, by) {
-                                answers.push((unit, by));
-                            }
+                    if let Some(i) = self.hurt(unit, amount) {
+                        self.note_hit(&guarded, Target::Unit(unit), by);
+                        if self.may_answer(i, by) {
+                            answers.push((unit, by));
                         }
                     }
+                }
+                EventKind::Crash { unit, amount } => {
+                    self.hurt(unit, amount);
                 }
                 EventKind::SpawnProjectile(p) => {
                     let id = EntityId(self.next_entity_id);
@@ -1494,8 +1491,23 @@ impl Sim {
         self.stats.lost[usize::from(owner)] += 1;
     }
 
-    /// Start of phase 6: each hull whose fall ends in this tick leaves
-    /// its wreck where it landed, in order of death.
+    /// Phase 6: takes `amount` of health from a unit, if it is still
+    /// alive. At zero it dies; otherwise its row is returned.
+    fn hurt(&mut self, unit: UnitHandle, amount: f32) -> Option<usize> {
+        let i = self.units.dense_index(unit)?;
+        let h = &mut self.units.health[i];
+        *h -= amount;
+        if *h <= 0.0 {
+            self.kill(unit);
+            None
+        } else {
+            Some(i)
+        }
+    }
+
+    /// Start of phase 6: each hull whose fall ends in this tick deals its
+    /// crash blast and leaves its wreck where it landed, in order of
+    /// death.
     fn land_falls(&mut self) {
         if !self.falls.iter().any(|f| f.land_tick <= self.tick) {
             return;
@@ -1503,6 +1515,7 @@ impl Sim {
         let falls = std::mem::take(&mut self.falls);
         for f in &falls {
             if f.land_tick <= self.tick {
+                self.crash(f);
                 let id = EntityId(self.next_entity_id);
                 self.next_entity_id += 1;
                 let mass = f.unit_type.def().mass * WRECK_MASS_FRACTION;

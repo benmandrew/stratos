@@ -64,7 +64,7 @@ The user makes the game-design decisions recorded here.
 
 Design calls Claude made while the user was away, for review.
 
-- **No friendly fire.** Direct hits pass through friendly units, and area damage hits enemy units only.
+- **No friendly fire.** Direct hits pass through friendly units, and area damage hits enemy units only, with one exception: a crashing aircraft's blast hurts units of every side (see Crash damage and Crash blast).
 - **Wreck value.** A wreck holds 80% of the unit's mass cost.
 - **Orders.** *Move* fires at will while moving. *Attack-move* stops at weapon range to fight enemies met on the way, then continues. *Attack* targets one unit. *Stop* ends every order: queued waypoints, patrols, guarding and return fire.
 - **Queued waypoints.** Shift queues move, attack-move and patrol waypoints after the current ones, up to 32. A group waits at each waypoint until all its members arrive, or 5 s after the first one does, then goes on to the next together.
@@ -111,6 +111,7 @@ Design calls Claude made while the user was away, for review.
 - **Spectator clock.** Spectating, the top bar ends with a row of its own for the match clock, the game speed and a paused marker.
 - **Sound mix.** Each weapon kind has its own shot sound (light and heavy cannon, anti-air, artillery, long-range gun, missile, bomb, beam). Blasts have three sizes, and unit deaths, structure deaths and shield hits have sounds of their own. Combat sounds are heard only where the viewpoint sees, or from the player's own shots, fade with distance from the camera, pan left and right, and are quieter and fewer at strategic zoom. Orders are acknowledged with a short chime for move, attack or build, finished structures, upgrades and new units chime, and under-attack alerts sound an alarm. M turns sound off and on, and PageUp and PageDown change the master volume, 70% at start.
 - **Demo start.** The spectator demo starts 35 minutes into its match, when both sides have shields and long-range guns and their armies meet in the middle of the map.
+- **Crash blast.** A crashing aircraft's blast reaches 1.5 times its footprint radius and deals a tenth of its full health to every unit, of any side, whose footprint it touches: 6 damage over 6 m for an air scout, 25 over 7.5 m for an interceptor, 120 over 15 m for a transport, 400 over 18 m for a strategic bomber and 500 over 16.5 m for a heavy gunship. Every unit in the blast takes the full amount, as with artillery. It hurts land units and aircraft on or near the ground, not structures, and shields do not stop it. A transport's passengers fall with it but deal no blast. A crash has no shooter, so no unit answers it and no guard responds.
 
 ## Open
 

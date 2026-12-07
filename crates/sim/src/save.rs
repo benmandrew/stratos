@@ -66,16 +66,17 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 5;
+pub const SAVE_VERSION: u32 = 6;
 
 /// Magic, version, balance fingerprint and body length.
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
 
 /// A fingerprint of the balance data the simulation reads: the unit and
 /// structure type tables, weapons and shields included, and the economy,
-/// wreck, fall, defeat and intel constants. Saves and replays carry it,
-/// and a file written with other values is refused, since its match would
-/// play out differently. Changes to the simulation's code are not covered.
+/// wreck, fall, crash, defeat and intel constants. Saves and replays
+/// carry it, and a file written with other values is refused, since its
+/// match would play out differently. Changes to the simulation's code
+/// are not covered.
 pub fn balance_fingerprint() -> u64 {
     static FINGERPRINT: OnceLock<u64> = OnceLock::new();
     *FINGERPRINT.get_or_init(|| fingerprint_of(&UNIT_TYPES, &STRUCTURE_TYPES))
@@ -104,6 +105,8 @@ fn fingerprint_of(units: &[UnitType], structures: &[StructureType]) -> u64 {
         crate::falls::FALL_DRIFT,
         crate::falls::FALL_LIFT,
         crate::falls::FALL_SPIN,
+        crate::falls::CRASH_RADIUS,
+        crate::falls::CRASH_DAMAGE,
     ];
     let counts = [
         e::UNIT_CAP as usize,
@@ -1141,6 +1144,7 @@ persist_enum!(EventKind {
     7 => DestroyStructure { structure: a },
     8 => DamageShield { structure: a, amount: b },
     9 => RemoveWreck { wreck: a },
+    10 => Crash { unit: a, amount: b },
 });
 persist_struct!(Event {
     target,

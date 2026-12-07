@@ -61,6 +61,10 @@ pub enum EventKind {
         amount: f32,
         by: ShotFrom,
     },
+    /// Take health from a unit hit by a crashing aircraft; at zero it
+    /// dies and leaves a wreck. Ignored if the unit is already gone. A
+    /// crash has no shooter, so no unit answers it and no guard responds.
+    Crash { unit: UnitHandle, amount: f32 },
     /// Create a projectile. The target is [`EntityId::NONE`], as for
     /// spawns; the source is the shooter.
     SpawnProjectile(NewProjectile),

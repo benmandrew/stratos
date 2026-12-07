@@ -21,7 +21,8 @@
 //!   at the drop-off and flies back, without end.
 //! - **Loss.** A transport that dies kills its passengers. If it falls,
 //!   each passenger falls from the same point with the hull's velocity,
-//!   on an arc of its own, and leaves its wreck where it lands.
+//!   on an arc of its own, and leaves its wreck where it lands. Only the
+//!   hull deals a crash blast.
 //!
 //! Phase 1 takes the orders. Phase 2 lists the units each set-down
 //! transport takes on, through the spatial grid. Phase 6 applies them,
