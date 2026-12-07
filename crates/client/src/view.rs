@@ -224,7 +224,11 @@ struct Staged {
 /// How units are drawn.
 #[derive(Resource, Default)]
 pub struct UnitViews {
-    by_id: HashMap<u64, UnitDrawn>,
+    /// How each unit was drawn, by ID, and last tick's map, kept for its
+    /// capacity. Bevy's map hashes with foldhash, much faster than the
+    /// standard library's SipHash on 16,000 units a tick.
+    by_id: bevy::platform::collections::HashMap<u64, UnitDrawn>,
+    spare: bevy::platform::collections::HashMap<u64, UnitDrawn>,
     batches: Option<UnitBatches>,
     /// Whether the staged instances changed since they were last culled.
     staged_changed: bool,
@@ -472,8 +476,10 @@ fn fill_unit_batches(
         views.aircraft[owner] += usize::from(units.is_air(i));
     }
     if advance {
-        let before = std::mem::take(&mut views.by_id);
+        std::mem::swap(&mut views.by_id, &mut views.spare);
+        views.by_id.clear();
         views.by_id.reserve(units.len());
+        let before = &views.spare;
         let step = TURRET_TURN * TICK_S * ticks as f32;
         for i in 0..units.len() {
             let was = before.get(&units.ids[i]).copied().unwrap_or_default();
