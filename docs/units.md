@@ -45,7 +45,7 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 | Air factory T1 / T2 / T3 | 260 / 1,000 / 2,800 | 2,600 / 10,000 / 28,000 | 60 / upgrade 90 / upgrade 180 | 3,500 / 8,000 / 18,000 | |
 | Point defence T1 / T2 | 160 / 600 | 1,600 / 6,000 | 25 / 80 | 2,500 / 7,000 | |
 | Anti-air turret T1 / T2 | 120 / 450 | 1,200 / 4,500 | 20 / 60 | 1,500 / 4,500 | |
-| Shield generator (T3) | 1,800 | 18,000 | 300 | 3,000 | 40 m bubble, pool 12,000, regen 60/s, 20 s recharge at 50%, 150 energy/s upkeep |
+| Shield generator (T3) | 1,800 | 18,000 | 300 | 3,000 | 200 m bubble, pool 12,000, regen 60/s, 20 s recharge at 50%, 150 energy/s upkeep |
 | Long-range artillery (T3) | 6,000 | 60,000 | 600 | 8,000 | ballistic, 800–12,000 m, 4,000 damage (blast radius 30), 15 s, fired at 45°, structures before units |
 
 ## Economy

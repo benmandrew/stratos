@@ -300,7 +300,7 @@ const LONG_RANGE_GUN: Weapon = Weapon {
 /// The shield generator's bubble: about two strategic-bomber bombs, or
 /// three long-range shells, take it down.
 const T3_SHIELD: ShieldStats = ShieldStats {
-    radius: 40.0,
+    radius: 200.0,
     health: 12_000.0,
     regen: 60.0,
     recharge_secs: 20.0,

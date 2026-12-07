@@ -460,7 +460,7 @@ fn shield_absorbs_drops_and_recharges() {
     assert_eq!(s.shield(g).hp, stats.restore * stats.health);
 
     let walkers: Vec<_> = (0..8)
-        .map(|k| s.spawn(0, U::ASSAULT_WALKER, c + p(-150.0, 20.0 * k as f32 - 70.0)))
+        .map(|k| s.spawn(0, U::ASSAULT_WALKER, c + p(-230.0, 20.0 * k as f32 - 70.0)))
         .collect();
     s.command(
         0,
@@ -487,10 +487,17 @@ fn shield_absorbs_drops_and_recharges() {
     assert!(!sh.is_up(), "the walkers never broke the shield");
     // Phase 7 of the same tick has already counted one tick down.
     assert_eq!(sh.down, stats.recharge_ticks() - 1);
+    // With the bubble down, the walkers' shots reach the generator.
+    for _ in 0..3 * TICK_RATE_HZ {
+        s.tick();
+        if s.structure_health(g) < full {
+            break;
+        }
+    }
+    assert!(s.structure_health(g) < full, "the generator took no damage");
     s.kill(0, walkers);
     s.run_secs(3.0);
-    assert!(s.structure_health(g) < full, "the generator took no damage");
-    assert!(!s.shield(g).is_up());
+    assert!(s.structure_health(g) > 0.0 && !s.shield(g).is_up());
 
     // Back after the delay, at part of its pool.
     s.until_up(g);
@@ -607,6 +614,58 @@ fn shield_stops_bombs_and_beams() {
         );
         if attacker == U::GUNSHIP {
             assert!(beams > 0);
+        }
+    }
+}
+
+/// Aircraft inside an enemy bubble cannot fire through it: their shots
+/// stop on its surface. Land units under the same bubble fire freely.
+#[test]
+fn shield_stops_aircraft_inside_but_not_land_units() {
+    let c = p(500.0, 500.0);
+    let radius = shield_stats().radius;
+    for (attacker, at, blocked) in [
+        (U::GUNSHIP, c + p(-40.0, 0.0), true),
+        (U::LIGHT_TANK, c + p(-60.0, 0.0), false),
+    ] {
+        let mut s = Scene::new(1, 1);
+        s.spawn(0, U::COMMANDER, p(100.0, 100.0));
+        let g = powered_shield(&mut s, c, p(900.0, 900.0));
+        let victim = s.spawn(1, U::ENGINEER_T1, c + p(40.0, 40.0));
+        let shooters: Vec<_> = (0..4)
+            .map(|k| s.spawn(0, attacker, at + p(0.0, 12.0 * k as f32)))
+            .collect();
+        s.command(
+            0,
+            CommandKind::Attack {
+                units: shooters,
+                target: Target::Unit(victim),
+            },
+        );
+        let full = U::ENGINEER_T1.def().health;
+        let pool = s.shield(g).hp;
+        let centre = {
+            let st = s.sim.structures();
+            st.shield_centre(st.dense_index(g).unwrap())
+        };
+        let mut on_bubble = 0;
+        for _ in 0..20 * TICK_RATE_HZ {
+            s.tick();
+            for i in s.sim.impacts().iter().filter(|i| i.shield.is_some()) {
+                let d = (i.pos - centre).length();
+                assert!((d - radius).abs() < 1.0, "{attacker:?} hit {d} m out");
+                on_bubble += 1;
+            }
+            if s.unit_health(victim) < full || on_bubble >= 4 {
+                break;
+            }
+        }
+        if blocked {
+            assert_eq!(s.unit_health(victim), full, "{attacker:?} got through");
+            assert!(on_bubble >= 4 && s.shield(g).hp < pool);
+        } else {
+            assert!(s.unit_health(victim) < full, "{attacker:?} never hit");
+            assert_eq!(on_bubble, 0);
         }
     }
 }

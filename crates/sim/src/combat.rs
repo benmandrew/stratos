@@ -29,7 +29,8 @@
 //! Enemy shield bubbles that are up stand in the way of every shot: a
 //! shot, ray or beam that meets one from outside ends on its surface and
 //! damages the bubble alone, area damage included. A shot launched inside
-//! a bubble passes out through it, and friendly bubbles let shots through.
+//! a bubble passes out through it, unless an aircraft fired it: the
+//! bubble stops it at once. Friendly bubbles let shots through.
 //! Area damage centred outside a bubble does not reach what is inside.
 
 use rayon::prelude::*;
@@ -380,9 +381,13 @@ impl World<'_> {
     /// structure, if `targets` covers land, enemy shield bubble, or
     /// terrain cell, that the segment from `a` to `b` meets. Friendly
     /// units, structures and bubbles are passed through, and so are
-    /// bubbles round `origin`, where the shot was launched. Aircraft count
-    /// as hit within `fuse` metres of their bounding sphere: shells with a
-    /// proximity fuse burst beside them. Ties go to the lower entity ID.
+    /// bubbles round `origin`, where the shot was launched, unless the
+    /// shooter is an aircraft (`from_air`): a bubble round an aircraft
+    /// stops its shot at once, on the bubble's surface nearest the
+    /// launch point. Aircraft count as hit within `fuse` metres of their
+    /// bounding sphere: shells with a proximity fuse burst beside them.
+    /// Ties go to the lower entity ID.
+    #[allow(clippy::too_many_arguments)]
     pub fn cast(
         &self,
         a: Vec3,
@@ -391,6 +396,7 @@ impl World<'_> {
         owner: u8,
         fuse: f32,
         origin: Vec3,
+        from_air: bool,
     ) -> Option<Hit> {
         let d = b - a;
         let len = d.length();
@@ -407,6 +413,9 @@ impl World<'_> {
         self.st
             .for_each_enemy_bubble(mid, len * 0.5, owner, |c, r, j| {
                 if (origin - c).length_squared() <= r * r {
+                    if from_air {
+                        offer(0.0, self.st.id[j], Struck::Shield(j));
+                    }
                     return;
                 }
                 if let Some(s) = segment_sphere(a, d, c, r) {
@@ -452,7 +461,17 @@ impl World<'_> {
         };
         match (best, terrain) {
             (Some((s, _, Struck::Row(r))), _) => Some(hit(s, Some(r), None)),
-            (Some((s, _, Struck::Shield(j))), _) => Some(hit(s, None, Some(j))),
+            (Some((s, _, Struck::Shield(j))), _) => {
+                let mut h = hit(s, None, Some(j));
+                // An aircraft's shot stopped inside the bubble shows on
+                // its surface.
+                if let Some((c, r)) = self.st.bubble(j)
+                    && (h.point - c).length_squared() < r * r
+                {
+                    h.point = c + (h.point - c).normalize_or_zero() * r;
+                }
+                Some(h)
+            }
             (None, Some(s)) => Some(hit(s, None, None)),
             (None, None) => None,
         }
@@ -1368,7 +1387,7 @@ fn fire_ray(
     let rnd = rand_u64(seed, tick, source.0, stream::WEAPON_SPREAD + slot as u64);
     let dir = apply_spread((world.aim(r) - me).normalize_or_zero(), w.spread, rnd);
     let end = me + dir * w.range;
-    let hit = world.cast(me, end, w.targets, sh.owner, 0.0, me);
+    let hit = world.cast(me, end, w.targets, sh.owner, 0.0, me, sh.source.in_air());
     let to = hit.map_or(end, |h| h.point);
     out.beams.push(Beam {
         from: me,

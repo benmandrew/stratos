@@ -40,6 +40,7 @@ The user makes the game-design decisions recorded here.
 - **Ferry routes.** Transports can follow a ferry route, carrying units from a rally point to a destination repeatedly without further orders.
 - **Map props.** None. Rocks and trees are scenery only, with no reclaim.
 - **Strategic weapons.** Shield generators that project bubble shields to absorb projectiles, and long-range artillery structures. Both are T3. Shields stop bombs as well as shells.
+- **Shield size.** A shield bubble is 200 m in radius, so one covers a base's factory block or its core, and two or three cover a whole base. Pool, regeneration and upkeep stay as they were at 40 m until match results call for a change. Every shot from an enemy aircraft inside the bubble hits the bubble, so bombers and gunships over a base cannot fire through it. Enemy land units that get under the bubble fire freely, as in Supreme Commander.
 - **AI opponents.** One AI personality first. It sees only what its own intel shows. Difficulty comes from resource multipliers and reaction delays. Distinct personalities (rusher, turtle, air-heavy) come later.
 - **Defeat.** When a commander dies, all of that player's units and structures are destroyed, leaving wrecks. Destruction starts after a short delay and is spread randomly over a window, so the base does not vanish in one tick. Defaults: a 3 s delay, then a 10 s window.
 
@@ -79,7 +80,7 @@ Design calls Claude made while the user was away, for review.
 - **Match start.** Each player starts with its commander alone. The commander gives 500 mass and 5,000 energy of storage (full) and a base income of 1 mass/s and 20 energy/s, which stop when it dies.
 - **Commander.** 12,000 health, speed 8 m/s (a little slower than an engineer), vision 400 m, a cannon (200 m, 150 damage, 1.2 s). It builds T1 structures at 10× a T1 engineer's rate.
 - **Draws.** Players whose commanders die in the same tick fall together; if they are the last, the match is a draw. The result is final, even if the winner's commander dies afterwards.
-- **Shields.** Radius 40 m, pool 12,000, regeneration 60/s, upkeep 150 energy/s. A dropped shield returns at half its pool after 20 s. A shield hit absorbs the whole shot with no blast, so units inside take no splash. Without energy the shield stays down.
+- **Shields.** Pool 12,000, regeneration 60/s, upkeep 150 energy/s. A dropped shield returns at half its pool after 20 s. A shield hit absorbs the whole shot with no blast, so units inside take no splash. Without energy the shield stays down.
 - **Long-range artillery.** Range 12 km, minimum 800 m, 4,000 damage with a 30 m blast, one shot per 15 s. It costs 6,000 mass and 60,000 energy.
 - **Extractors upgrade.** Mass extractors upgrade in place from T1 to T3, and stop producing while upgrading.
 - **Repair.** Engineers repair units and structures, at a resource cost proportional to the health restored.

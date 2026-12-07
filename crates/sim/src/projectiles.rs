@@ -24,7 +24,7 @@ use crate::hash::StateHasher;
 use crate::math::Vec3;
 use crate::sim::{Sim, TICK_RATE_HZ, TICK_SECONDS};
 use crate::structure_types::StructureTypeId;
-use crate::unit_types::{GRAVITY, UnitTypeId, Weapon, WeaponKind};
+use crate::unit_types::{GRAVITY, Layer, UnitTypeId, Weapon, WeaponKind};
 use crate::units::{EntityId, Target, Units, write_target, write_vec3};
 
 /// Shells and bombs vanish after this many ticks, if they have hit
@@ -53,6 +53,11 @@ impl WeaponSource {
             Self::Unit(t) => t.get().map(|d| d.weapons),
             Self::Structure(t) => t.get().map(|d| d.weapons),
         }
+    }
+
+    /// Whether the shooter is an aircraft.
+    pub fn in_air(self) -> bool {
+        matches!(self, Self::Unit(t) if t.get().is_some_and(|d| d.layer == Layer::Air))
     }
 
     fn hash_key(self) -> u32 {
@@ -364,7 +369,9 @@ impl Sim {
                 let mine = powner[k];
                 let source = pid[k];
                 // Shells with a blast have proximity fuses against aircraft.
-                if let Some(hit) = world.cast(*prev, *pos, w.targets, mine, w.damage_radius, origin)
+                let air = pweapon[k].source.in_air();
+                if let Some(hit) =
+                    world.cast(*prev, *pos, w.targets, mine, w.damage_radius, origin, air)
                 {
                     *pos = hit.point;
                     let mut seq = 0;
