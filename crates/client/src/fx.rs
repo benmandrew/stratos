@@ -1,13 +1,15 @@
 //! Combat effects. Instanced lines (see [`lines`]) draw projectiles as
 //! short tracers, beams, and health bars over damaged and selected units.
-//! Particles from capped
-//! pools (see [`particles`]) draw muzzle flashes where shots leave, an
-//! explosion sized by the blast radius where each blast lands and where
-//! each unit or structure dies, with a ring of dust out to the blast
-//! radius and a fading scorch where a blast meets the ground, a small puff where a shot without blast
-//! hits, a ripple over the bubble where a shield stops a shot, and smoke rising from badly damaged units and fresh wrecks. A
-//! dying aircraft bursts in the air, trails smoke and fire as it falls,
-//! and throws up dust and leaves a scorch where it lands. All
+//! Particles from capped pools (see [`particles`]) draw muzzle flashes
+//! where shots leave, an explosion sized by the blast radius where each
+//! blast lands and where each unit or structure dies, with a ring of dust
+//! out to the blast radius and a fading scorch where a blast meets the
+//! ground, a small puff where a shot without blast hits, a ripple over
+//! the bubble where a shield stops a shot, a stream of sparks from each
+//! working engineer to what it builds or repairs, or from the wreck it
+//! reclaims to it, and smoke rising from badly damaged units and fresh
+//! wrecks. A dying aircraft bursts in the air, trails smoke and fire as
+//! it falls, and throws up dust and leaves a scorch where it lands. All
 //! of them are close-view only: at strategic zoom they would be smaller
 //! than a pixel. The exception is the long-range artillery's shells,
 //! whose arcs climb kilometres: they show at every zoom as a glowing head
@@ -60,6 +62,14 @@ const RIPPLE_LIFE: f32 = 0.6;
 const RIPPLE_DRAG: f32 = 3.0;
 /// How far a ripple's colour is lightened from its dome's, towards white.
 const RIPPLE_LIGHTEN: f32 = 0.35;
+/// Engineers given a build stream per tick at most, the nearest to the
+/// camera first, and the sparks each sends per tick.
+const STREAM_ENGINEERS: usize = 48;
+const STREAM_PER_TICK: usize = 3;
+/// A build stream's sparks fly at this speed in metres per second, but
+/// live at most [`STREAM_MAX_LIFE`] seconds, faster over long streams.
+const STREAM_SPEED: f32 = 45.0;
+const STREAM_MAX_LIFE: f32 = 0.6;
 
 pub struct FxPlugin;
 
@@ -435,6 +445,81 @@ fn emit_effects(
     let offset = (rng.f() * step as f32) as usize;
     for &(at, radius, heat) in puffs.iter().skip(offset).step_by(step) {
         smoke_puff(fx, rng, now, at, radius, heat);
+    }
+
+    // Build streams: from each working engineer to what it builds or
+    // repairs, or from the wreck it reclaims to it, nearest first.
+    let st = sim.structures();
+    let w = sim.wrecks();
+    let mut streams: Vec<(f32, Vec3, Vec3, bool)> = Vec::new();
+    for i in 0..u.len() {
+        let target = match u.work()[i].active {
+            sim::Active::None => continue,
+            sim::Active::Build(h) | sim::Active::Repair(sim::Target::Structure(h)) => {
+                st.dense_index(h).map(|j| (st.aim_point(j), false))
+            }
+            sim::Active::Repair(sim::Target::Unit(h)) => u.dense_index(h).map(|k| {
+                (
+                    sim::combat::centre(u.positions()[k], u.types()[k].def()),
+                    false,
+                )
+            }),
+            sim::Active::Reclaim(h) => w.dense_index(h).map(|k| (w.positions()[k], true)),
+        };
+        let Some((target, reclaim)) = target else {
+            continue;
+        };
+        let t = u.types()[i].def();
+        let at = to_world(sim::combat::centre(u.positions()[i], t)) + Vec3::Y * (t.radius * 0.5);
+        if !near(at) || !viewpoint.shows_unit(sim, i) {
+            continue;
+        }
+        let target = to_world(target);
+        let (from, to) = if reclaim { (target, at) } else { (at, target) };
+        streams.push((at.distance_squared(eye), from, to, reclaim));
+    }
+    if streams.len() > STREAM_ENGINEERS {
+        streams.select_nth_unstable_by(STREAM_ENGINEERS, |a, b| a.0.total_cmp(&b.0));
+        streams.truncate(STREAM_ENGINEERS);
+    }
+    for &(_, from, to, reclaim) in &streams {
+        build_stream(fx, rng, now, from, to, reclaim);
+    }
+}
+
+/// One tick of a build stream from `from` to `to`: cyan sparks for
+/// building and repair, amber for reclaim. The sparks leave through the
+/// tick, each hidden until it is born, and each fades as it arrives.
+fn build_stream(fx: &mut Particles, rng: &mut Rng, now: f32, from: Vec3, to: Vec3, reclaim: bool) {
+    let d = to - from;
+    let len = d.length();
+    if len < 0.5 {
+        return;
+    }
+    let dir = d / len;
+    let life = (len / STREAM_SPEED).clamp(0.1, STREAM_MAX_LIFE);
+    let colour = if reclaim {
+        Color::srgb(1.0, 0.7, 0.2)
+    } else {
+        Color::srgb(0.3, 0.9, 1.0)
+    }
+    .to_linear();
+    let (e1, e2) = tangents(dir);
+    let gap = sim::TICK_SECONDS / STREAM_PER_TICK as f32;
+    for k in 0..STREAM_PER_TICK {
+        // Leave a little off the line, and arrive on it.
+        let off = (e1 * rng.signed() + e2 * rng.signed()) * 0.3;
+        fx.glow.push(Particle {
+            pos: from + off,
+            vel: (d - off) / life,
+            born: now + (k as f32 + rng.f()) * gap,
+            life,
+            size: [0.45, 0.3],
+            colour: [colour.with_alpha(0.9), colour.with_alpha(0.3)],
+            fade_in: 0.15,
+            stretch: dir * 1.8,
+            ..default()
+        });
     }
 }
 
@@ -907,6 +992,35 @@ mod tests {
         // most a third of the glow pool.
         let ticks = (RIPPLE_LIFE / sim::TICK_SECONDS).ceil() as usize;
         assert!(RIPPLES_PER_TICK * (RIPPLE_SPARKS + 2) * ticks <= particles::MAX_GLOW / 3);
+    }
+
+    #[test]
+    fn build_streams_run_from_source_to_target_within_a_tick() {
+        let mut fx = Particles::default();
+        let from = Vec3::new(1.0, 2.0, 3.0);
+        let to = Vec3::new(21.0, 6.0, -9.0);
+        build_stream(&mut fx, &mut Rng(9), 10.0, from, to, false);
+        assert_eq!(fx.glow.len(), STREAM_PER_TICK);
+        for p in fx.glow.iter() {
+            assert!((10.0..10.0 + sim::TICK_SECONDS).contains(&p.born));
+            assert!(p.pos.distance(from) < 0.5);
+            assert!((p.pos + p.vel * p.life).distance(to) < 1e-3);
+            assert!(p.life <= STREAM_MAX_LIFE && p.fade_in > 0.0);
+        }
+        // Reclaim is amber, building cyan.
+        let mut amber = Particles::default();
+        build_stream(&mut amber, &mut Rng(9), 0.0, to, from, true);
+        let c = |fx: &Particles| fx.glow.iter().next().unwrap().colour[0];
+        assert!(c(&amber).red > c(&amber).blue && c(&fx).blue > c(&fx).red);
+        // Nothing for an engineer on top of its target.
+        let mut none = Particles::default();
+        build_stream(&mut none, &mut Rng(9), 0.0, from, from, false);
+        assert!(none.glow.is_empty());
+        // The most streams at once, each for its sparks' whole life and
+        // the tick they are born over, fill at most a quarter of the
+        // glow pool.
+        let ticks = (STREAM_MAX_LIFE / sim::TICK_SECONDS).ceil() as usize + 1;
+        assert!(STREAM_ENGINEERS * STREAM_PER_TICK * ticks <= particles::MAX_GLOW / 4);
     }
 
     #[test]

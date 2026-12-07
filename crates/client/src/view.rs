@@ -17,8 +17,8 @@
 //! structure models, left where they died; they are hidden at strategic
 //! zoom. An aircraft that dies falls first: its own model, in its team
 //! colours, follows the arc the simulation worked out, pitching down
-//! along it and rolling, until the wreck appears where it lands. Deposits are green rings on the ground, and working engineers
-//! have a line to what they work on.
+//! along it and rolling, until the wreck appears where it lands. Deposits are green rings on the ground. Working
+//! engineers' streams to what they work on are particles, in [`crate::fx`].
 //!
 //! Everything is drawn as the [`Viewpoint`] knows it: enemy units and
 //! wrecks only in vision, and enemy structures out of vision as faded
@@ -106,7 +106,6 @@ impl Plugin for ViewPlugin {
                         sync_wrecks,
                         sync_shields,
                         draw_deposits,
-                        draw_engineer_work,
                     )
                         .in_set(crate::link::UsesGame),
                 ),
@@ -1004,45 +1003,6 @@ fn draw_deposits(
     }
 }
 
-/// At close zoom, a line from each working engineer to what it works on:
-/// cyan for building and repair, amber for reclaim.
-fn draw_engineer_work(
-    game: Res<Game>,
-    fixed: Res<Time<Fixed>>,
-    rts: Res<RtsCamera>,
-    viewpoint: Res<Viewpoint>,
-    mut gizmos: Gizmos<crate::link::HeldGizmos>,
-) {
-    if rts.is_strategic() {
-        return;
-    }
-    let units = game.sim.units();
-    let s = game.sim.structures();
-    let w = game.sim.wrecks();
-    for i in 0..units.len() {
-        if !viewpoint.shows_unit(&game.sim, i) {
-            continue;
-        }
-        let target = match units.work()[i].active {
-            sim::Active::None => continue,
-            sim::Active::Build(h) | sim::Active::Repair(sim::Target::Structure(h)) => s
-                .dense_index(h)
-                .map(|j| (s.aim_point(j), Color::srgb(0.3, 0.9, 1.0))),
-            sim::Active::Repair(sim::Target::Unit(h)) => units
-                .dense_index(h)
-                .map(|k| (units.positions()[k], Color::srgb(0.3, 0.9, 1.0))),
-            sim::Active::Reclaim(h) => w
-                .dense_index(h)
-                .map(|k| (w.positions()[k], Color::srgb(1.0, 0.7, 0.2))),
-        };
-        let Some((at, colour)) = target else {
-            continue;
-        };
-        let from = drawn_position(&game, &fixed, i) + Vec3::Y * 3.0;
-        gizmos.line(from, to_world(at), colour);
-    }
-}
-
 /// The mapping from simulation wrecks to Bevy entities.
 #[derive(Resource, Default)]
 struct WreckViews {
@@ -1293,13 +1253,6 @@ fn sync_shields(
         }
         seen == tick
     });
-}
-
-/// The interpolated world position of dense row `i`, as drawn.
-pub fn drawn_position(game: &Game, fixed: &Time<Fixed>, i: usize) -> Vec3 {
-    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let units = game.sim.units();
-    to_world(units.prev_positions()[i]).lerp(to_world(units.positions()[i]), f)
 }
 
 #[cfg(test)]
