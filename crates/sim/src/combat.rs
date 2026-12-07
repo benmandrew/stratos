@@ -1091,7 +1091,7 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
             continue;
         }
         let g = grid.layer(layer);
-        grid.for_each_ring(layer, me.xy(), w.range, |e| {
+        grid.for_each_ring_other(layer, me.xy(), w.range, mine, |e| {
             if g.owner[e] == mine {
                 return units.bound(r2);
             }
@@ -1117,7 +1117,7 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
     // nothing armed is in range.
     let mut structures = Nearest::new(cap);
     if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
-        world.st.grid.for_each_near(me.xy(), w.range, |j| {
+        world.st.grid.for_each_near_by_row(me.xy(), w.range, |j| {
             if world.st.owner[j] == mine {
                 return;
             }

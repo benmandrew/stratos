@@ -7,6 +7,8 @@
 //! float sum over it, does not depend on thread count. The grid is derived
 //! from unit positions, so it is not part of the state hash.
 
+use std::sync::OnceLock;
+
 use rayon::prelude::*;
 
 use crate::math::{Vec2, Vec3};
@@ -36,6 +38,11 @@ const SERIAL_PREFIX_MAX: usize = 1 << 16;
 /// Fewest units per task when finding cells.
 const MIN_LEN: usize = 256;
 
+/// Cells per side of a block in the coarse owner masks, so a block is
+/// 1,024 m across. Long searches skip blocks that hold only their own
+/// side's units.
+const BLOCK_CELLS: u32 = 16;
+
 /// One layer's units, sorted by cell.
 #[derive(Clone, Debug, Default)]
 pub struct LayerGrid {
@@ -59,6 +66,14 @@ pub struct SpatialGrid {
     rows: u32,
     inv_cell: f32,
     layers: [LayerGrid; 2],
+    /// Blocks of [`BLOCK_CELLS`] × [`BLOCK_CELLS`] cells across and down.
+    block_cols: u32,
+    block_rows: u32,
+    /// Per layer, each block's owner mask, with bit `owner % 32` set when
+    /// a unit of that owner stands in it. Built on first use after each
+    /// rebuild, by whichever search needs it first; its content does not
+    /// depend on which.
+    blocks: [OnceLock<Vec<u32>>; 2],
     /// Scratch: (layer, cell) of each unit.
     cell_of: Vec<(u8, u32)>,
 }
@@ -85,6 +100,9 @@ impl SpatialGrid {
             rows,
             inv_cell: 1.0 / SPATIAL_CELL_M,
             layers: [layer(), layer()],
+            block_cols: cols.div_ceil(BLOCK_CELLS),
+            block_rows: rows.div_ceil(BLOCK_CELLS),
+            blocks: [OnceLock::new(), OnceLock::new()],
             cell_of: Vec::new(),
         }
     }
@@ -111,6 +129,9 @@ impl SpatialGrid {
                 (layer_index(t.def().layer) as u8, r * cols + c)
             })
             .collect_into_vec(&mut self.cell_of);
+        for b in &mut self.blocks {
+            b.take();
+        }
 
         // Count each cell's units at its own index. A layer that held no
         // units last tick still has every entry at zero.
@@ -225,6 +246,89 @@ impl SpatialGrid {
     }
 }
 
+impl SpatialGrid {
+    /// A layer's block owner masks.
+    fn blocks(&self, li: usize) -> &[u32] {
+        self.blocks[li].get_or_init(|| {
+            let g = &self.layers[li];
+            let mut masks = vec![0u32; (self.block_cols * self.block_rows) as usize];
+            for (&p, &owner) in g.pos.iter().zip(&g.owner) {
+                let (c, r) = self.col_row(p);
+                let b = (r / BLOCK_CELLS) * self.block_cols + c / BLOCK_CELLS;
+                masks[b as usize] |= 1 << (owner % 32);
+            }
+            masks
+        })
+    }
+
+    /// As [`for_each_ring`](Self::for_each_ring), for a caller that ignores
+    /// the units of owner `mine`. A long search visits rings of blocks
+    /// instead of cells, and skips each block that holds only `mine`'s
+    /// units. It still visits every other unit strictly nearer than the
+    /// final best, so a nearest-first search finds the same result; only
+    /// the visiting order differs, and it is fixed.
+    pub fn for_each_ring_other(
+        &self,
+        layer: Layer,
+        p: Vec2,
+        reach: f32,
+        mine: u8,
+        mut f: impl FnMut(usize) -> f32,
+    ) {
+        let block = BLOCK_CELLS as f32 / self.inv_cell;
+        if reach < 2.0 * block {
+            return self.for_each_ring(layer, p, reach, f);
+        }
+        let li = layer_index(layer);
+        let g = &self.layers[li];
+        let masks = self.blocks(li);
+        let others = !(1u32 << (mine % 32));
+        let (cc, cr) = self.col_row(p);
+        let (bc, br) = ((cc / BLOCK_CELLS) as i64, (cr / BLOCK_CELLS) as i64);
+        let rings = (reach / block) as i64 + 1;
+        let mut best = f32::INFINITY;
+        let visit = |c: i64, r: i64, f: &mut dyn FnMut(usize) -> f32, best: &mut f32| {
+            if c < 0 || r < 0 || c >= self.block_cols as i64 || r >= self.block_rows as i64 {
+                return;
+            }
+            if masks[r as usize * self.block_cols as usize + c as usize] & others == 0 {
+                return;
+            }
+            let c0 = c as u32 * BLOCK_CELLS;
+            let c1 = (c0 + BLOCK_CELLS).min(self.cols) - 1;
+            let r0 = r as u32 * BLOCK_CELLS;
+            let r1 = (r0 + BLOCK_CELLS).min(self.rows) - 1;
+            for row in r0..=r1 {
+                let base = (row * self.cols) as usize;
+                let a = g.starts[base + c0 as usize] as usize;
+                let b = g.starts[base + c1 as usize + 1] as usize;
+                for e in a..b {
+                    *best = f(e);
+                }
+            }
+        };
+        for ring in 0..=rings {
+            // Points in this ring lie at least (ring - 1) blocks away.
+            let near = (ring - 1).max(0) as f32 * block;
+            if near * near > best {
+                break;
+            }
+            if ring == 0 {
+                visit(bc, br, &mut f, &mut best);
+                continue;
+            }
+            for c in bc - ring..=bc + ring {
+                visit(c, br - ring, &mut f, &mut best);
+                visit(c, br + ring, &mut f, &mut best);
+            }
+            for r in br - ring + 1..br + ring {
+                visit(bc - ring, r, &mut f, &mut best);
+                visit(bc + ring, r, &mut f, &mut best);
+            }
+        }
+    }
+}
+
 /// Side of a structure-grid cell, in metres. Structures are few and up to
 /// 320 m across, and weapon ranges reach 1 km, so cells are coarser than
 /// the unit grid's.
@@ -245,7 +349,8 @@ pub struct StructureGrid {
     /// The first grid cell (column, row) each entry's structure covers,
     /// for visiting each structure once per query.
     first: Vec<(u32, u32)>,
-    /// Scratch: (cell range) per structure.
+    /// The cell range (first column, first row, last column, last row)
+    /// of each structure row, or `None` for one not listed.
     spans: Vec<Option<(u32, u32, u32, u32)>>,
 }
 
@@ -339,6 +444,28 @@ impl StructureGrid {
                         f(self.entries[e] as usize);
                     }
                 }
+            }
+        }
+    }
+
+    /// As [`for_each_near`](Self::for_each_near), visiting the same
+    /// structures in a fixed order, but for a query over more cells than
+    /// there are structure rows, by walking the rows instead of the cells.
+    pub fn for_each_near_by_row(&self, p: Vec2, reach: f32, mut f: impl FnMut(usize)) {
+        let (c0, r0) = self.col_row(p - Vec2::new(reach, reach));
+        let (c1, r1) = self.col_row(p + Vec2::new(reach, reach));
+        let cells = (c1 - c0 + 1) as usize * (r1 - r0 + 1) as usize;
+        if cells <= self.spans.len() {
+            return self.for_each_near(p, reach, f);
+        }
+        for (i, span) in self.spans.iter().enumerate() {
+            if let Some((a0, b0, a1, b1)) = *span
+                && a0 <= c1
+                && a1 >= c0
+                && b0 <= r1
+                && b1 >= r0
+            {
+                f(i);
             }
         }
     }
@@ -475,6 +602,129 @@ mod tests {
                     .fold((f32::INFINITY, u32::MAX), |a, b| if b < a { b } else { a });
                 assert_eq!(best, expect, "at {q:?} within {reach}");
                 assert!(visited < pos.len(), "visited {visited}");
+            }
+        }
+    }
+
+    /// A long search that skips blocks holding only its own side's units
+    /// finds the same nearest few other units as a scan of all units.
+    #[test]
+    fn block_search_finds_the_nearest_others() {
+        let extent = Vec2::new(9000.0, 7000.0);
+        let mut g = SpatialGrid::new(extent);
+        // Owner 0 fills the map; owners 1 to 3 hold a few clusters.
+        let pos: Vec<Vec3> = (0..6000u64)
+            .map(|i| {
+                let r = crate::rng::rand_u64(3, 0, i, 0);
+                let u = Vec2::new(crate::rng::unit_f32(r), crate::rng::unit_f32(r << 24));
+                let p = if i % 10 == 0 {
+                    let centre =
+                        [Vec2::new(500.0, 6500.0), Vec2::new(8000.0, 900.0)][(i / 10 % 2) as usize];
+                    centre + (u - Vec2::new(0.5, 0.5)) * 600.0
+                } else {
+                    Vec2::new(u.x * extent.x, u.y * extent.y)
+                };
+                p.extend(0.0)
+            })
+            .collect();
+        let owners: Vec<u8> = (0..pos.len())
+            .map(|i| {
+                if i % 10 == 0 {
+                    1 + (i / 20 % 3) as u8
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let types = vec![UnitTypeId::LIGHT_TANK; pos.len()];
+        for round in 0..2 {
+            // A second rebuild must drop the first one's masks.
+            let owners: Vec<u8> = owners.iter().map(|&o| (o + round) % 4).collect();
+            g.rebuild(&pos, &types, &owners);
+            let land = g.layer(Layer::Land);
+            for q in [
+                Vec2::new(10.0, 10.0),
+                Vec2::new(4500.0, 3000.0),
+                Vec2::new(9500.0, -50.0),
+            ] {
+                for reach in [500.0, 2500.0, 12_000.0] {
+                    for mine in 0..4u8 {
+                        // The three nearest others within reach.
+                        let search = |ring: bool| {
+                            let mut best: Vec<(f32, u32)> = Vec::new();
+                            let f = |e: usize| {
+                                let d2 = (land.pos[e] - q).length_squared();
+                                if land.owner[e] != mine && d2 <= reach * reach {
+                                    best.push((d2, land.rows[e]));
+                                    best.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                                    best.truncate(3);
+                                }
+                                if best.len() == 3 {
+                                    best[2].0
+                                } else {
+                                    f32::INFINITY
+                                }
+                            };
+                            if ring {
+                                g.for_each_ring(Layer::Land, q, reach, f);
+                            } else {
+                                g.for_each_ring_other(Layer::Land, q, reach, mine, f);
+                            }
+                            best
+                        };
+                        let plain = search(true);
+                        let blocks = search(false);
+                        let mut expect: Vec<(f32, u32)> = pos
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| owners[i] != mine)
+                            .map(|(i, p)| ((p.xy() - q).length_squared(), i as u32))
+                            .filter(|&(d2, _)| d2 <= reach * reach)
+                            .collect();
+                        expect.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                        expect.truncate(3);
+                        assert_eq!(plain, expect, "at {q:?} within {reach} for {mine}");
+                        assert_eq!(blocks, expect, "at {q:?} within {reach} for {mine}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Walking the structure rows visits the same structures as walking
+    /// the cells.
+    #[test]
+    fn structure_search_by_row_matches_by_cell() {
+        let extent = Vec2::new(6000.0, 4000.0);
+        let mut g = StructureGrid::new(extent);
+        let n = 300u64;
+        let bounds = |i: usize| {
+            let r = crate::rng::rand_u64(5, 0, i as u64, 0);
+            let c = Vec2::new(
+                crate::rng::unit_f32(r) * extent.x,
+                crate::rng::unit_f32(r << 24) * extent.y,
+            );
+            let h = 10.0 + 150.0 * crate::rng::unit_f32(r << 12);
+            (c - Vec2::new(h, h), c + Vec2::new(h, h))
+        };
+        g.rebuild(n as usize, bounds, |i| i % 7 != 3);
+        for (k, q) in [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(3000.0, 2000.0),
+            Vec2::new(7000.0, 100.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for reach in [50.0, 600.0, 1500.0, 9000.0] {
+                let mut by_cell = Vec::new();
+                g.for_each_near(q, reach, |i| by_cell.push(i));
+                let mut by_row = Vec::new();
+                g.for_each_near_by_row(q, reach, |i| by_row.push(i));
+                by_cell.sort_unstable();
+                by_row.sort_unstable();
+                assert_eq!(by_row, by_cell, "query {k} within {reach}");
+                assert!(reach < 1000.0 || !by_row.is_empty());
             }
         }
     }
