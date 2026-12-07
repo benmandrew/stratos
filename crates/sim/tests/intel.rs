@@ -718,6 +718,20 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
     for w in v.wrecks() {
         prop_assert!(flags_at(w.pos.xy()) & flags::VISION != 0);
     }
+    // Falling hulls: the player's own, and others only where it sees
+    // them now.
+    let last = sim.current_tick() - 1;
+    let expect_falls: Vec<_> = sim
+        .falls()
+        .iter()
+        .filter(|f| {
+            let at = f.pos_at(f.time_after(last), sim.heightmap());
+            f.owner == me || flags_at(at.xy()) & flags::VISION != 0
+        })
+        .copied()
+        .collect();
+    let falls: Vec<_> = v.falls().collect();
+    prop_assert_eq!(falls, expect_falls);
     // Orders, work, production and pending commands: the player's own
     // only.
     let own: Vec<_> = v.own_units().map(|x| x.handle).collect();

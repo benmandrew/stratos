@@ -3,8 +3,8 @@
 //! The game spends part of each tick on the simulation thread (see
 //! [`crate::link`]), so systems that draw every frame read this snapshot
 //! instead. It holds each unit's previous and current state, so drawing
-//! can interpolate between them, and the projectiles and beams the
-//! viewpoint sees.
+//! can interpolate between them, and the projectiles, beams and falling
+//! aircraft the viewpoint sees.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -68,6 +68,19 @@ pub struct Frame {
     pub shots: Vec<FrameShot>,
     /// Beams fired in the last tick that the viewpoint sees.
     pub beams: Vec<FrameBeam>,
+    /// Dead aircraft falling: the viewpoint's own, and others where it
+    /// sees them at the end of the tick.
+    pub falls: Vec<sim::Fall>,
+}
+
+impl Frame {
+    /// Seconds from the start of `fall` to where it is drawn, at
+    /// fraction `f` of the way through the tick: as units, a tick behind
+    /// the snapshot, so the hull goes on from where the unit was drawn.
+    pub fn fall_time(&self, fall: &sim::Fall, f: f32) -> f32 {
+        let last = self.tick.unwrap_or(0).saturating_sub(1);
+        fall.time_after(last) - (1.0 - f) * sim::TICK_SECONDS
+    }
 }
 
 #[derive(Default)]
@@ -254,6 +267,13 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
             long: def.range > sim::unit_types::LONG_RANGE_M,
         });
     }
+
+    frame.falls.clear();
+    let last = sim.current_tick().saturating_sub(1);
+    frame.falls.extend(sim.falls().iter().copied().filter(|f| {
+        let now = f.pos_at(f.time_after(last), map);
+        viewpoint.0 == Some(f.owner) || viewpoint.sees(sim, now.xy())
+    }));
 
     frame.beams.clear();
     for b in sim.beams() {

@@ -4,7 +4,9 @@
 //! explosion sized by the blast radius where each blast lands and where
 //! each unit or structure dies, with a ring of dust out to the blast
 //! radius and a fading scorch where a blast meets the ground, a small puff where a shot without blast
-//! hits, and smoke rising from badly damaged units and fresh wrecks. All
+//! hits, and smoke rising from badly damaged units and fresh wrecks. A
+//! dying aircraft bursts in the air, trails smoke and fire as it falls,
+//! and throws up dust and leaves a scorch where it lands. All
 //! of them are close-view only: at strategic zoom they would be smaller
 //! than a pixel. The exception is the long-range artillery's shells,
 //! whose arcs climb kilometres: they show at every zoom as a glowing head
@@ -47,6 +49,9 @@ const MAX_SMOKING_WRECKS: usize = 512;
 /// Smoke puffs from damaged units and wrecks per tick at most, so the
 /// smoke pool keeps room for explosions.
 const SMOKE_PUFFS_PER_TICK: usize = 100;
+/// Falling hulls that trail smoke at most, and puffs per hull per tick.
+const MAX_TRAILS: usize = 64;
+const TRAIL_PUFFS: usize = 3;
 
 pub struct FxPlugin;
 
@@ -130,6 +135,8 @@ struct FxState {
     /// The highest wreck ID seen; wreck IDs only grow.
     last_wreck: Option<u64>,
     smoking: Pool<SmokingWreck>,
+    /// Falling aircraft in the last snapshot seen.
+    falls: Vec<sim::Fall>,
     rng: Rng,
 }
 
@@ -141,6 +148,7 @@ impl Default for FxState {
             shots: Vec::new(),
             last_wreck: None,
             smoking: Pool::new(MAX_SMOKING_WRECKS),
+            falls: Vec::new(),
             rng: Rng(0x9e37_79b9),
         }
     }
@@ -202,6 +210,7 @@ fn emit_effects(
         state.synced_tick = None;
         state.last_wreck = None;
         state.shots.clear();
+        state.falls.clear();
         state.smoking.retain(|_| false);
     }
     let tick = game.sim.current_tick();
@@ -209,6 +218,7 @@ fn emit_effects(
         return;
     }
     let first = state.synced_tick.is_none();
+    let since = state.synced_tick.unwrap_or(tick);
     state.synced_tick = Some(tick);
     let sim = &game.sim;
     let state = &mut *state;
@@ -337,9 +347,55 @@ fn emit_effects(
             explosion(fx, rng, now, pos + Vec3::Y * radius * 0.5, r);
         }
     }
+    // Falling aircraft: a burst in the air where each died, and dust and
+    // a scorch where each lands, under the wreck's explosion above.
+    let map = sim.heightmap();
+    for f in frame.falls.iter().filter(|f| !first && f.tick >= since) {
+        let at = to_world(f.start);
+        if near(at) && (viewpoint.0 == Some(f.owner) || sees(f.start)) {
+            let r = (f.unit_type.def().radius * 1.2).clamp(3.0, 20.0);
+            explosion(fx, rng, now, at, r);
+        }
+    }
+    for f in state.falls.iter().filter(|f| !first && f.land_tick < tick) {
+        let at = to_world(f.land);
+        if near(at) && sees(f.land) {
+            let r = (f.unit_type.def().radius * 2.0).clamp(4.0, 30.0);
+            ground_blast(fx, rng, now, at, ground_normal(map, f.land.xy()), r);
+        }
+    }
+    state.falls.clone_from(&frame.falls);
+
     state.smoking.retain(|s| now - s.born < WRECK_SMOKE_SECS);
     if !show {
         return;
+    }
+
+    // Trails behind falling hulls, along the tick the hull is drawn over
+    // next, so the smoke stays behind it.
+    for f in frame.falls.iter().take(MAX_TRAILS) {
+        let radius = f.unit_type.def().radius;
+        let t0 = frame.fall_time(f, 0.0);
+        let hull = to_world(f.pos_at(t0, map));
+        if !near(hull) {
+            continue;
+        }
+        for k in 0..TRAIL_PUFFS {
+            let t = t0 - k as f32 * sim::TICK_SECONDS / TRAIL_PUFFS as f32;
+            trail_puff(fx, rng, now, to_world(f.pos_at(t, map)), radius);
+        }
+        fx.glow.push(Particle {
+            pos: hull,
+            born: now,
+            life: 0.15,
+            size: [radius * 0.5, radius * 0.8],
+            colour: [
+                LinearRgba::new(1.0, 0.5, 0.1, 0.9),
+                LinearRgba::new(0.7, 0.15, 0.0, 0.0),
+            ],
+            spin: rng.angle(),
+            ..default()
+        });
     }
 
     // Smoke: from damaged units and fresh wrecks, within a budget per
@@ -642,6 +698,26 @@ fn smoke_puff(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, radius: f32
             LinearRgba::new(0.35, 0.35, 0.35, 0.0),
         ],
         fade_in: 0.1,
+        spin: rng.angle(),
+        ..default()
+    });
+}
+
+/// A puff of the dark smoke a falling hull of radius `radius` trails.
+fn trail_puff(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, radius: f32) {
+    let jitter = Vec3::new(rng.signed(), rng.signed(), rng.signed()) * radius * 0.15;
+    fx.smoke.push(Particle {
+        pos: at + jitter,
+        vel: Vec3::new(rng.signed() * 0.5, 1.5, rng.signed() * 0.5),
+        drag: 0.3,
+        born: now,
+        life: 2.5 + rng.f(),
+        size: [radius * 0.4, radius * 1.5],
+        colour: [
+            LinearRgba::new(0.1, 0.09, 0.08, 0.75),
+            LinearRgba::new(0.35, 0.35, 0.35, 0.0),
+        ],
+        fade_in: 0.05,
         spin: rng.angle(),
         ..default()
     });

@@ -12,6 +12,7 @@ use crate::economy::{Economy, MAX_PLAYERS, SITE_START_HEALTH};
 use crate::engineers::Job;
 use crate::events::{Event, EventKind, EventQueue};
 use crate::factories::{FactoryGroups, MAX_QUEUE};
+use crate::falls::{Fall, MIN_FALL_M};
 use crate::groups::{Groups, formation};
 use crate::hash::StateHasher;
 use crate::heightmap::{Heightmap, METRES_PER_UNIT};
@@ -168,6 +169,8 @@ pub struct Sim {
     pub(crate) groups: Groups,
     pub(crate) projectiles: Projectiles,
     pub(crate) wrecks: Wrecks,
+    /// Dead aircraft still falling, in order of death.
+    pub(crate) falls: Vec<Fall>,
     pub(crate) economy: Economy,
     pub(crate) factory_groups: FactoryGroups,
     /// Visibility grids and remembered structures, per player.
@@ -234,6 +237,7 @@ impl Sim {
             groups: Groups::default(),
             projectiles: Projectiles::default(),
             wrecks: Wrecks::new(),
+            falls: Vec::new(),
             economy: Economy::default(),
             factory_groups: FactoryGroups::default(),
             intel,
@@ -367,6 +371,12 @@ impl Sim {
 
     pub fn wrecks(&self) -> &Wrecks {
         &self.wrecks
+    }
+
+    /// Dead aircraft still falling, in order of death. For a player's
+    /// own view, use [`Sim::view_for`].
+    pub fn falls(&self) -> &[Fall] {
+        &self.falls
     }
 
     /// Beams fired in the last tick, by shooter. Not part of the state.
@@ -1091,6 +1101,7 @@ impl Sim {
         self.finished_projectiles = done;
         self.finished_projectiles.clear();
 
+        self.land_falls();
         self.queue_defeat_destruction();
         self.events.drain_sorted_into(&mut self.sorted_events);
         let mut touched: Vec<u32> = Vec::new();
@@ -1335,25 +1346,41 @@ impl Sim {
         self.remove_structure(h, touched);
     }
 
-    /// Removes a unit, if it is still alive, and leaves its wreck on the
-    /// ground where it died.
+    /// Removes a unit, if it is still alive. A land unit, or an aircraft
+    /// on the ground, leaves its wreck on the ground where it died; an
+    /// aircraft in flight falls, and leaves its wreck where it lands.
     fn kill(&mut self, unit: UnitHandle) {
         let Some(i) = self.units.dense_index(unit) else {
             return;
         };
         let p = self.units.pos[i];
-        let ground = p.xy().extend(self.heightmap.sample(p.xy()));
-        let id = EntityId(self.next_entity_id);
-        self.next_entity_id += 1;
+        let ground = self.heightmap.sample(p.xy());
         let t = self.units.unit_type[i];
-        self.add_wreck(
-            id,
-            ground,
-            self.units.heading[i],
-            WreckSource::Unit(t),
-            t.def().mass * WRECK_MASS_FRACTION,
-        );
         let owner = self.units.owner[i];
+        if t.def().layer == Layer::Air && p.z - ground >= MIN_FALL_M {
+            let vel = (p - self.units.prev_pos[i]) / TICK_SECONDS;
+            self.falls.push(Fall::new(
+                self.seed,
+                self.tick,
+                self.units.id[i],
+                owner,
+                t,
+                p,
+                vel,
+                self.units.heading[i],
+                &self.heightmap,
+            ));
+        } else {
+            let id = EntityId(self.next_entity_id);
+            self.next_entity_id += 1;
+            self.add_wreck(
+                id,
+                p.xy().extend(ground),
+                self.units.heading[i],
+                WreckSource::Unit(t),
+                t.def().mass * WRECK_MASS_FRACTION,
+            );
+        }
         if let Some(pe) = self.economy.player_mut(owner) {
             pe.units -= 1;
         }
@@ -1363,6 +1390,27 @@ impl Sim {
         self.units.remove(unit);
         self.stats.died += 1;
         self.stats.lost[usize::from(owner)] += 1;
+    }
+
+    /// Start of phase 6: each hull whose fall ends in this tick leaves
+    /// its wreck where it landed, in order of death.
+    fn land_falls(&mut self) {
+        if !self.falls.iter().any(|f| f.land_tick <= self.tick) {
+            return;
+        }
+        let falls = std::mem::take(&mut self.falls);
+        for f in &falls {
+            if f.land_tick <= self.tick {
+                let id = EntityId(self.next_entity_id);
+                self.next_entity_id += 1;
+                let mass = f.unit_type.def().mass * WRECK_MASS_FRACTION;
+                let source = WreckSource::Unit(f.unit_type);
+                self.add_wreck(id, f.land, f.wreck_heading(), source, mass);
+            }
+        }
+        self.falls = falls;
+        let tick = self.tick;
+        self.falls.retain(|f| f.land_tick > tick);
     }
 
     /// After deaths and structure removals: clears every reference to
@@ -1709,6 +1757,7 @@ impl Sim {
         self.groups.hash_into(&mut h);
         self.projectiles.hash_into(&mut h);
         self.wrecks.hash_into(&mut h);
+        h.write_column(&self.falls, |h, f| f.hash_into(h));
         self.economy.hash_into(&mut h);
         self.factory_groups.hash_into(&mut h);
         self.intel.hash_into(&mut h);
@@ -1819,11 +1868,20 @@ impl Sim {
                 self.stats
             ));
         }
-        if self.stats.wrecks_created != self.stats.died + self.stats.structures_destroyed {
+        // A falling aircraft has died, and leaves its wreck when it lands.
+        let falling = self.falls.len() as u64;
+        if self.stats.wrecks_created + falling != self.stats.died + self.stats.structures_destroyed
+        {
             return Err(format!(
-                "wrecks created do not match deaths: {:?}",
+                "wrecks created and {falling} falling do not match deaths: {:?}",
                 self.stats
             ));
+        }
+        for f in &self.falls {
+            f.check()?;
+            if f.land_tick < self.tick || f.tick >= self.tick || !inside(f.land) {
+                return Err(format!("fall at tick {} is not valid: {f:?}", self.tick));
+            }
         }
         let s = &self.structures;
         if s.len() as u64 != self.stats.structures_placed - self.stats.structures_removed {

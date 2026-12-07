@@ -415,8 +415,9 @@ fn run(seed: u64) -> Vec<u64> {
         sim.wrecks().len() as u64,
         stats.wrecks_created - stats.wrecks_removed
     );
+    // Aircraft still falling leave their wrecks when they land.
     assert_eq!(
-        stats.wrecks_created,
+        stats.wrecks_created + sim.falls().len() as u64,
         stats.died + stats.structures_destroyed
     );
     // Engineers built extractors for some players.
@@ -492,7 +493,8 @@ fn unhashed_ticks_reach_the_same_state() {
 /// Saves taken at several ticks load, save the same bytes again, and run
 /// on with the same per-tick hashes as the uninterrupted run: in the
 /// opening, in full combat with shots in flight, with shields down and
-/// recharging, and while the loser's base is going down.
+/// recharging, while the loser's base is going down, and with aircraft
+/// falling.
 #[test]
 fn saves_continue_like_the_original() {
     let seed = 2_024;
@@ -502,10 +504,12 @@ fn saves_continue_like_the_original() {
     let mut saves = Vec::new();
     let mut hashes = Vec::new();
     let (mut in_flight, mut recharging, mut mid_defeat) = (false, false, false);
+    let mut mid_fall = false;
     while sim.current_tick() < TICKS {
         let t = sim.current_tick();
         if at.contains(&t) {
             in_flight |= sim.projectiles().len() > 100;
+            mid_fall |= !sim.falls().is_empty();
             let st = sim.structures();
             // Shields first come up at about tick 200; one is knocked
             // down before 270.
@@ -523,6 +527,7 @@ fn saves_continue_like_the_original() {
         hashes.push(sim.tick());
     }
     assert!(in_flight && mid_defeat, "{in_flight} {mid_defeat}");
+    assert!(mid_fall, "no save caught an aircraft falling");
     assert!(recharging, "no save caught a shield down");
     for (t, bytes) in saves {
         let (mut b, _) = Sim::load(&bytes, None).unwrap();

@@ -17,6 +17,8 @@ pub mod stream {
     pub const DEFEAT: u64 = 0x3000;
     /// Blip keys, keyed by the viewer in place of the tick.
     pub const BLIP_KEY: u64 = 0x4000;
+    /// How a dying aircraft falls. A few streams from this base.
+    pub const FALL: u64 = 0x5000;
 }
 
 /// The splitmix64 finaliser: a bijective 64-bit mixing function.

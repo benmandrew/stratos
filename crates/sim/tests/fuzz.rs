@@ -326,7 +326,10 @@ proptest! {
         let stats = a.stats();
         prop_assert_eq!(stats.spawned, spawns + stats.produced);
         prop_assert_eq!(a.wrecks().len() as u64, stats.wrecks_created - stats.wrecks_removed);
-        prop_assert_eq!(stats.wrecks_created, stats.died + stats.structures_destroyed);
+        prop_assert_eq!(
+            stats.wrecks_created + a.falls().len() as u64,
+            stats.died + stats.structures_destroyed
+        );
         prop_assert_eq!(a.units().len() as u64, stats.spawned - stats.died);
         prop_assert!(stats.structures_placed >= 4, "the box was placed");
         // No player holds more than its stores allow, and nothing is

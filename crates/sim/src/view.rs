@@ -5,8 +5,9 @@
 //! simulation's storage, so a consumer can read only what the player
 //! knows: its own units and structures in full, enemies in vision with
 //! their identity, enemies on radar as [`Blip`]s with a position only,
-//! and remembered enemy structures as [`Ghost`]s. Enemies the player
-//! has no intel on do not appear at all.
+//! remembered enemy structures as [`Ghost`]s, and enemy aircraft falling
+//! after their death while in vision. Enemies the player has no intel on
+//! do not appear at all.
 //!
 //! Each blip carries a [`BlipKey`], which an attack order can name in
 //! place of a handle. The key is a hash of the match seed, the viewer and
@@ -23,6 +24,7 @@ use crate::defeat::MatchState;
 use crate::economy::PlayerEconomy;
 use crate::engineers::{Active, Job};
 use crate::factories::FactoryGroup;
+use crate::falls::Fall;
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, INTEL_CELL_M, flags};
 use crate::map::MapInfo;
@@ -473,6 +475,18 @@ impl<'a> PlayerView<'a> {
             .ghosts(self.player)
             .iter()
             .filter(move |g| intel.footprint_flags(self.player, g.footprint) & flags::VISION == 0)
+    }
+
+    /// Dead aircraft still falling: the player's own, and others where
+    /// the player sees them now, at the end of the last tick. A fall
+    /// shows its whole arc, landing included, since anyone who sees the
+    /// hull can work it out from its motion and the map.
+    pub fn falls(&self) -> impl Iterator<Item = Fall> + '_ {
+        let last = self.sim.current_tick().saturating_sub(1);
+        let map = self.sim.heightmap();
+        self.sim.falls().iter().copied().filter(move |f| {
+            f.owner == self.player || self.sees(f.pos_at(f.time_after(last), map).xy())
+        })
     }
 
     /// Wrecks in vision.

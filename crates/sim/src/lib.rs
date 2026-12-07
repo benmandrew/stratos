@@ -14,6 +14,7 @@ pub mod economy;
 pub mod engineers;
 pub mod events;
 pub mod factories;
+pub mod falls;
 pub mod groups;
 pub mod hash;
 pub mod heightmap;
@@ -46,6 +47,7 @@ pub use defeat::{
 pub use economy::{Economy, MAX_PLAYERS, PlayerEconomy, UNIT_CAP};
 pub use engineers::{Active, Job, Work};
 pub use factories::{FactoryGroup, FactoryGroups};
+pub use falls::Fall;
 pub use groups::{Group, Groups};
 pub use heightmap::Heightmap;
 pub use intel::{Ghost, INTEL_CELL_M, INTEL_PERIOD, Intel, RADAR_SPREAD};

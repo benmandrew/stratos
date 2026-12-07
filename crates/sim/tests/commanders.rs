@@ -320,7 +320,15 @@ fn defeat_destroys_the_base_over_the_window() {
     }
     assert!(alive.is_empty());
     assert!(ticks.len() > 5, "destruction is spread: {ticks:?}");
-    // Each entity left a wreck, the commander included; blocks stay.
+    // Each entity left a wreck, the commander included, once the last
+    // aircraft landed; blocks stay.
+    for _ in 0..sim::falls::MAX_FALL_TICKS {
+        if s.sim.falls().is_empty() {
+            break;
+        }
+        s.tick();
+    }
+    assert!(s.sim.falls().is_empty());
     assert_eq!(s.sim.stats().wrecks_created, wrecks + 19);
     assert_eq!(s.sim.structures().len(), blocks);
     let e = s.eco(0);

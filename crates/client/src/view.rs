@@ -15,7 +15,9 @@
 //! translucent and grow with their build progress. At strategic zoom
 //! structures are icons too. Wrecks are scorched copies of the unit or
 //! structure models, left where they died; they are hidden at strategic
-//! zoom. Deposits are green rings on the ground, and working engineers
+//! zoom. An aircraft that dies falls first: its own model, in its team
+//! colours, follows the arc the simulation worked out, pitching down
+//! along it and rolling, until the wreck appears where it lands. Deposits are green rings on the ground, and working engineers
 //! have a line to what they work on.
 //!
 //! Everything is drawn as the [`Viewpoint`] knows it: enemy units and
@@ -82,6 +84,7 @@ impl Plugin for ViewPlugin {
         app.init_resource::<UnitViews>()
             .init_resource::<StructureViews>()
             .init_resource::<WreckViews>()
+            .init_resource::<FallViews>()
             .init_resource::<ShieldViews>()
             .add_systems(Startup, (load_assets, register_warm_up).chain())
             .add_systems(
@@ -93,6 +96,7 @@ impl Plugin for ViewPlugin {
                 (
                     (fill_unit_batches, set_fraction),
                     draw_altitude,
+                    draw_falls,
                     (
                         (
                             sync_structures,
@@ -1152,6 +1156,92 @@ fn sync_wrecks(
     });
 }
 
+/// Falling hulls drawn, by the dead unit's ID.
+#[derive(Resource, Default)]
+struct FallViews {
+    by_id: HashMap<u64, Entity>,
+}
+
+/// A falling hull's roll rate, in radians per second: 1.5 to 3.5 either
+/// way, fixed per unit from its ID. Only the look; the simulation keeps
+/// the yaw.
+fn roll_rate(id: u64) -> f32 {
+    let bits = id.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let r = (bits >> 40) as f32 / (1u32 << 24) as f32;
+    let rate = 1.5 + 2.0 * (2.0 * r - 1.0).abs();
+    if bits & 1 == 0 { rate } else { -rate }
+}
+
+/// Where and how a falling hull is drawn `t` seconds after its death: on
+/// the arc, turned by the simulation's yaw, nose pitched along its
+/// velocity and rolling, both easing in over the first half second.
+fn fall_transform(fall: &sim::Fall, t: f32, map: &sim::Heightmap) -> Transform {
+    let vel = fall.vel_at(t);
+    let flat = vel.x.hypot(vel.y).max(10.0);
+    let ease = (t / 0.5).clamp(0.0, 1.0);
+    let pitch = vel.z.atan2(flat) * ease;
+    let roll = roll_rate(fall.id.0) * t.max(0.0) * ease;
+    let rotation = Quat::from_rotation_y(fall.heading_at(t))
+        * Quat::from_rotation_z(pitch)
+        * Quat::from_rotation_x(roll);
+    Transform::from_translation(to_world(fall.pos_at(t, map))).with_rotation(rotation)
+}
+
+/// Every frame, draws each falling hull in the snapshot with its unit's
+/// model, interpolated like units, and removes those that landed. Hulls
+/// are hidden at strategic zoom.
+#[allow(clippy::too_many_arguments)]
+fn draw_falls(
+    mut commands: Commands,
+    frame: Res<Frame>,
+    fixed: Res<Time<Fixed>>,
+    rts: Res<RtsCamera>,
+    models: Res<ModelAssets>,
+    team: Res<TeamMaterials>,
+    mut views: ResMut<FallViews>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let views = &mut *views;
+    let map = frame.heightmap.as_deref();
+    let shown: &[sim::Fall] = match map {
+        Some(_) if !rts.is_strategic() => &frame.falls,
+        _ => &[],
+    };
+    views.by_id.retain(|id, e| {
+        let keep = shown.iter().any(|f| f.id.0 == *id);
+        if !keep {
+            commands.entity(*e).despawn();
+        }
+        keep
+    });
+    let Some(map) = map else {
+        return;
+    };
+    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
+    for fall in shown {
+        let transform = fall_transform(fall, frame.fall_time(fall, f), map);
+        match views.by_id.get(&fall.id.0) {
+            Some(&e) => {
+                if let Ok(mut t) = transforms.get_mut(e) {
+                    *t = transform;
+                }
+            }
+            None => {
+                let e = commands
+                    .spawn((
+                        Mesh3d(models.units[usize::from(fall.unit_type.0)].whole.clone()),
+                        MeshMaterial3d(
+                            team.players[usize::from(fall.owner).min(PLAYERS - 1)].clone(),
+                        ),
+                        transform,
+                    ))
+                    .id();
+                views.by_id.insert(fall.id.0, e);
+            }
+        }
+    }
+}
+
 /// A bubble's colour at a fraction of its health: cyan when full, amber
 /// at half, red when nearly gone.
 fn dome_colour(health: f32) -> Color {
@@ -1243,6 +1333,42 @@ pub fn drawn_position(game: &Game, fixed: &Time<Fixed>, i: usize) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A falling hull starts level on its unit's heading, where the unit
+    /// was drawn, then noses down along its arc as it rolls; it ends at
+    /// the landing point.
+    #[test]
+    fn falling_hulls_nose_down_and_end_where_they_land() {
+        let map = sim::Heightmap::flat(101, 101);
+        let fall = sim::Fall {
+            id: sim::EntityId(42),
+            owner: 1,
+            unit_type: sim::UnitTypeId::INTERCEPTOR,
+            tick: 10,
+            start: sim::Vec3::new(500.0, 500.0, 60.0),
+            vel: sim::Vec3::new(30.0, 0.0, 0.0),
+            heading: 0.5,
+            spin: 0.4,
+            land_time: 3.5,
+            land_tick: 45,
+            land: sim::Vec3::new(605.0, 500.0, 0.0),
+        };
+        for t in [-0.1, 0.0] {
+            let tr = fall_transform(&fall, t, &map);
+            assert!(tr.rotation.angle_between(Quat::from_rotation_y(0.5)) < 1e-5);
+            let at = to_world(fall.start + fall.vel * t);
+            assert!(tr.translation.distance(at) < 1e-3);
+        }
+        let nose = fall_transform(&fall, 2.0, &map).rotation * Vec3::X;
+        assert!(nose.y < -0.5, "nose {nose}");
+        let end = fall_transform(&fall, 9.0, &map);
+        assert_eq!(end.translation, to_world(fall.land));
+        for id in 0..1_000 {
+            let r = roll_rate(id).abs();
+            assert!((1.5..=3.5).contains(&r), "{id}: {r}");
+        }
+        assert!((0..100).any(|id| roll_rate(id) < 0.0) && (0..100).any(|id| roll_rate(id) > 0.0));
+    }
 
     #[test]
     fn turrets_turn_the_short_way_and_stop_on_target() {

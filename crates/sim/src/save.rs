@@ -38,6 +38,7 @@ use crate::economy::{Economy, MAX_PLAYERS, PlayerEconomy};
 use crate::engineers::{Active, Job, Work};
 use crate::events::{Event, EventKind, EventQueue, NewProjectile};
 use crate::factories::{FactoryGroup, FactoryGroups};
+use crate::falls::Fall;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
@@ -61,16 +62,16 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 2;
+pub const SAVE_VERSION: u32 = 3;
 
 /// Magic, version, balance fingerprint and body length.
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
 
 /// A fingerprint of the balance data the simulation reads: the unit and
 /// structure type tables, weapons and shields included, and the economy,
-/// wreck, defeat and intel constants. Saves and replays carry it, and a
-/// file written with other values is refused, since its match would play
-/// out differently. Changes to the simulation's code are not covered.
+/// wreck, fall, defeat and intel constants. Saves and replays carry it,
+/// and a file written with other values is refused, since its match would
+/// play out differently. Changes to the simulation's code are not covered.
 pub fn balance_fingerprint() -> u64 {
     static FINGERPRINT: OnceLock<u64> = OnceLock::new();
     *FINGERPRINT.get_or_init(|| fingerprint_of(&UNIT_TYPES, &STRUCTURE_TYPES))
@@ -94,12 +95,18 @@ fn fingerprint_of(units: &[UnitType], structures: &[StructureType]) -> u64 {
         crate::intel::RADAR_SPREAD,
         crate::engineers::BUILD_RANGE_M,
         crate::unit_types::GRAVITY,
+        crate::falls::MIN_FALL_M,
+        crate::falls::FALL_KEEP_SPEED,
+        crate::falls::FALL_DRIFT,
+        crate::falls::FALL_LIFT,
+        crate::falls::FALL_SPIN,
     ];
     let counts = [
         e::UNIT_CAP as usize,
         crate::structure_types::STRUCTURE_CAP,
         crate::defeat::DEFEAT_DELAY_TICKS as usize,
         crate::defeat::DEFEAT_WINDOW_TICKS as usize,
+        crate::falls::MAX_FALL_TICKS as usize,
     ];
     let text = format!("{units:?}\n{structures:?}\n{constants:?}\n{counts:?}");
     checksum(text.as_bytes())
@@ -353,6 +360,7 @@ impl Sim {
         self.groups.put(&mut w);
         self.projectiles.put(&mut w);
         self.wrecks.put(&mut w);
+        self.falls.put(&mut w);
         self.economy.put(&mut w);
         self.factory_groups.put(&mut w);
         self.intel.put(&mut w);
@@ -422,6 +430,7 @@ impl Sim {
         sim.groups = <Groups as Persist>::get(&mut r)?;
         sim.projectiles = Projectiles::get(&mut r)?;
         sim.wrecks = Wrecks::get(&mut r)?;
+        sim.falls = Vec::get(&mut r)?;
         sim.economy = Economy::get(&mut r)?;
         sim.factory_groups = <FactoryGroups as Persist>::get(&mut r)?;
         sim.intel = Intel::get(&mut r)?;
@@ -511,7 +520,8 @@ impl Sim {
         let ids =
             u.id.iter()
                 .chain(&self.structures.id)
-                .chain(&self.wrecks.id);
+                .chain(&self.wrecks.id)
+                .chain(self.falls.iter().map(|f| &f.id));
         if ids
             .chain(&self.projectiles.id)
             .any(|id| id.0 >= self.next_entity_id)
@@ -604,6 +614,18 @@ impl Sim {
         w.slots.check(&w.slot)?;
         if !w.source.iter().all(|s| s.max_mass().is_some()) {
             return Err("a wreck has an unknown source".into());
+        }
+        for f in &self.falls {
+            f.check()?;
+            let on_map = |p: Vec3| in_map(p.xy()) && p.is_finite();
+            if !player(f.owner)
+                || !on_map(f.start)
+                || !on_map(f.land)
+                || f.tick >= self.tick
+                || f.land_tick < self.tick
+            {
+                return Err(format!("a fall is not valid: {f:?}"));
+            }
         }
         let fresh = Intel::new(self.heightmap.extent());
         let i = &self.intel;
@@ -902,6 +924,20 @@ persist_struct!(Wrecks {
     source,
     mass,
     slots
+});
+
+persist_struct!(Fall {
+    id,
+    owner,
+    unit_type,
+    tick,
+    start,
+    vel,
+    heading,
+    spin,
+    land_time,
+    land_tick,
+    land,
 });
 
 persist_struct!(PlayerEconomy {

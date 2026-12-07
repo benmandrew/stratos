@@ -638,6 +638,85 @@ fn death_leaves_a_wreck() {
     assert_eq!(s.sim.stats().died, 1);
 }
 
+/// A dead aircraft falls on from where it was flying, and leaves its
+/// wreck where its arc meets the ground, holding the same mass as any
+/// other wreck; a land unit's wreck stays where it died.
+#[test]
+fn dead_aircraft_fall_and_leave_their_wreck_where_they_land() {
+    let mut s = Scene::flat(&[
+        (0, UnitTypeId::INTERCEPTOR, p(200.0, 500.0)),
+        (0, UnitTypeId::LIGHT_BOMBER, p(500.0, 200.0)),
+    ]);
+    s.command(
+        0,
+        CommandKind::Move {
+            units: vec![s.handles[0]],
+            target: p(900.0, 500.0),
+        },
+    );
+    s.command(
+        0,
+        CommandKind::Move {
+            units: vec![s.handles[1]],
+            target: p(500.0, 900.0),
+        },
+    );
+    s.run_secs(3);
+    let rows = [s.row(0).unwrap(), s.row(1).unwrap()];
+    let u = s.sim.units();
+    let before: Vec<_> = rows
+        .iter()
+        .map(|&i| (u.prev_positions()[i], u.positions()[i]))
+        .collect();
+    s.command(
+        0,
+        CommandKind::DebugKill {
+            units: s.handles.clone(),
+        },
+    );
+    s.run_ticks(1);
+    assert!(s.sim.units().is_empty());
+    assert!(s.sim.wrecks().is_empty(), "no wreck before the landing");
+    let falls = s.sim.falls().to_vec();
+    assert_eq!(falls.len(), 2);
+    let map = s.sim.heightmap();
+    for (f, &(prev, at)) in falls.iter().zip(&before) {
+        // The kill came in the tick after `before`; the hull went on
+        // from there, and a tick back along its arc is near where it was.
+        assert!((f.start - at).length() < 15.0, "{f:?} from {at:?}");
+        let back = f.pos_at(-sim::TICK_SECONDS, map);
+        assert!(
+            (back - at).length() < 3.0,
+            "{back:?} against {at:?}, {prev:?}"
+        );
+        assert!(f.land.z == 0.0 && f.land_time > 1.0, "{f:?}");
+    }
+    // The interceptor flew east and the bomber north; each falls on that
+    // way.
+    assert!(falls[0].land.x > falls[0].start.x + 20.0, "{:?}", falls[0]);
+    assert!(falls[1].land.y > falls[1].start.y + 20.0, "{:?}", falls[1]);
+    let last = falls.iter().map(|f| f.land_tick).max().unwrap();
+    while s.sim.current_tick() <= last {
+        let landing: Vec<_> = falls
+            .iter()
+            .filter(|f| f.land_tick == s.sim.current_tick())
+            .collect();
+        let wrecks = s.sim.wrecks().len();
+        s.run_ticks(1);
+        assert_eq!(s.sim.wrecks().len(), wrecks + landing.len());
+    }
+    assert!(s.sim.falls().is_empty());
+    let w = s.sim.wrecks();
+    for f in &falls {
+        let source = WreckSource::Unit(f.unit_type);
+        let k = w.sources().iter().position(|&x| x == source).unwrap();
+        assert_eq!(w.positions()[k], f.land);
+        let mass = f.unit_type.def().mass * sim::wrecks::WRECK_MASS_FRACTION;
+        assert_eq!(w.mass()[k], mass);
+    }
+    assert_eq!(s.sim.stats().wrecks_created, 2);
+}
+
 /// Interceptors sent to attack interceptors circling their posts hit with
 /// nearly every shot, both sides: guns lead each aircraft along its turn
 /// and by whole ticks of flight. Leading in a straight line, as before,
