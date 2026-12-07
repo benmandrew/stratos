@@ -130,14 +130,34 @@ fn command_units(c: &CommandKind) -> &[UnitHandle] {
         CommandKind::Move { units, .. }
         | CommandKind::AttackMove { units, .. }
         | CommandKind::Attack { units, .. }
+        | CommandKind::AttackBlip { units, .. }
+        | CommandKind::Waypoint { units, .. }
+        | CommandKind::Guard { units, .. }
         | CommandKind::Stop { units }
         | CommandKind::Build { units, .. }
         | CommandKind::Repair { units, .. }
         | CommandKind::Reclaim { units, .. }
         | CommandKind::AreaReclaim { units, .. }
         | CommandKind::PatrolReclaim { units, .. }
+        | CommandKind::Load { units, .. }
+        | CommandKind::SendToFerry { units, .. }
         | CommandKind::DebugKill { units } => units,
-        _ => &[],
+        CommandKind::Unload { transports, .. } | CommandKind::Ferry { transports, .. } => {
+            transports
+        }
+        CommandKind::QueueUnits { .. }
+        | CommandKind::DequeueUnits { .. }
+        | CommandKind::SetRepeat { .. }
+        | CommandKind::GroupFactories { .. }
+        | CommandKind::JoinGroup { .. }
+        | CommandKind::LeaveGroup { .. }
+        | CommandKind::SetRally { .. }
+        | CommandKind::Upgrade { .. }
+        | CommandKind::Cancel { .. }
+        | CommandKind::DebugStructure { .. }
+        | CommandKind::DebugSpawn { .. }
+        | CommandKind::DebugPlaceStructure { .. }
+        | CommandKind::DebugRemoveStructure { .. } => &[],
     }
 }
 
