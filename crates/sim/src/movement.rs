@@ -22,9 +22,9 @@ use crate::math::{Vec2, Vec3};
 use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{MAX_STEP_M, SpatialGrid};
 use crate::structures::Structures;
-use crate::unit_types::{Layer, MAX_RADIUS, UnitTypeId};
+use crate::unit_types::{Layer, MAX_RADIUS, UnitType, UnitTypeId};
 use crate::units::{Combat, MoveState, NO_ROUTE, Order, Target, Units, move_flags};
 
 /// Height aircraft cruise at above the terrain, in metres.
@@ -42,10 +42,19 @@ pub const AIR_GAP_M: f32 = 30.0;
 
 /// Units closer than the sum of their radii plus this push apart.
 const SEPARATION_MARGIN_M: f32 = 1.0;
-/// Separation speed per metre of overlap, per second.
-const SEPARATION_RATE: f32 = 2.0;
-/// Idle units yield to pushes at this fraction of the rate.
-const IDLE_SEPARATION: f32 = 0.5;
+/// Each land unit moves out of an overlap by this share of it per tick, so
+/// two units clear most of it between them in one tick. A unit standing
+/// still moves out of a moving friend's way by [`YIELD`] of their overlap,
+/// and the friend by [`PUSHER`].
+const SHARE: f32 = 0.4;
+const YIELD: f32 = 0.5;
+const PUSHER: f32 = 0.1;
+/// A moving land unit closes at most this share of the gap to a
+/// neighbour per tick, so two units coming head on do not overlap.
+const CLOSE: f32 = 0.4;
+/// How far a moving unit drives into a still friend's footprint to push
+/// it aside.
+const PUSH_DEPTH_M: f32 = 1.0;
 /// Idle units ignore pushes shorter than this per tick, so crowds settle.
 const MIN_IDLE_STEP_M: f32 = 0.05;
 /// Aircraft weigh separation against their heading by this.
@@ -58,14 +67,18 @@ const FINAL_APPROACH_M: f32 = 150.0;
 const ARRIVE_M: f32 = 0.25;
 
 /// A tick counts as stuck when a unit with an order moves less than this
-/// fraction of the step it wanted.
+/// fraction of the step it wanted along its way.
 const STUCK_FRACTION: f32 = 0.25;
-/// After this many stuck ticks in a row a unit replans, or arrives if it is
-/// within [`STUCK_NEAR_M`] of its slot.
-const STUCK_REPLAN: u16 = 20;
+/// A unit's stuck score rises by [`STUCK_UP`] each stuck tick and falls
+/// by 1 each other tick, so a unit jostled to and fro in a crowd, stuck
+/// every other tick, still counts as stuck.
+const STUCK_UP: u16 = 2;
+/// At this score a unit replans, or arrives if it is within
+/// [`STUCK_NEAR_M`] of its slot: 20 stuck ticks in a row.
+const STUCK_REPLAN: u16 = 20 * STUCK_UP;
 const STUCK_NEAR_M: f32 = 40.0;
-/// After this many stuck ticks in a row a unit gives up its order.
-const STUCK_GIVE_UP: u16 = 150;
+/// At this score a unit gives up its order: 150 stuck ticks in a row.
+const STUCK_GIVE_UP: u16 = 150 * STUCK_UP;
 
 /// Flow fields unused for this many ticks may be evicted once the cache
 /// holds more than [`FLOW_CACHE_SOFT_CAP`].
@@ -113,6 +126,24 @@ pub struct Scratch {
     /// The distinct keys, sorted, and their fields.
     uniq: Vec<FlowKey>,
     fields: Vec<Arc<FlowField>>,
+    /// Whether each unit moves this tick: it has a goal and is not holding
+    /// to fight.
+    moving: Vec<bool>,
+}
+
+/// How deeply units of one layer overlap, for checks and benchmarks. For
+/// each unit, its *penetration* is the deepest overlap of its footprint
+/// circle with a neighbour's, as a fraction of its own radius.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overlap {
+    /// Units in the layer.
+    pub units: u32,
+    /// Units that overlap a neighbour at all.
+    pub overlapping: u32,
+    /// Mean penetration over every unit in the layer, overlapping or not.
+    pub mean: f32,
+    /// Deepest penetration of any unit.
+    pub max: f32,
 }
 
 /// A route request: units in one group, class, sector and region share a
@@ -292,6 +323,37 @@ impl Sim {
         self.spatial.rebuild(&u.prev_pos, &u.unit_type, &u.owner);
     }
 
+    /// How deeply the units of a layer overlap now. A measurement only: it
+    /// builds a grid of its own and changes nothing.
+    pub fn overlap(&self, layer: Layer) -> Overlap {
+        let u = &self.units;
+        let mut grid = SpatialGrid::new(self.heightmap.extent());
+        grid.rebuild(&u.pos, &u.unit_type, &u.owner);
+        let g = grid.layer(layer);
+        let deepest: Vec<f32> = (0..g.rows.len())
+            .into_par_iter()
+            .with_min_len(MIN_LEN)
+            .map(|a| {
+                let (p, r) = (g.pos[a], g.radius[a]);
+                let mut depth = 0.0f32;
+                grid.for_each_near(layer, p, r + MAX_RADIUS, |b| {
+                    if b != a {
+                        let gap = (p - g.pos[b]).length() - r - g.radius[b];
+                        depth = depth.max(-gap);
+                    }
+                });
+                (depth / r).min(2.0)
+            })
+            .collect();
+        let units = deepest.len() as u32;
+        Overlap {
+            units,
+            overlapping: deepest.iter().filter(|&&d| d > 0.0).count() as u32,
+            mean: deepest.iter().sum::<f32>() / units.max(1) as f32,
+            max: deepest.iter().copied().fold(0.0, f32::max),
+        }
+    }
+
     /// Phase 3: steers and moves every unit. Each unit reads the positions
     /// at the start of the tick and writes only its own row.
     pub(crate) fn move_units(&mut self) {
@@ -302,13 +364,20 @@ impl Sim {
             target,
             dest,
             unit_type,
+            owner,
             mv,
             order,
             combat,
             slots,
             ..
         } = &mut self.units;
+        (&*target, &*order, &*combat)
+            .into_par_iter()
+            .with_min_len(MIN_LEN)
+            .map(|(t, o, c)| t.is_some() && !holds(c, t, o))
+            .collect_into_vec(&mut self.scratch.moving);
         let ctx = MoveCtx {
+            owner,
             map: &self.heightmap,
             nav: &self.nav,
             grid: &self.spatial,
@@ -398,6 +467,7 @@ fn step_for(
 
 /// Shared, read-only inputs to the movement pass.
 struct MoveCtx<'a> {
+    owner: &'a [u8],
     map: &'a Heightmap,
     nav: &'a NavGrid,
     grid: &'a SpatialGrid,
@@ -428,11 +498,12 @@ impl Row<'_> {
         *self.order = Order::Move;
     }
 
-    /// Whether a land unit holds still to fight: it is engaged, under an
-    /// order that stops for that.
-    fn holds(&self, c: &Combat) -> bool {
-        c.engaged && self.target.is_some() && *self.order != Order::Move
-    }
+}
+
+/// Whether a land unit holds still to fight: it is engaged, under an order
+/// that stops for that.
+fn holds(c: &Combat, target: &Option<Vec2>, order: &Order) -> bool {
+    c.engaged && target.is_some() && *order != Order::Move
 }
 
 impl MoveCtx<'_> {
@@ -467,6 +538,115 @@ impl MoveCtx<'_> {
             }
         });
         push
+    }
+
+    /// The step, in metres, that moves a land unit out of its neighbours'
+    /// footprints, and its `drive` for the tick with the part that would
+    /// run into them taken out.
+    ///
+    /// Each overlapping pair moves apart along the line between them, a
+    /// step the two units share: equally between two moving or two still
+    /// units, and mostly by the still one, which steps aside, when a unit
+    /// moves into a friend that stands still. A moving unit closes only a
+    /// share of the gap to each neighbour, so it slides past instead of
+    /// running into it, but drives a little into a still friend to push it
+    /// aside. Every unit reads only the state at the start of the tick.
+    fn land_correction(&self, i: usize, p: Vec2, t: &UnitType, drive: Vec2) -> (Vec2, Vec2) {
+        let g = self.grid.layer(Layer::Land);
+        // Beyond this gap, closing a share of it allows the whole drive.
+        let look = (drive.length() / CLOSE).max(SEPARATION_MARGIN_M);
+        let reach = t.radius + MAX_RADIUS + look;
+        let near_base = t.radius + look;
+        let min_base = t.radius + SEPARATION_MARGIN_M;
+        let mut acc = Contact {
+            i,
+            me: self.scratch.moving[i],
+            owner: self.owner[i],
+            radius: t.radius,
+            push: Vec2::ZERO,
+            drive,
+        };
+        self.grid.for_each_near(Layer::Land, p, reach, |e| {
+            // Most entries are too far to matter: reject them here, and
+            // handle the few near ones out of line, which keeps this loop
+            // as tight as a plain distance test.
+            let d = p - g.pos[e];
+            let dist_sq = d.length_squared();
+            let rj = g.radius[e];
+            let near = rj + near_base;
+            let min = rj + min_base;
+            if dist_sq < near * near && (dist_sq < min * min || d.dot(drive) < 0.0) {
+                self.contact(&mut acc, e, d, dist_sq);
+            }
+        });
+        // Never shoved further than the unit could drive.
+        let shove = t.max_speed * TICK_SECONDS;
+        let mut push = acc.push;
+        let push_sq = push.length_squared();
+        if push_sq > shove * shove {
+            push = push * (shove / push_sq.sqrt());
+        }
+        (push, acc.drive)
+    }
+
+    /// Adds a near neighbour, grid entry `e` at offset `d` from the unit,
+    /// to the unit's push and limits its drive.
+    #[inline(never)]
+    fn contact(&self, c: &mut Contact, e: usize, d: Vec2, dist_sq: f32) {
+        let g = self.grid.layer(Layer::Land);
+        let touch = c.radius + g.radius[e];
+        let min = touch + SEPARATION_MARGIN_M;
+        let (i, j) = (c.i, g.rows[e] as usize);
+        if j == i {
+            return;
+        }
+        let role = if c.me == self.scratch.moving[j] || c.owner != g.owner[e] {
+            Role::Even
+        } else if c.me {
+            Role::Push
+        } else {
+            Role::Yield
+        };
+        let share = match role {
+            Role::Even => SHARE,
+            Role::Push => PUSHER,
+            Role::Yield => YIELD,
+        };
+        if dist_sq <= 1e-6 {
+            // On top of each other: split along x by row order.
+            let side = if i < j { 1.0 } else { -1.0 };
+            c.push += Vec2::new(side * share * min, 0.0);
+            return;
+        }
+        let dist = dist_sq.sqrt();
+        let n = d / dist;
+        if dist < min {
+            let away = if role == Role::Yield {
+                // The mover heads roughly for its slot.
+                let to = self.dest[j] - self.prev[j].xy();
+                let len = to.length();
+                if len > 1e-3 {
+                    yield_dir(n, to / len, i < j)
+                } else {
+                    n
+                }
+            } else {
+                n
+            };
+            c.push += away * (share * (min - dist));
+        }
+        // Close a share of the gap to a neighbour that may come the other
+        // way, or all of it and [`PUSH_DEPTH_M`] more to a friend that
+        // steps aside.
+        let into = -c.drive.dot(n);
+        let allowed = match role {
+            Role::Push => dist - touch + PUSH_DEPTH_M,
+            Role::Even | Role::Yield => (dist - touch) * CLOSE,
+        }
+        .max(0.0);
+        if into > allowed {
+            c.drive += n * (into - allowed);
+        }
     }
 
     fn flow(&self, i: usize) -> Option<&FlowField> {
@@ -529,13 +709,14 @@ impl MoveCtx<'_> {
         let i = row.i;
         let t = self.types[i].def();
         let p = self.prev[i].xy();
-        let push = self.separation(i, Layer::Land, p, t.radius) * SEPARATION_RATE;
-        let holding = row.holds(&self.combat[i]);
+        let holding = holds(&self.combat[i], row.target, row.order);
 
+        // This tick's step, in metres.
         let mut v;
         let mut exact = None;
         let mut wanted = 0.0;
         let mut dist = 0.0;
+        let mut ahead = Vec2::ZERO;
         if row.target.is_some() && !holding {
             let speed = self.group(row.mv).map_or(t.max_speed, |g| g.speed);
             let to_dest = self.dest[i] - p;
@@ -567,22 +748,23 @@ impl MoveCtx<'_> {
             };
             let step = speed * TICK_SECONDS;
             wanted = step.min(dist);
-            if dir == straight && dist <= step && push == Vec2::ZERO {
+            ahead = dir;
+            let (push, drive) = self.land_correction(i, p, t, dir * wanted);
+            if dir == straight && dist <= step && push == Vec2::ZERO && drive == dir * wanted {
                 exact = Some(self.dest[i]);
             }
-            v = dir * speed + push;
+            v = drive + push;
         } else {
-            v = push * IDLE_SEPARATION;
-            if (v * TICK_SECONDS).length_squared() < MIN_IDLE_STEP_M * MIN_IDLE_STEP_M {
+            v = self.land_correction(i, p, t, Vec2::ZERO).0;
+            if v.length_squared() < MIN_IDLE_STEP_M * MIN_IDLE_STEP_M {
                 v = Vec2::ZERO;
             }
         }
-        let max = t.max_speed;
-        let speed_sq = v.length_squared();
-        if speed_sq > max * max {
-            v = v * (max / speed_sq.sqrt());
+        let v_sq = v.length_squared();
+        if v_sq > MAX_STEP_M * MAX_STEP_M {
+            v = v * (MAX_STEP_M / v_sq.sqrt());
         }
-        let want = exact.unwrap_or_else(|| self.map.clamp(p + v * TICK_SECONDS));
+        let want = exact.unwrap_or_else(|| self.map.clamp(p + v));
         let next = if want == p {
             p
         } else {
@@ -604,14 +786,17 @@ impl MoveCtx<'_> {
             return;
         }
         let m = &mut *row.mv;
-        if moved_len < STUCK_FRACTION * wanted {
-            m.stuck = m.stuck.saturating_add(1);
+        // Progress counts only along the way: a unit jostled in a crowd
+        // is stuck too.
+        let before = m.stuck;
+        if moved.dot(ahead) < STUCK_FRACTION * wanted {
+            m.stuck = m.stuck.saturating_add(STUCK_UP);
         } else {
-            m.stuck = 0;
+            m.stuck = m.stuck.saturating_sub(1);
         }
         if m.stuck >= STUCK_GIVE_UP || (m.stuck >= STUCK_REPLAN && dist < STUCK_NEAR_M) {
             row.arrive();
-        } else if m.stuck == STUCK_REPLAN {
+        } else if before < STUCK_REPLAN && m.stuck >= STUCK_REPLAN {
             m.flags = move_flags::NEED_ROUTE;
         }
     }
@@ -658,6 +843,49 @@ impl MoveCtx<'_> {
         *row.heading = h;
         *row.pos = next.extend(z.max(ground + MIN_AIR_CLEARANCE_M));
     }
+}
+
+/// One land unit's neighbour pass: who it is, and its push and drive so
+/// far.
+struct Contact {
+    i: usize,
+    me: bool,
+    owner: u8,
+    radius: f32,
+    push: Vec2,
+    drive: Vec2,
+}
+
+/// How two overlapping land units share the step apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Both move, or both stand, or they are enemies: they share it.
+    Even,
+    /// This unit moves into a friend that stands: it pushes on.
+    Push,
+    /// This unit stands and a moving friend comes into it: it steps aside.
+    Yield,
+}
+
+/// The way a unit steps out of a moving friend's way: away from the
+/// friend, `n`, turned towards the side of the friend's way `f` when the
+/// unit is ahead of it. A unit dead ahead steps left if `left`.
+fn yield_dir(n: Vec2, f: Vec2, left: bool) -> Vec2 {
+    let ahead = n.dot(f);
+    if ahead <= 0.0 {
+        return n;
+    }
+    let side = n - f * ahead;
+    let len = side.length();
+    let side = if len > 1e-3 {
+        side / len
+    } else if left {
+        Vec2::new(-f.y, f.x)
+    } else {
+        Vec2::new(f.y, -f.x)
+    };
+    let dir = n + side * ahead;
+    dir / dir.length()
 }
 
 fn heading_vec(h: f32) -> Vec2 {

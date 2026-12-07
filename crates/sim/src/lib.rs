@@ -53,7 +53,7 @@ pub use heightmap::Heightmap;
 pub use intel::{Ghost, INTEL_CELL_M, INTEL_PERIOD, Intel, RADAR_SPREAD};
 pub use map::{MapInfo, generate_skirmish_map};
 pub use math::{Vec2, Vec3};
-pub use movement::CRUISE_ALTITUDE_M;
+pub use movement::{CRUISE_ALTITUDE_M, Overlap};
 pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
 pub use replay::{

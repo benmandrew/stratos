@@ -42,6 +42,10 @@ const TICKS: u32 = 1_200;
 /// Idle groups are sent on again every this many ticks.
 const REISSUE_PERIOD: u32 = 50;
 const GROUP_SIZE: usize = 25;
+/// Land overlap is sampled every this many ticks, from the tick after
+/// the spawned forces have spread out.
+const OVERLAP_PERIOD: u32 = 50;
+const OVERLAP_FROM: u32 = 100;
 /// Width of each force's front, and the gap between the forces, in metres.
 const FRONT_M: f32 = 3_000.0;
 const DEPTH_M: f32 = 600.0;
@@ -189,6 +193,8 @@ fn main() {
     let mut orders = 0u32;
     let mut peak_projectiles = 0;
     let mut peak_at = 0;
+    // Land overlap, sampled outside the timed ticks.
+    let (mut overlap_mean, mut overlap_max, mut samples) = (0.0f32, 0.0f32, 0u32);
     for tick in 0..ticks {
         for p in 0..PLAYERS {
             if tick == 0 || tick % REISSUE_PERIOD != 1 + u32::from(p) * 5 {
@@ -209,6 +215,12 @@ fn main() {
         if sim.projectiles().len() > peak_projectiles {
             peak_projectiles = sim.projectiles().len();
             peak_at = tick;
+        }
+        if tick >= OVERLAP_FROM && tick % OVERLAP_PERIOD == 0 {
+            let o = sim.overlap(sim::Layer::Land);
+            overlap_mean += o.mean;
+            overlap_max = overlap_max.max(o.max);
+            samples += 1;
         }
     }
     sim.check_invariants().unwrap();
@@ -284,6 +296,10 @@ fn main() {
     }
     println!("orders         {orders}");
     println!("flow fields    {} cached at end", sim.cached_flow_fields());
+    println!(
+        "land overlap   mean {:.4}, worst {overlap_max:.3} of a radius (every {OVERLAP_PERIOD} ticks from {OVERLAP_FROM})",
+        overlap_mean / samples.max(1) as f32
+    );
     println!("rayon threads  {}", rayon::current_num_threads());
     println!("ticks          {ticks}");
     println!(

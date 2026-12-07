@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sim::nav::cell_flags;
 use sim::{
-    CRUISE_ALTITUDE_M, Command, CommandKind, Heightmap, Sim, StructureHandle, TICK_SECONDS,
+    CRUISE_ALTITUDE_M, Command, CommandKind, Heightmap, Layer, Overlap, Sim, StructureHandle, TICK_SECONDS,
     UnitHandle, UnitTypeId, Vec2,
 };
 
@@ -436,4 +436,188 @@ fn centroid(sim: &Sim) -> Vec2 {
         c += p.xy();
     }
     c / u.len() as f32
+}
+
+/// Spawns a `cols` × `rows` block of `unit_type` for player 0, centred on
+/// `centre` and `spacing` metres apart, and returns their handles after a
+/// tick.
+fn block(
+    d: &mut Driver,
+    unit_type: UnitTypeId,
+    centre: Vec2,
+    (cols, rows): (u32, u32),
+    spacing: f32,
+) -> Vec<UnitHandle> {
+    let before = d.sim.units().len();
+    let half = Vec2::new((cols - 1) as f32, (rows - 1) as f32) * (spacing * 0.5);
+    for r in 0..rows {
+        for c in 0..cols {
+            let pos = centre - half + Vec2::new(c as f32, r as f32) * spacing;
+            d.spawn(0, unit_type, pos);
+        }
+    }
+    d.tick();
+    (before..d.sim.units().len())
+        .map(|i| d.sim.units().handle_at(i))
+        .collect()
+}
+
+/// Land overlap over a run: the time-averaged mean and per-tick worst
+/// penetration, and the worst of all, each as a fraction of a radius.
+#[derive(Debug, Default)]
+struct Crowding {
+    ticks: u32,
+    mean: f32,
+    typical_worst: f32,
+    worst: f32,
+}
+
+impl Crowding {
+    fn sample(&mut self, sim: &Sim) {
+        let o = sim.overlap(Layer::Land);
+        let n = self.ticks as f32;
+        self.mean = (self.mean * n + o.mean) / (n + 1.0);
+        self.typical_worst = (self.typical_worst * n + o.max) / (n + 1.0);
+        self.worst = self.worst.max(o.max);
+        self.ticks += 1;
+    }
+}
+
+/// Ticks until every unit is idle, up to `limit`, sampling the overlap.
+fn run_crowd(d: &mut Driver, limit: u32) -> Crowding {
+    let mut c = Crowding::default();
+    while c.ticks < limit {
+        d.tick();
+        c.sample(&d.sim);
+        if d.sim.units().targets().iter().all(Option::is_none) {
+            break;
+        }
+    }
+    c
+}
+
+/// Four groups of 49 tanks ordered one after another onto the same point,
+/// so their formation slots coincide and only separation keeps them apart.
+fn converging() -> (Crowding, Overlap) {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    let centre = Vec2::new(1000.0, 1000.0);
+    let mut groups = Vec::new();
+    for (k, from) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = [UnitTypeId::LIGHT_TANK, UnitTypeId::MAIN_BATTLE_TANK][k % 2];
+        let at = centre + Vec2::new(from.0, from.1) * 500.0;
+        groups.push(block(&mut d, t, at, (7, 7), 16.0));
+    }
+    for g in groups {
+        d.move_units(0, g, centre);
+    }
+    let c = run_crowd(&mut d, 3_000);
+    (c, d.sim.overlap(Layer::Land))
+}
+
+/// Two groups of 49 tanks swap places head on.
+fn head_on() -> Crowding {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    let (west, east) = (Vec2::new(700.0, 1000.0), Vec2::new(1300.0, 1000.0));
+    let a = block(&mut d, UnitTypeId::LIGHT_TANK, west, (7, 7), 16.0);
+    let b = block(&mut d, UnitTypeId::MAIN_BATTLE_TANK, east, (7, 7), 16.0);
+    d.move_units(0, a, east);
+    d.move_units(0, b, west);
+    run_crowd(&mut d, 3_000)
+}
+
+/// A wall across the map at x = 1000 with a gap `gap` metres wide.
+fn wall(d: &mut Driver, gap: f32) {
+    let len = 1000.0 - gap * 0.5;
+    for y in [len * 0.5, 2000.0 - len * 0.5] {
+        d.structure(1, Vec2::new(1000.0, y), Vec2::new(20.0, len));
+    }
+}
+
+/// 100 light tanks squeeze through a 30 m gap. Returns the overlap and
+/// how many got through.
+fn squeeze() -> (Crowding, usize) {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    wall(&mut d, 30.0);
+    let at = Vec2::new(700.0, 1000.0);
+    let movers = block(&mut d, UnitTypeId::LIGHT_TANK, at, (10, 10), 14.0);
+    d.move_units(0, movers, Vec2::new(1400.0, 1000.0));
+    let c = run_crowd(&mut d, 3_000);
+    let u = d.sim.units();
+    (c, u.positions().iter().filter(|p| p.x > 1010.0).count())
+}
+
+/// Overlap is measured as each unit's deepest penetration by a
+/// neighbour's footprint, as a fraction of its radius. Before stronger
+/// separation, converging groups overlapped by 0.14 on average, 0.61 at
+/// the worst unit of a typical tick and 1.8 at the worst, and 126 of 196
+/// units still overlapped, by up to 0.74, once at rest.
+#[test]
+fn crowds_overlap_little() {
+    let (converge, rest) = converging();
+    let head_on = head_on();
+    let (squeeze, through) = squeeze();
+    println!("converging {converge:?}\n  at rest {rest:?}");
+    println!("head on {head_on:?}");
+    println!("squeeze {squeeze:?}, {through} through");
+    for c in [&converge, &head_on, &squeeze] {
+        assert!(c.ticks < 2_000, "still moving: {c:?}");
+        assert!(c.mean < 0.06, "{c:?}");
+        assert!(c.typical_worst < 0.35, "{c:?}");
+        assert!(c.worst < 1.0, "{c:?}");
+    }
+    assert!(rest.mean < 0.005 && rest.max < 0.25, "{rest:?}");
+    assert_eq!(through, 100);
+}
+
+/// A group of 20 light tanks crosses 1.2 km eastwards to `target`, through
+/// a block of idle friendly tanks of `idle` columns and rows at (1000,
+/// 1000), and through a 60 m gap in a wall if `gap`. Returns the overlap
+/// and the furthest any mover ends from the target.
+fn cross(idle: (u32, u32), gap: bool, target: Vec2) -> (Crowding, f32) {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    if gap {
+        wall(&mut d, 60.0);
+    }
+    if idle.0 > 0 {
+        let centre = Vec2::new(1000.0, 1000.0);
+        block(&mut d, UnitTypeId::MAIN_BATTLE_TANK, centre, idle, 12.0);
+    }
+    let at = Vec2::new(400.0, 1000.0);
+    let movers = block(&mut d, UnitTypeId::LIGHT_TANK, at, (5, 4), 16.0);
+    let n = d.sim.units().len();
+    d.move_units(0, movers, target);
+    let c = run_crowd(&mut d, 5_000);
+    // Rows shift only on removal, and nothing dies here.
+    let far = (n - 20..n)
+        .map(|i| (d.sim.units().positions()[i].xy() - target).length())
+        .fold(0.0, f32::max);
+    (c, far)
+}
+
+/// Idle units used to block moving ones: a group ordered into a block of
+/// idle friends never settled in 5,000 ticks.
+#[test]
+fn groups_pass_through_idle_friendly_units() {
+    let (east, centre) = (Vec2::new(1600.0, 1000.0), Vec2::new(1000.0, 1000.0));
+    let (open, _) = cross((0, 0), false, east);
+    for (name, idle, gap, target, bound) in [
+        ("through a block", (12, 12), false, east, 1.15),
+        ("through a gap", (6, 5), true, east, 1.15),
+        ("into a block", (12, 12), false, centre, 0.7),
+        ("into a gap", (6, 5), true, centre, 0.7),
+    ] {
+        let (c, far) = cross(idle, gap, target);
+        println!("{name}: {c:?}, furthest {far:.0} m; open ground {} ticks", open.ticks);
+        assert!(
+            (c.ticks as f32) < open.ticks as f32 * bound,
+            "{name}: {} ticks against {} on open ground",
+            c.ticks,
+            open.ticks
+        );
+        assert!(far < 70.0, "{name}: a unit ended {far} m from the target");
+        assert!(c.mean < 0.02 && c.typical_worst < 0.2 && c.worst < 1.0, "{name}: {c:?}");
+    }
 }
