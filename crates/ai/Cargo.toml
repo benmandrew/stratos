@@ -7,6 +7,7 @@ description = "AI opponents for Stratos, playing through fog-filtered snapshots.
 publish = false
 
 [dependencies]
+workspace-hack.workspace = true
 libm.workspace = true
 rayon.workspace = true
 sim = { path = "../sim" }

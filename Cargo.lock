@@ -130,6 +130,7 @@ dependencies = [
  "proptest",
  "rayon",
  "sim",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2248,6 +2249,7 @@ dependencies = [
  "libm",
  "rayon",
  "sim",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -4700,6 +4702,7 @@ version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
+ "chacha20",
  "getrandom",
  "rand_core",
 ]
@@ -5060,6 +5063,7 @@ dependencies = [
  "libm",
  "proptest",
  "rayon",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -6538,6 +6542,18 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "memchr",
+ "rand",
+ "regex-automata",
+ "regex-syntax",
+ "rustix 1.1.6",
 ]
 
 [[package]]

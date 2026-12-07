@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sim", "crates/ai", "crates/client"]
+members = ["crates/sim", "crates/ai", "crates/client", "crates/workspace-hack"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,7 @@ rust-version = "1.100"
 libm = "0.2"
 proptest = "1"
 rayon = "1"
+workspace-hack = { path = "crates/workspace-hack" }
 
 # Release code with line tables, for samplers such as `samply`:
 # `cargo build --profile profiling -p client`.

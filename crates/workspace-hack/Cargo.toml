@@ -1,0 +1,24 @@
+[package]
+name = "workspace-hack"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Turns on the same dependency features whichever workspace members a command selects, so builds share artefacts."
+publish = false
+
+# Cargo unifies features over the packages one command selects. The test
+# dependencies of sim and ai (proptest, tempfile) turn on features that
+# `cargo run -p client` leaves off, and each differing feature changes the
+# hash of every crate built on it, Bevy included. Every member depends on
+# this crate, which turns on the union, so `cargo run -p client`, `cargo
+# nextest run --workspace` and `cargo clippy --workspace` build the same
+# Bevy. `cargo run -p sim --example bench` still builds about 15 small
+# crates of its own, which is cheap. Check with
+# `tools/check_feature_sets.sh` after changing a dependency.
+[dependencies]
+getrandom = { version = "0.4", features = ["std", "sys_rng"] }
+memchr = { version = "2", features = ["default"] }
+rand = { version = "0.10", features = ["alloc", "std", "sys_rng"] }
+regex-automata = { version = "0.4", features = ["default"] }
+regex-syntax = { version = "0.8", features = ["default"] }
+rustix = { version = "1", features = ["default", "event", "fs", "net", "pipe", "process", "std", "time"] }

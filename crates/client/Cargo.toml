@@ -7,6 +7,7 @@ description = "Bevy viewer for Stratos: skirmishes against AI players, and a scr
 publish = false
 
 [dependencies]
+workspace-hack.workspace = true
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "keyboard", "mouse"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 libm.workspace = true
