@@ -396,6 +396,7 @@ impl Sim {
                             radius: w.damage_radius,
                             source,
                             seq: 0,
+                            shield: world.st.bubble(j).map(|(c, _)| c),
                         });
                     } else if w.damage_radius > 0.0 {
                         world.for_each_in_blast(hit.point, w.damage_radius, w.targets, mine, |j| {
@@ -406,6 +407,7 @@ impl Sim {
                             radius: w.damage_radius,
                             source,
                             seq: 0,
+                            shield: None,
                         });
                     } else if let Some(r) = hit.row {
                         damage(&mut out, r);

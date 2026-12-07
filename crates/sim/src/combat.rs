@@ -88,14 +88,17 @@ pub struct Beam {
     pub slot: u8,
 }
 
-/// Where a shot with area damage, or a beam, hit this tick, for the
-/// client. Not part of the state.
+/// Where a shot with area damage, a shot that a shield stopped, or a
+/// beam, hit this tick, for the client. Not part of the state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Impact {
     pub pos: Vec3,
     pub radius: f32,
     pub source: EntityId,
     pub seq: u32,
+    /// The centre of the shield bubble that stopped the shot, if one did;
+    /// then `pos` is on the bubble and there was no blast.
+    pub shield: Option<Vec3>,
 }
 
 /// The centre of a unit's bounding sphere.
@@ -1347,6 +1350,7 @@ fn fire_ray(
         radius: 0.0,
         source,
         seq: slot as u32,
+        shield: hit.shield.and_then(|j| world.st.bubble(j)).map(|(c, _)| c),
     });
 }
 

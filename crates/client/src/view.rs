@@ -1216,7 +1216,7 @@ fn draw_falls(
 
 /// A bubble's colour at a fraction of its health: cyan when full, amber
 /// at half, red when nearly gone.
-fn dome_colour(health: f32) -> Color {
+pub(crate) fn dome_colour(health: f32) -> Color {
     let cyan = Color::srgb(0.35, 0.85, 1.0);
     let amber = Color::srgb(1.0, 0.7, 0.2);
     let red = Color::srgb(1.0, 0.2, 0.15);

@@ -553,7 +553,8 @@ fn shield_lets_out_and_friendly_shots_through_and_blocks_blasts() {
     assert!(s.shield(g).is_up());
 }
 
-/// Bombs and beams stop at the bubble as shells do.
+/// Bombs and beams stop at the bubble as shells do, and each stopped shot
+/// leaves an impact on the bubble that names it, with no blast.
 #[test]
 fn shield_stops_bombs_and_beams() {
     for (attacker, n) in [(U::LIGHT_BOMBER, 4), (U::GUNSHIP, 6)] {
@@ -572,12 +573,24 @@ fn shield_stops_bombs_and_beams() {
             },
         );
         let full = S::SHIELD_GENERATOR.def().health;
+        let centre = {
+            let st = s.sim.structures();
+            st.shield_centre(st.dense_index(g).unwrap())
+        };
+        let radius = shield_stats().radius;
         let mut beams = 0;
         let mut hits = 0;
+        let mut on_bubble = 0;
         let mut last = s.shield(g).hp;
         for _ in 0..40 * TICK_RATE_HZ {
             s.tick();
             beams += s.sim.beams().len();
+            for i in s.sim.impacts().iter().filter(|i| i.shield.is_some()) {
+                assert_eq!(i.shield, Some(centre));
+                let d = (i.pos - centre).length();
+                assert!((d - radius).abs() < 1.0, "{attacker:?} hit {d} m out");
+                on_bubble += 1;
+            }
             assert_eq!(s.structure_health(g), full, "{attacker:?} got through");
             let hp = s.shield(g).hp;
             hits += usize::from(hp < last);
@@ -587,6 +600,10 @@ fn shield_stops_bombs_and_beams() {
             }
         }
         assert!(hits >= 4, "{attacker:?}: {hits} hits");
+        assert!(
+            on_bubble >= 4,
+            "{attacker:?}: {on_bubble} impacts on the bubble"
+        );
         if attacker == U::GUNSHIP {
             assert!(beams > 0);
         }

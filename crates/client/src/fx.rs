@@ -5,7 +5,7 @@
 //! explosion sized by the blast radius where each blast lands and where
 //! each unit or structure dies, with a ring of dust out to the blast
 //! radius and a fading scorch where a blast meets the ground, a small puff where a shot without blast
-//! hits, and smoke rising from badly damaged units and fresh wrecks. A
+//! hits, a ripple over the bubble where a shield stops a shot, and smoke rising from badly damaged units and fresh wrecks. A
 //! dying aircraft bursts in the air, trails smoke and fire as it falls,
 //! and throws up dust and leaves a scorch where it lands. All
 //! of them are close-view only: at strategic zoom they would be smaller
@@ -49,6 +49,17 @@ const SMOKE_PUFFS_PER_TICK: usize = 100;
 /// Falling hulls that trail smoke at most, and puffs per hull per tick.
 const MAX_TRAILS: usize = 64;
 const TRAIL_PUFFS: usize = 3;
+/// Shield ripples started per tick at most, so a shield under heavy fire
+/// leaves the glow pool room for other effects.
+const RIPPLES_PER_TICK: usize = 16;
+/// A shield ripple's sparks: how many, how far over the bubble they
+/// spread in metres, their life in seconds and their drag.
+const RIPPLE_SPARKS: usize = 12;
+const RIPPLE_REACH: f32 = 9.0;
+const RIPPLE_LIFE: f32 = 0.6;
+const RIPPLE_DRAG: f32 = 3.0;
+/// How far a ripple's colour is lightened from its dome's, towards white.
+const RIPPLE_LIGHTEN: f32 = 0.35;
 
 pub struct FxPlugin;
 
@@ -223,6 +234,14 @@ fn emit_effects(
         let vel = to_world(p.velocities()[k]);
         muzzle_flash(fx, rng, now, at, vel, p.weapons()[k].def(), owner);
     }
+    // Where shields stopped shots this tick: those get a ripple below
+    // instead of a puff.
+    let stopped: Vec<sim::Vec3> = sim
+        .impacts()
+        .iter()
+        .filter(|i| i.shield.is_some())
+        .map(|i| i.pos)
+        .collect();
     for s in vanished(&state.shots, &shots) {
         let w = s.weapon.def();
         if w.damage_radius > 0.0 || s.age + 1 > lifetime_ticks(w) {
@@ -231,7 +250,11 @@ fn emit_effects(
         // It hit somewhere along its last step; take the middle.
         let hit = s.pos + s.vel * (0.5 * sim::TICK_SECONDS);
         let at = to_world(hit);
-        if near(at) && sees(hit) {
+        if !near(at) || !sees(hit) {
+            continue;
+        }
+        let end = s.pos + s.vel * sim::TICK_SECONDS;
+        if !stopped.iter().any(|&q| on_segment(s.pos, end, q)) {
             hit_puff(fx, rng, now, at, 1.0);
         }
     }
@@ -256,13 +279,21 @@ fn emit_effects(
         }
     }
 
-    // Impacts: an explosion for a blast, a spark for an instant hit.
+    // Impacts: a ripple where a shield stopped the shot, else an
+    // explosion for a blast and a spark for an instant hit.
+    let mut ripples = 0;
     for i in sim.impacts() {
         let at = to_world(i.pos);
         if !near(at) || !sees(i.pos) {
             continue;
         }
-        if i.radius > 0.0 {
+        if let Some(centre) = i.shield {
+            if ripples < RIPPLES_PER_TICK {
+                ripples += 1;
+                let colour = ripple_colour(sim, centre);
+                shield_ripple(fx, rng, now, at, to_world(centre), colour);
+            }
+        } else if i.radius > 0.0 {
             explosion(fx, rng, now, at, i.radius);
             let map = sim.heightmap();
             let h = map.sample(i.pos.xy());
@@ -543,13 +574,7 @@ const SCORCH_SECS: f32 = 6.0;
 /// is `normal`: a flash of light over the ground the blast covers, a ring
 /// of dust thrown out to the blast radius, and a dark scorch that fades.
 fn ground_blast(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, normal: Vec3, r: f32) {
-    let side = if normal.x.abs() < 0.9 {
-        Vec3::X
-    } else {
-        Vec3::Z
-    };
-    let e1 = normal.cross(side).normalize();
-    let e2 = normal.cross(e1);
+    let (e1, e2) = tangents(normal);
     fx.glow.push(Particle {
         pos: at,
         born: now,
@@ -598,6 +623,95 @@ fn ground_blast(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, normal: V
         ground: normal,
         ..default()
     });
+}
+
+/// Two unit vectors at right angles to each other and to the unit vector
+/// `n`.
+fn tangents(n: Vec3) -> (Vec3, Vec3) {
+    let side = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
+    let e1 = n.cross(side).normalize();
+    (e1, n.cross(e1))
+}
+
+/// Whether `q` lies within a metre of the segment from `a` to `b`.
+fn on_segment(a: sim::Vec3, b: sim::Vec3, q: sim::Vec3) -> bool {
+    let ab = b - a;
+    let t = ((q - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    (a + ab * t - q).length_squared() < 1.0
+}
+
+/// Where a shield stopped a shot, at `at` on the bubble round `centre`: a
+/// flash lying on the bubble, a bright spark, and a ring of sparks that
+/// spreads [`RIPPLE_REACH`] metres over the bubble's surface.
+fn shield_ripple(
+    fx: &mut Particles,
+    rng: &mut Rng,
+    now: f32,
+    at: Vec3,
+    centre: Vec3,
+    colour: Color,
+) {
+    let out = at - centre;
+    let r = out.length();
+    if r < 1.0 {
+        return;
+    }
+    let n = out / r;
+    let (e1, e2) = tangents(n);
+    let colour = colour.to_linear();
+    fx.glow.push(Particle {
+        pos: at,
+        born: now,
+        life: 0.4,
+        size: [1.5, RIPPLE_REACH * 0.9],
+        colour: [colour.with_alpha(0.8), colour.with_alpha(0.0)],
+        spin: rng.angle(),
+        ground: n,
+        ..default()
+    });
+    fx.glow.push(Particle {
+        pos: at,
+        born: now,
+        life: 0.12,
+        size: [1.2, 2.0],
+        colour: [LinearRgba::new(0.9, 1.0, 1.0, 1.0), LinearRgba::NONE],
+        spin: rng.angle(),
+        ..default()
+    });
+    // Each spark flies straight, aimed inwards by the bubble's sag at its
+    // full reach, so it ends on the bubble instead of off it.
+    let bend = RIPPLE_REACH / (2.0 * r);
+    let speed = RIPPLE_REACH * (1.0 + RIPPLE_DRAG * RIPPLE_LIFE) / RIPPLE_LIFE;
+    let turn = std::f32::consts::TAU / RIPPLE_SPARKS as f32;
+    let a0 = rng.angle();
+    for k in 0..RIPPLE_SPARKS {
+        let a = a0 + k as f32 * turn;
+        let t = e1 * a.cos() + e2 * a.sin();
+        fx.glow.push(Particle {
+            pos: at,
+            vel: (t - n * bend) * speed,
+            drag: RIPPLE_DRAG,
+            born: now,
+            life: RIPPLE_LIFE,
+            size: [0.45, 0.8],
+            colour: [colour, colour.with_alpha(0.0)],
+            stretch: t * 1.5,
+            ..default()
+        });
+    }
+}
+
+/// The colour of the dome whose bubble is centred on `centre`, at its
+/// health now, lightened for a ripple on it.
+fn ripple_colour(sim: &sim::Sim, centre: sim::Vec3) -> Color {
+    let s = sim.structures();
+    let health = (0..s.len())
+        .find_map(|j| {
+            let stats = s.types()[j].def().shield?;
+            (s.shield_centre(j) == centre).then(|| s.shields()[j].hp / stats.health)
+        })
+        .unwrap_or(1.0);
+    crate::view::dome_colour(health.clamp(0.0, 1.0)).mix(&Color::WHITE, RIPPLE_LIGHTEN)
 }
 
 /// The ground's unit normal at `p`, in Bevy axes.
@@ -761,6 +875,48 @@ mod tests {
             let d = Vec2::new(end.x, end.z).length();
             assert!((0.6 * r..1.1 * r).contains(&d), "dust ends {d} m out");
         }
+    }
+
+    #[test]
+    fn shield_ripples_spread_over_the_bubble() {
+        let mut fx = Particles::default();
+        let centre = Vec3::new(10.0, 5.0, -20.0);
+        let r = 40.0;
+        let n = Vec3::new(0.3, 0.8, -0.52).normalize();
+        let at = centre + n * r;
+        shield_ripple(&mut fx, &mut Rng(5), 0.0, at, centre, Color::WHITE);
+        assert_eq!(fx.glow.len(), RIPPLE_SPARKS + 2);
+        assert!(fx.smoke.is_empty());
+        // The flash lies on the bubble.
+        let flash: Vec<_> = fx.glow.iter().filter(|p| p.ground != Vec3::ZERO).collect();
+        assert_eq!(flash.len(), 1);
+        assert!(flash[0].ground.distance(n) < 1e-5);
+        // The sparks spread round the hit and end on the bubble.
+        let mut sum = Vec3::ZERO;
+        for p in fx.glow.iter().filter(|p| p.vel != Vec3::ZERO) {
+            let end = p.pos + p.vel * (p.life / (1.0 + p.drag * p.life));
+            let off = (end.distance(centre) - r).abs();
+            assert!(off < 0.3, "spark ends {off} m off the bubble");
+            let spread = end.distance(at);
+            assert!((0.9 * RIPPLE_REACH..1.1 * RIPPLE_REACH).contains(&spread));
+            sum += end - at;
+        }
+        // Evenly round it: the ring's centre stays near the hit.
+        assert!(sum.length() / (RIPPLE_SPARKS as f32) < 1.5);
+        // A shield under heavy fire for the sparks' whole life fills at
+        // most a third of the glow pool.
+        let ticks = (RIPPLE_LIFE / sim::TICK_SECONDS).ceil() as usize;
+        assert!(RIPPLES_PER_TICK * (RIPPLE_SPARKS + 2) * ticks <= particles::MAX_GLOW / 3);
+    }
+
+    #[test]
+    fn shots_stopped_on_their_last_step_are_found() {
+        let a = sim::Vec3::new(0.0, 0.0, 10.0);
+        let b = sim::Vec3::new(30.0, 0.0, 10.0);
+        assert!(on_segment(a, b, sim::Vec3::new(12.0, 0.5, 10.0)));
+        assert!(!on_segment(a, b, sim::Vec3::new(12.0, 2.0, 10.0)));
+        assert!(!on_segment(a, b, sim::Vec3::new(32.0, 0.0, 10.0)));
+        assert!(on_segment(a, a, a));
     }
 
     #[test]
