@@ -1,9 +1,13 @@
 //! Heads-up display, time controls, the replay and save status line, and
 //! the banner that announces the end of the match.
+//!
+//! The debug HUD has three modes, which F4 steps through: off, a summary
+//! of the match with one line per player, and the summary with tick
+//! timings, entity counts and the debug overlays. Spectating starts with
+//! the summary; play starts with it off.
 
 use std::fmt::Write;
 
-use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use sim::PhaseTimings;
 
@@ -11,10 +15,8 @@ use crate::Game;
 use crate::camera::RtsCamera;
 use crate::intel::{Coverage, Viewpoint};
 use crate::overlay::Overlays;
-use crate::select::{Mode, Selection};
-use crate::ui::{BAR_ROW_PX, Control};
+use crate::ui::{BAR_ROW_PX, Control, capitalised};
 use crate::view::{PLAYERS, UnitViews, player_colour, player_name};
-use sim::UNIT_CAP;
 
 /// Simulation speeds that `+` and `-` step through.
 const SPEEDS: [f32; 5] = [0.5, 1.0, 2.0, 4.0, 8.0];
@@ -29,6 +31,7 @@ pub struct HudPlugin;
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Speed(NORMAL_SPEED))
+            .init_resource::<HudMode>()
             .add_systems(Startup, (spawn_hud, spawn_banner, spawn_status))
             .add_systems(
                 Update,
@@ -49,6 +52,39 @@ impl Plugin for HudPlugin {
 #[derive(Resource)]
 struct Speed(usize);
 
+/// How much the debug HUD shows. F4 steps through them in order.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HudMode {
+    #[default]
+    Off,
+    /// The match title and a line per player.
+    Summary,
+    /// The summary with tick timings, phases, entity counts and the
+    /// debug overlays.
+    Detail,
+}
+
+impl HudMode {
+    /// `off`, `summary` or `detail`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "summary" => Some(Self::Summary),
+            "detail" => Some(Self::Detail),
+            _ => None,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Summary,
+            Self::Summary => Self::Detail,
+            Self::Detail => Self::Off,
+        }
+    }
+}
+
+/// The detail lines, shown only in [`HudMode::Detail`].
 #[derive(Component)]
 struct HudText;
 
@@ -56,13 +92,32 @@ struct HudText;
 #[derive(Component)]
 struct HudRoot;
 
-/// F4 shows or hides the debug HUD.
-fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Single<&mut Visibility, With<HudRoot>>) {
+/// F4 steps the debug HUD from off to summary to detail and back.
+fn toggle_hud(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut mode: ResMut<HudMode>,
+    mut hud: Single<&mut Visibility, With<HudRoot>>,
+    mut detail: Single<&mut Node, With<HudText>>,
+) {
     if keys.just_pressed(KeyCode::F4) {
-        **hud = match **hud {
-            Visibility::Hidden => Visibility::Inherited,
-            _ => Visibility::Hidden,
-        };
+        *mode = mode.next();
+    }
+    if !mode.is_changed() {
+        return;
+    }
+    let shown = match *mode {
+        HudMode::Off => Visibility::Hidden,
+        _ => Visibility::Inherited,
+    };
+    if **hud != shown {
+        **hud = shown;
+    }
+    let display = match *mode {
+        HudMode::Detail => Display::Flex,
+        _ => Display::None,
+    };
+    if detail.display != display {
+        detail.display = display;
     }
 }
 
@@ -74,7 +129,13 @@ fn spawn_hud(
     control: Res<Control>,
     options: Res<crate::Options>,
     game: Res<Game>,
+    mut mode: ResMut<HudMode>,
 ) {
+    *mode = options.hud.unwrap_or(if control.player.is_some() {
+        HudMode::Off
+    } else {
+        HudMode::Summary
+    });
     let rows = control.bar_rows() as f32;
     let font = |size: f32| TextFont {
         font_size: FontSize::Px(size),
@@ -83,54 +144,42 @@ fn spawn_hud(
     commands
         .spawn((
             HudRoot,
-            if control.player.is_some() || options.no_hud {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            },
+            Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
-                top: px(rows * BAR_ROW_PX + 14.0),
+                top: px(rows * BAR_ROW_PX + 10.0),
                 left: px(10),
-                padding: UiRect::all(px(8)),
+                padding: UiRect::all(px(6)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(2),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
         ))
         .with_children(|hud| {
             hud.spawn((
                 Text::new(game.title(control.player)),
-                font(16.0),
-                TextColor(Color::WHITE),
+                font(14.0),
+                TextColor(Color::srgb(0.85, 0.85, 0.85)),
             ));
             for p in 0..game.players {
                 hud.spawn((
                     Text::default(),
-                    font(14.0),
+                    font(13.0),
                     TextColor(player_colour(p as u8)),
                     PlayerText(p),
                 ));
             }
             hud.spawn((
                 Text::default(),
-                font(14.0),
-                TextColor(Color::srgb(0.9, 0.9, 0.9)),
-                HudText,
-            ));
-            hud.spawn((
-                Text::new(
-                    "WASD/arrows/edges pan | wheel zoom | left-click/drag select | \
-                     right-click: move, attack, reclaim a wreck, repair, rally\n\
-                     Q attack-move | R area reclaim | T reclaim patrol | Shift queues | \
-                     Space pause | +/- speed | . step | F1-F3 overlays | F4 this panel | \
-                     F5 vision and radar coverage | V viewpoint (spectator) | ? all keys\n\
-                     F6 save | F9 load | replays: [ and ] seek 30 s, Home restarts, \
-                     End skips to the end | M sound | PageUp/PageDown volume",
-                ),
                 font(12.0),
-                TextColor(Color::srgb(0.65, 0.65, 0.65)),
+                TextColor(Color::srgb(0.75, 0.75, 0.75)),
+                Node {
+                    display: Display::None,
+                    margin: UiRect::top(px(4)),
+                    ..default()
+                },
+                HudText,
             ));
         });
 }
@@ -204,7 +253,7 @@ fn spawn_status(mut commands: Commands, control: Res<Control>) {
             Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
-                top: px(rows * BAR_ROW_PX + 14.0),
+                top: px(rows * BAR_ROW_PX + 10.0),
                 right: px(10),
                 padding: UiRect::all(px(8)),
                 flex_direction: FlexDirection::Column,
@@ -294,89 +343,111 @@ fn update_status(
     }
 }
 
+/// Who plays a player, as the HUD names it.
+fn kind_label(game: &Game, p: u8) -> String {
+    match game.player_kind(p) {
+        crate::PlayerKind::Human if game.is_replay() => "human".to_owned(),
+        crate::PlayerKind::Human => "you".to_owned(),
+        crate::PlayerKind::Ai(d) => format!("AI {}", d.name()),
+        crate::PlayerKind::Scripted => "script".to_owned(),
+        crate::PlayerKind::Idle => "idle".to_owned(),
+    }
+}
+
+/// What the HUD knows of one player.
+struct PlayerLine<'a> {
+    name: &'a str,
+    who: &'a str,
+    /// Highest finished factory tier, or the highest seen; 0 for none.
+    tier: u8,
+    units: usize,
+    aircraft: usize,
+    /// Losses, which only the owner and the spectator know.
+    lost: Option<u64>,
+    /// Waves a scripted player has sent.
+    waves: Option<u32>,
+    defeated: bool,
+    /// Seen through another player's intel.
+    seen: bool,
+}
+
+/// One player's summary line, in columns of the monospaced font, such as
+/// `Blue   AI normal   T3    282 units    24 air    302 lost`.
+fn player_line(l: &PlayerLine) -> String {
+    let mut s = format!("{:<7}{:<12}", capitalised(l.name), l.who);
+    let tier = match l.tier {
+        0 => "--".to_owned(),
+        t => format!("T{t}"),
+    };
+    let seen = if l.seen { " seen" } else { "" };
+    let _ = write!(
+        s,
+        "{tier:<4}{:>5} units{seen}  {:>4} air",
+        l.units, l.aircraft
+    );
+    if let Some(lost) = l.lost {
+        let _ = write!(s, "  {lost:>5} lost");
+    }
+    if let Some(w) = l.waves {
+        let _ = write!(s, "  {w:>3} waves");
+    }
+    if l.defeated {
+        s.push_str("  defeated");
+    }
+    s
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_hud(
     game: Res<Game>,
+    mode: Res<HudMode>,
     overlays: Res<Overlays>,
     views: Res<UnitViews>,
-    selection: Res<Selection>,
     rts: Res<RtsCamera>,
-    virt: Res<Time<Virtual>>,
-    speed: Res<Speed>,
-    diagnostics: Res<DiagnosticsStore>,
     viewpoint: Res<Viewpoint>,
     coverage: Res<Coverage>,
-    control: Res<Control>,
     mut text: Single<&mut Text, With<HudText>>,
     mut players: Query<(&mut Text, &PlayerText), Without<HudText>>,
 ) {
-    let tick = game.sim.current_tick();
-    let secs = tick as f32 * sim::TICK_SECONDS;
-    let fps = diagnostics
-        .get(&FrameTimeDiagnosticsPlugin::FPS)
-        .and_then(|d| d.smoothed())
-        .unwrap_or(0.0);
+    if *mode == HudMode::Off {
+        return;
+    }
     let stats = &game.survey;
     let seen_tiers = viewpoint.0.map(|me| seen_factory_tiers(&game.sim, me));
     for (mut t, &PlayerText(p)) in &mut players {
         let k = p.min(PLAYERS - 1);
-        let who = match game.player_kind(p as u8) {
-            crate::PlayerKind::Human if game.is_replay() => " human".to_owned(),
-            crate::PlayerKind::Human => " you".to_owned(),
-            crate::PlayerKind::Ai(d) => format!(" AI {}", d.name()),
-            crate::PlayerKind::Scripted => String::new(),
-            crate::PlayerKind::Idle => " idle".to_owned(),
-        };
-        let defeated = if game.sim.match_state().is_defeated(p as u8) {
-            ", defeated"
-        } else {
-            ""
-        };
+        let who = kind_label(&game, p as u8);
         // Through a player's eyes, an enemy shows only what that player
-        // has seen: the units in vision, and no losses or waves.
-        if let Some(tiers) = &seen_tiers
-            && viewpoint.0 != Some(p as u8)
-        {
-            let tier = match tiers.get(p).copied().unwrap_or(0) {
-                0 => "no factories seen".to_owned(),
-                n => format!("T{n} factories seen"),
-            };
-            t.0 = format!(
-                "Player {} ({}{who}): {tier}, {} units seen incl. {} aircraft{defeated}",
-                p + 1,
-                player_name(p as u8),
-                views.counts[k],
-                views.aircraft[k],
-            );
-            continue;
+        // has seen: the units in vision and the factories seen, and no
+        // losses or waves.
+        let seen = viewpoint.0.is_some_and(|me| me != p as u8);
+        let line = player_line(&PlayerLine {
+            name: player_name(p as u8),
+            who: &who,
+            tier: match &seen_tiers {
+                Some(tiers) if seen => tiers.get(p).copied().unwrap_or(0),
+                _ => stats.tier[p],
+            },
+            units: views.counts[k],
+            aircraft: views.aircraft[k],
+            lost: (!seen).then(|| stats.losses[p]),
+            waves: if seen { None } else { game.waves(p) },
+            defeated: game.sim.match_state().is_defeated(p as u8),
+            seen,
+        });
+        if t.0 != line {
+            t.0 = line;
         }
-        let waves = game
-            .waves(p)
-            .map_or(String::new(), |w| format!(", {w} waves"));
-        t.0 = format!(
-            "Player {} ({}{who}): T{} factories, {} units incl. {} aircraft (cap {UNIT_CAP}), \
-             {} lost{waves}{defeated}",
-            p + 1,
-            player_name(p as u8),
-            stats.tier[p],
-            views.counts[k],
-            views.aircraft[k],
-            stats.losses[p],
-        );
+    }
+    if *mode != HudMode::Detail {
+        return;
     }
     let s = &mut text.0;
     s.clear();
     let _ = writeln!(
         s,
-        "Tick {tick}   game time {}:{:04.1}   speed {}x{}",
-        (secs / 60.0) as u32,
-        secs % 60.0,
-        SPEEDS[speed.0],
-        if virt.is_paused() { "   PAUSED" } else { "" },
-    );
-    let _ = writeln!(
-        s,
-        "Sim tick {:.2} ms last, {:.2} ms mean (budget 100 ms)   {} {:.2} ms{}",
+        "Tick {}   sim {:.2} ms, mean {:.2} ms of 100 ms   {} {:.2} ms{}",
+        game.sim.current_tick(),
         game.last_tick.as_secs_f64() * 1e3,
         game.mean_tick().as_secs_f64() * 1e3,
         game.driver_name(),
@@ -397,64 +468,30 @@ fn update_hud(
     let _ = writeln!(s);
     let _ = writeln!(
         s,
-        "{} projectiles in flight   {} beams   {} wrecks   {} shots fired",
+        "{} projectiles   {} beams   {} wrecks   {} structures   {} groups   {} flow fields",
         game.sim.projectiles().len(),
         game.sim.beams().len(),
         game.sim.wrecks().len(),
-        game.sim.stats().shots,
-    );
-    let _ = writeln!(
-        s,
-        "{} structures   {} groups   {} flow fields cached",
         game.sim.structures().len(),
         game.sim.groups().as_slice().len(),
         game.sim.cached_flow_fields(),
     );
     let _ = writeln!(
         s,
-        "{fps:.0} fps   {} units with a target   camera {:.0} m ({})",
+        "{} units with a target   {} shots fired   camera {:.0} m{}",
         stats.in_contact,
+        game.sim.stats().shots,
         rts.dist,
         if rts.is_strategic() {
-            "strategic: icons, no effects"
-        } else {
-            "close: meshes and effects"
-        },
-    );
-    let _ = writeln!(
-        s,
-        "{} selected   {} orders issued{}",
-        selection.ids.len(),
-        selection.orders,
-        match selection.mode {
-            Some(Mode::AttackMove) => "   ATTACK-MOVE: right-click a target point",
-            Some(Mode::Patrol) => "   PATROL: right-click the far end",
-            Some(Mode::Guard) => "   GUARD: right-click a unit or structure of yours",
-            Some(Mode::AreaReclaim) => "   AREA RECLAIM: right-click the centre",
-            Some(Mode::PatrolReclaim) => "   RECLAIM PATROL: right-click the far end",
-            Some(Mode::Unload) => "   UNLOAD: right-click where to set down",
-            Some(Mode::Ferry) if selection.ferry_pickup.is_none() => {
-                "   FERRY: right-click the pick-up point"
-            }
-            Some(Mode::Ferry) => "   FERRY: right-click the drop-off point",
-            None => "",
-        },
-    );
-    let _ = writeln!(
-        s,
-        "Viewpoint: {}{}   F5 coverage [{}]",
-        viewpoint.label(),
-        if control.player.is_none() {
-            " (V cycles)"
+            ", strategic"
         } else {
             ""
         },
-        if coverage.0 { "on" } else { "off" },
     );
-    let _ = write!(s, "Overlays:");
     for ((key, _, label), on) in Overlays::KEYS.iter().zip(overlays.as_array()) {
-        let _ = write!(s, "  {key} {label} [{}]", if on { "on" } else { "off" });
+        let _ = write!(s, "{key} {label} [{}]   ", if on { "on" } else { "off" });
     }
+    let _ = write!(s, "F5 coverage [{}]", if coverage.0 { "on" } else { "off" });
 }
 
 /// The highest tier of finished factory that player `me` sees or
@@ -588,5 +625,74 @@ fn update_banner(
     }
     if **banner != Visibility::Inherited {
         **banner = Visibility::Inherited;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f4_steps_through_the_modes() {
+        let mut m = HudMode::Off;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            m = m.next();
+            seen.push(m);
+        }
+        assert_eq!(
+            seen,
+            [
+                HudMode::Summary,
+                HudMode::Detail,
+                HudMode::Off,
+                HudMode::Summary
+            ]
+        );
+        for (s, m) in [
+            ("off", HudMode::Off),
+            ("summary", HudMode::Summary),
+            ("detail", HudMode::Detail),
+        ] {
+            assert_eq!(HudMode::parse(s), Some(m));
+        }
+        assert_eq!(HudMode::parse("full"), None);
+    }
+
+    #[test]
+    fn player_lines_are_short_and_aligned() {
+        let own = player_line(&PlayerLine {
+            name: "blue",
+            who: "AI normal",
+            tier: 3,
+            units: 282,
+            aircraft: 24,
+            lost: Some(302),
+            waves: Some(24),
+            defeated: false,
+            seen: false,
+        });
+        assert_eq!(
+            own,
+            "Blue   AI normal   T3    282 units    24 air    302 lost   24 waves"
+        );
+        let seen = player_line(&PlayerLine {
+            name: "red",
+            who: "AI hard",
+            tier: 0,
+            units: 7,
+            aircraft: 0,
+            lost: None,
+            waves: None,
+            defeated: true,
+            seen: true,
+        });
+        assert_eq!(
+            seen,
+            "Red    AI hard     --      7 units seen     0 air  defeated"
+        );
+        // The columns before the counts line up.
+        assert_eq!(own.find("units"), Some(29));
+        assert_eq!(seen.find("units"), Some(29));
     }
 }

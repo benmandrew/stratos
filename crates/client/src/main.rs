@@ -113,8 +113,9 @@ pub struct Options {
     /// Start placing a structure of this type, with its ghost at the
     /// centre of the view.
     pub ghost: Option<sim::StructureTypeId>,
-    /// Start with the debug HUD hidden.
-    pub no_hud: bool,
+    /// The debug HUD's starting detail; `None` for the default: the
+    /// summary when spectating, hidden in play.
+    pub hud: Option<hud::HudMode>,
     /// Start with player 1's radar structures selected.
     pub select_radar: bool,
     /// Whose intel the spectator demo starts with: `None` for
@@ -203,7 +204,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
               [--play] [--start-tick N] [--zoom strategic|close]
               [--focus base|hotspot] [--distance METRES] [--select METRES]
               [--select-engineers] [--select-factories] [--select-radar]
-              [--ghost TYPE] [--no-hud] [--viewpoint all|1|2] [--coverage]
+              [--ghost TYPE] [--hud MODE] [--viewpoint all|1|2] [--coverage]
               [--overlay LIST] [--screenshot PATH] [--show-keys]
               [--tooltip TYPE] [--show-markers]
               [--record PATH | --no-record] [--load PATH]
@@ -251,7 +252,11 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
   --ghost TYPE       Start placing a structure, such as t1-land-factory or
                      t1-energy-generator, with its ghost at the centre of
                      the view.
-  --no-hud           Start with the debug HUD hidden (F4 shows it).
+  --hud MODE         Start with the debug HUD off, showing a summary of
+                     each player, or in detail with timings and counts.
+                     The default is summary when spectating and off in
+                     play; F4 steps through the three. --no-hud is
+                     --hud off.
   --viewpoint WHO    Spectate through player 1's or player 2's intel, or
                      all-seeing (the default). V cycles them while running.
   --coverage         Start with the coverage map, vision in green and radar
@@ -341,7 +346,7 @@ impl Options {
             select_engineers: false,
             select_factories: false,
             ghost: None,
-            no_hud: false,
+            hud: None,
             select_radar: false,
             viewpoint: None,
             coverage: false,
@@ -419,7 +424,12 @@ impl Options {
                     o.tooltip =
                         Some(ui::TipType::parse(&v).ok_or_else(|| format!("unknown type: {v}"))?);
                 }
-                "--no-hud" => o.no_hud = true,
+                "--no-hud" => o.hud = Some(hud::HudMode::Off),
+                "--hud" => {
+                    let v = value()?;
+                    o.hud =
+                        Some(hud::HudMode::parse(&v).ok_or_else(|| format!("bad HUD mode: {v}"))?);
+                }
                 "--select-factories" => o.select_factories = true,
                 "--select-radar" => o.select_radar = true,
                 "--coverage" => o.coverage = true,

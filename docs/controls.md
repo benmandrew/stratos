@@ -27,7 +27,7 @@ Every key binding of the client. `?` shows the same list in the game (`KEY_HELP`
 | Comma | Select the next idle engineer and centre the camera on it |
 | Shift + comma | Select every idle engineer |
 
-An idle engineer has no jobs and is standing still. The commander is not counted. In play, the top bar shows how many there are.
+An idle engineer has no jobs and is standing still. The commander is not counted. In play, the top bar shows how many there are while any is idle.
 
 ## Orders
 
@@ -60,7 +60,7 @@ The selected units' waypoints still to come show as a path coloured by order: gr
 | . | One tick, while paused |
 | F6, F9 | Quicksave, quickload |
 | F1, F2, F3 | Debug overlays: blocked cells, sectors, flow field |
-| F4 | Debug HUD |
+| F4 | Debug HUD: off, a summary of each player, then detail with timings and counts. Spectating starts with the summary, play with it off |
 | F5 | Coverage map in place of the fog |
 | V | Next viewpoint (spectator) |
 | M | Sound off and on |

@@ -3,37 +3,43 @@
 //! factory panel. Buttons are plain UI nodes, hit-tested against the
 //! cursor here rather than through Bevy's picking.
 //!
-//! - The economy bar shows mass and energy, stored against capacity with
-//!   income and spending, efficiency, unit and structure counts, and a
-//!   stall warning. With `--play` it shows blue only; the spectator demo
-//!   shows both players.
-//! - With engineers selected, the build menu lists what they can build,
-//!   with costs. Clicking a type starts placing it: a ghost follows the
-//!   cursor, green where the site is valid and red where not, and a
-//!   left-click orders the build. Shift-click queues it and keeps placing.
-//!   Right-click or Escape stops.
+//! - The economy bar shows mass and energy: a bar for what is stored
+//!   against capacity, the amount stored, income and spending. Then the
+//!   unit count, the structure count once it nears its cap, and a stall
+//!   warning with the efficiency. With `--play` it shows blue only, in
+//!   one row that ends with the idle engineers, the match clock, the
+//!   frame rate and a key hint. Spectating, it shows every player, and a
+//!   row of its own names the viewpoint and ends with the clock, frame
+//!   rate and hint.
+//! - With engineers selected, the build menu lists what they can build.
+//!   Clicking a type starts placing it: a ghost follows the cursor, green
+//!   where the site is valid and red where not, and a left-click orders
+//!   the build. Shift-click queues it and keeps placing. Right-click or
+//!   Escape stops.
 //! - With factories selected, the factory panel shows their group: what
 //!   each factory builds and how far along, the shared queue, and buttons
-//!   by tier with costs. A left-click queues one (Shift: five), a
-//!   right-click removes one. Repeat, Group, Upgrade and Clear act on the
-//!   selected factories. Other structures that upgrade, such as
-//!   extractors, get an Upgrade button.
+//!   by tier with the count queued. A left-click queues one (Shift:
+//!   five), a right-click removes one. Repeat, Group, Upgrade and Clear
+//!   act on the selected factories. Other structures that upgrade, such
+//!   as extractors, get an Upgrade button.
 //! - Hovering a build or factory button shows the type's stats: health,
 //!   speed, weapons with range and damage per second, cost and build
-//!   time. The selection panel shows them for a selection of one type.
-//! - In play, the row that names the opponents also shows the idle
-//!   engineers, the match clock, the game speed and a paused marker.
-//!   Spectating, a row of its own shows the clock, speed and marker.
+//!   time; hovering an Upgrade button shows its cost and time. The
+//!   selection panel shows the stats for a selection of one type, and is
+//!   hidden while nothing is selected.
+//! - While an order key waits for a click, or a structure is being
+//!   placed, a hint under the top bar says what to click.
 
 use std::fmt::Write;
 
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use sim::{CommandKind, Layer, StructureTypeId, UNIT_TYPES, UnitTypeId};
 
 use crate::camera::{RtsCamera, ground_at};
-use crate::select::{Selection, send};
-use crate::view::PLAYER_COLOURS;
+use crate::select::{Mode, Selection, send};
+use crate::view::{PLAYER_COLOURS, player_name};
 use crate::{Game, Options};
 
 /// Text colours.
@@ -48,9 +54,11 @@ const BUTTON_LOCKED: Color = Color::srgb(0.1, 0.11, 0.13);
 const BUTTON_ON: Color = Color::srgb(0.2, 0.42, 0.3);
 /// Width of the resource bars, in pixels.
 const BAR_PX: f32 = 150.0;
-/// Width of the stored, income and spending text: 30 characters of the
+/// Width of the stored, income and spending text: 20 characters of the
 /// 13 px monospaced font, which [`resource_text`] never exceeds.
-const RESOURCE_TEXT_PX: f32 = 240.0;
+const RESOURCE_TEXT_PX: f32 = 160.0;
+/// The structure count shows once it reaches this share of the cap.
+const STRUCTURE_SHOWN: f32 = 0.9;
 /// Height of the economy bar for one player, in pixels.
 pub const BAR_ROW_PX: f32 = 26.0;
 
@@ -61,11 +69,15 @@ impl Plugin for UiPlugin {
         app.init_resource::<Placing>()
             .init_resource::<UiPointer>()
             .init_resource::<PanelKey>()
+            .init_resource::<UpgradeTip>()
             .add_systems(
                 Startup,
                 (spawn_top_bar, spawn_panels, spawn_ghost, spawn_tooltip),
             )
-            .add_systems(Update, show_tooltip)
+            .add_systems(
+                Update,
+                (show_tooltip, update_fps, update_spectate_label, update_hint),
+            )
             .add_systems(PostStartup, preplace)
             .add_systems(
                 Update,
@@ -78,7 +90,6 @@ impl Plugin for UiPlugin {
                 Update,
                 (
                     update_top_bar,
-                    update_opponents,
                     update_clock,
                     update_selection_panel,
                     (rebuild_command_panel, update_command_panel).chain(),
@@ -104,10 +115,10 @@ pub struct Control {
 }
 
 impl Control {
-    /// Rows of the economy bar: one per player shown, then the opponents
-    /// row in play against others, or the clock row when spectating.
+    /// Rows of the economy bar: one per player shown, then the clock row
+    /// when spectating.
     pub fn bar_rows(&self) -> usize {
-        shown_players(self).len() + usize::from(self.player.is_none() || self.players > 1)
+        shown_players(self).len() + usize::from(self.player.is_none())
     }
 }
 
@@ -159,19 +170,38 @@ enum Eco {
     Stall(usize),
 }
 
-/// An opponent's entry in the row that names them, when one player is in
-/// control.
-#[derive(Component)]
-struct Opponent(u8);
-
-/// The match clock, speed and paused marker, at the end of the opponents
-/// row, or of the clock row when spectating.
+/// The match clock, speed and paused marker, at the end of the player's
+/// row in play, or of the clock row when spectating.
 #[derive(Component)]
 struct Clock;
 
-/// The idle engineer count, beside the clock.
+/// The idle engineer count, before the clock in play.
 #[derive(Component)]
 struct IdleCount;
+
+/// The frame rate, after the clock.
+#[derive(Component)]
+struct Fps;
+
+/// What the spectator sees through, at the start of the clock row.
+#[derive(Component)]
+struct SpectateLabel;
+
+/// The hint under the top bar while an order key waits for a click.
+#[derive(Component)]
+struct HintRoot;
+
+#[derive(Component)]
+struct HintText;
+
+/// The selection panel, hidden while nothing is selected.
+#[derive(Component)]
+struct SelectionPanel;
+
+/// The structure type the Upgrade button on show leads to, for its
+/// tooltip.
+#[derive(Resource, Default)]
+struct UpgradeTip(Option<StructureTypeId>);
 
 /// The stats box shown while the pointer is over a build or factory
 /// button.
@@ -239,6 +269,47 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                 ));
             });
     };
+    // The right end of a row: the idle engineers in play, the clock, the
+    // frame rate and the key hint.
+    let tail = |row: &mut ChildSpawnerCommands, idle: bool| {
+        row.spawn(Node {
+            flex_grow: 1.0,
+            ..default()
+        });
+        if idle {
+            row.spawn((
+                Text::default(),
+                font(13.0),
+                TextColor(ENERGY),
+                TextLayout::no_wrap(),
+                IdleCount,
+            ));
+        }
+        row.spawn((
+            Text::default(),
+            font(14.0),
+            TextColor(BRIGHT),
+            TextLayout::no_wrap(),
+            Clock,
+        ));
+        row.spawn((
+            Text::default(),
+            font(13.0),
+            TextColor(DIM),
+            TextLayout::no_wrap(),
+            Fps,
+            Node {
+                min_width: px(56),
+                ..default()
+            },
+        ));
+        row.spawn((
+            Text::new("? keys"),
+            font(13.0),
+            TextColor(DIM),
+            TextLayout::no_wrap(),
+        ));
+    };
     commands
         .spawn((
             Panel,
@@ -263,11 +334,11 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                 })
                 .with_children(|row| {
                     row.spawn((
-                        Text::new(format!("Player {}", p + 1)),
+                        Text::new(capitalised(player_name(p as u8))),
                         font(14.0),
                         TextColor(PLAYER_COLOURS[p.min(PLAYER_COLOURS.len() - 1)]),
                         Node {
-                            width: px(70),
+                            width: px(58),
                             ..default()
                         },
                     ));
@@ -304,99 +375,70 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                         TextLayout::no_wrap(),
                         Eco::Info(p),
                     ));
-                    row.spawn((Text::default(), font(14.0), TextColor(WARN), Eco::Stall(p)));
+                    row.spawn((
+                        Text::default(),
+                        font(14.0),
+                        TextColor(WARN),
+                        TextLayout::no_wrap(),
+                        Eco::Stall(p),
+                    ));
+                    if control.player.is_some() {
+                        tail(row, true);
+                    }
                 });
             }
-            if let Some(me) = control.player
-                && control.players > 1
-            {
+            if control.player.is_none() {
                 top.spawn(Node {
                     height: px(BAR_ROW_PX - 6.0),
                     align_items: AlignItems::Center,
-                    column_gap: px(18),
+                    column_gap: px(10),
                     ..default()
                 })
                 .with_children(|row| {
-                    row.spawn((Text::new("Opponents:"), font(13.0), TextColor(DIM)));
-                    for q in (0..control.players as u8).filter(|&q| q != me) {
-                        row.spawn((
-                            Text::default(),
-                            font(13.0),
-                            TextColor(PLAYER_COLOURS[usize::from(q).min(PLAYER_COLOURS.len() - 1)]),
-                            TextLayout::no_wrap(),
-                            Opponent(q),
-                        ));
-                    }
-                    row.spawn(Node {
-                        flex_grow: 1.0,
-                        ..default()
-                    });
                     row.spawn((
                         Text::default(),
                         font(13.0),
                         TextColor(DIM),
                         TextLayout::no_wrap(),
-                        IdleCount,
+                        SpectateLabel,
                     ));
-                    row.spawn((
-                        Text::default(),
-                        font(14.0),
-                        TextColor(BRIGHT),
-                        TextLayout::no_wrap(),
-                        Clock,
-                    ));
-                });
-            } else if control.player.is_none() {
-                top.spawn(Node {
-                    height: px(BAR_ROW_PX - 6.0),
-                    align_items: AlignItems::Center,
-                    column_gap: px(18),
-                    ..default()
-                })
-                .with_children(|row| {
-                    row.spawn((Text::new("Spectating"), font(13.0), TextColor(DIM)));
-                    row.spawn(Node {
-                        flex_grow: 1.0,
-                        ..default()
-                    });
-                    row.spawn((
-                        Text::default(),
-                        font(14.0),
-                        TextColor(BRIGHT),
-                        TextLayout::no_wrap(),
-                        Clock,
-                    ));
+                    tail(row, false);
                 });
             }
         });
+    commands
+        .spawn((
+            HintRoot,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(control.bar_rows() as f32 * BAR_ROW_PX + 10.0),
+                left: px(0),
+                right: px(0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|h| {
+            h.spawn((
+                Node {
+                    padding: UiRect::axes(px(10), px(5)),
+                    ..default()
+                },
+                BackgroundColor(PANEL),
+                children![(Text::default(), font(14.0), TextColor(BRIGHT), HintText)],
+            ));
+        });
 }
 
-/// Names each opponent in its colour, with who plays it, or that it is
-/// out. Seven opponents fit across 1,600 pixels.
-fn update_opponents(game: Res<Game>, mut text: Query<(&mut Text, &Opponent)>) {
-    for (mut t, &Opponent(q)) in &mut text {
-        let who = if game.sim.match_state().is_defeated(q) {
-            "defeated".to_owned()
-        } else {
-            match game.player_kind(q) {
-                crate::PlayerKind::Ai(d) => format!("AI {}", d.name()),
-                crate::PlayerKind::Scripted => "scripted".to_owned(),
-                crate::PlayerKind::Idle => "idle".to_owned(),
-                crate::PlayerKind::Human => "human".to_owned(),
-            }
-        };
-        set(&mut t, format!("{} {who}", crate::view::player_name(q)));
-    }
-}
-
-/// The clock, speed and paused marker, and the idle engineer count,
-/// highlighted while any engineer is idle.
+/// The clock and paused marker, and the idle engineer count while any
+/// engineer is idle.
 fn update_clock(
     game: Res<Game>,
     virt: Res<Time<Virtual>>,
     idle: Res<crate::controls::IdleEngineers>,
     mut clock: Query<&mut Text, (With<Clock>, Without<IdleCount>)>,
-    mut count: Query<(&mut Text, &mut TextColor), With<IdleCount>>,
+    mut count: Query<&mut Text, With<IdleCount>>,
 ) {
     for mut t in &mut clock {
         set(
@@ -408,40 +450,133 @@ fn update_clock(
             ),
         );
     }
-    for (mut t, mut colour) in &mut count {
-        let n = idle.ids.len();
-        set(&mut t, format!("{n} idle engineers (comma)"));
-        let c = if n > 0 { ENERGY } else { DIM };
+    for mut t in &mut count {
+        set(&mut t, idle_text(idle.ids.len()));
+    }
+}
+
+/// The idle engineer count, empty while none is idle.
+fn idle_text(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 idle engineer".to_owned(),
+        n => format!("{n} idle engineers"),
+    }
+}
+
+/// The frame rate, twice a second, in red below 30.
+fn update_fps(
+    diagnostics: Res<DiagnosticsStore>,
+    time: Res<Time<Real>>,
+    mut last: Local<f32>,
+    mut text: Query<(&mut Text, &mut TextColor), With<Fps>>,
+) {
+    let now = time.elapsed_secs();
+    if now - *last < 0.5 {
+        return;
+    }
+    *last = now;
+    let Some(fps) = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed())
+    else {
+        return;
+    };
+    for (mut t, mut colour) in &mut text {
+        set(&mut t, format!("{fps:.0} fps"));
+        let c = if fps < 30.0 { WARN } else { DIM };
         if colour.0 != c {
             colour.0 = c;
         }
     }
 }
 
-/// The match clock at `tick`, the speed, and whether paused.
+/// Names the spectator's viewpoint at the start of the clock row.
+fn update_spectate_label(
+    viewpoint: Res<crate::intel::Viewpoint>,
+    mut text: Query<&mut Text, With<SpectateLabel>>,
+) {
+    for mut t in &mut text {
+        let label = match viewpoint.0 {
+            None => "Spectating, all-seeing".to_owned(),
+            Some(p) => format!("Spectating as {}", capitalised(player_name(p))),
+        };
+        set(&mut t, label);
+    }
+}
+
+/// What to click while an order key waits, or a structure is placed.
+fn hint_text(mode: Option<Mode>, ferry_pickup: bool, placing: Option<StructureTypeId>) -> String {
+    if let Some(t) = placing {
+        return format!(
+            "Place {}: left-click; Shift keeps placing; right-click stops",
+            t.def().name
+        );
+    }
+    let what = match mode {
+        None => return String::new(),
+        Some(Mode::AttackMove) => "Attack-move: right-click a point",
+        Some(Mode::Patrol) => "Patrol: right-click the far end",
+        Some(Mode::Guard) => "Guard: right-click a unit or structure of yours",
+        Some(Mode::AreaReclaim) => "Area reclaim: right-click the centre",
+        Some(Mode::PatrolReclaim) => "Reclaim patrol: right-click the far end",
+        Some(Mode::Unload) => "Unload: right-click where to set down",
+        Some(Mode::Ferry) if !ferry_pickup => "Ferry: right-click the pick-up point",
+        Some(Mode::Ferry) => "Ferry: right-click the drop-off point",
+    };
+    format!("{what}; Escape cancels")
+}
+
+fn update_hint(
+    selection: Res<Selection>,
+    placing: Res<Placing>,
+    mut root: Single<&mut Visibility, With<HintRoot>>,
+    mut text: Single<&mut Text, With<HintText>>,
+) {
+    let hint = hint_text(
+        selection.mode,
+        selection.ferry_pickup.is_some(),
+        placing.stype,
+    );
+    let shown = if hint.is_empty() {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    if **root != shown {
+        **root = shown;
+    }
+    set(&mut text, hint);
+}
+
+/// The match clock at `tick`, the speed when not 1x, and whether paused.
 pub fn clock_text(tick: u32, speed: f32, paused: bool) -> String {
     let secs = tick / sim::TICK_RATE_HZ;
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    let time = if h > 0 {
+    let mut text = if h > 0 {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
     };
-    format!(
-        "{time}   speed {speed}x{}",
-        if paused { "   PAUSED" } else { "" }
-    )
+    if speed != 1.0 {
+        let _ = write!(text, "  {speed}x");
+    }
+    if paused {
+        text.push_str("  PAUSED");
+    }
+    text
 }
 
 fn spawn_panels(mut commands: Commands) {
     commands.spawn((
         Panel,
+        SelectionPanel,
+        Visibility::Hidden,
         Node {
             position_type: PositionType::Absolute,
             bottom: px(10),
             left: px(10),
             width: px(330),
-            min_height: px(60),
             padding: UiRect::all(px(8)),
             ..default()
         },
@@ -526,6 +661,7 @@ const TOOLTIP_PX: f32 = 360.0;
 fn show_tooltip(
     window: Query<&Window, With<PrimaryWindow>>,
     options: Res<Options>,
+    upgrade: Res<UpgradeTip>,
     buttons: Query<(
         &ComputedNode,
         &UiGlobalTransform,
@@ -547,6 +683,9 @@ fn show_tooltip(
     let (stats, at, size) = match hovered {
         Some((Action::Build(t), at, size)) => (structure_stats(t), at, size),
         Some((Action::Queue(t), at, size)) => (unit_stats(t), at, size),
+        Some((Action::Upgrade, at, size)) if upgrade.0.is_some() => {
+            (upgrade.0.map_or_else(String::new, upgrade_stats), at, size)
+        }
         _ => match options.tooltip {
             Some(t) => (
                 t.stats(),
@@ -606,8 +745,17 @@ impl TipType {
     }
 }
 
+/// An upgrade's target, cost and time.
+fn upgrade_stats(to: StructureTypeId) -> String {
+    let d = to.def();
+    format!(
+        "Upgrade to {} (T{})\ncost {:.0} mass, {:.0} energy\ntakes {:.0} s, and stops production meanwhile",
+        d.name, d.tier, d.mass, d.energy, d.upgrade_secs
+    )
+}
+
 /// A name with its first letter in capitals.
-fn capitalised(name: &str) -> String {
+pub fn capitalised(name: &str) -> String {
     let mut c = name.chars();
     c.next()
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
@@ -1061,13 +1209,13 @@ fn compact(v: f32, fine: bool) -> String {
     }
 }
 
-/// Stored against capacity, income and spending, in fixed-width columns
-/// of the monospaced font, so the text keeps its width as values grow.
-fn resource_text(stored: f32, capacity: f32, income: f32, expense: f32) -> String {
+/// Stored, income and spending, in fixed-width columns of the
+/// monospaced font, so the text keeps its width as values grow. The bar
+/// beside it shows stored against capacity.
+fn resource_text(stored: f32, income: f32, expense: f32) -> String {
     format!(
-        "{:>5} / {:<5}  +{:<5} -{}/s",
+        "{:>5}  +{:<5} -{}",
         compact(stored, false),
-        compact(capacity, false),
         compact(income, true),
         compact(expense, true),
     )
@@ -1078,6 +1226,16 @@ fn set(text: &mut Mut<Text>, s: String) {
     if text.0 != s {
         text.0 = s;
     }
+}
+
+/// The unit count against its cap, and the structure count once it
+/// nears its cap.
+fn info_text(units: u32, structures: u32) -> String {
+    let mut s = format!("units {units} / {}", sim::UNIT_CAP);
+    if structures as f32 >= STRUCTURE_SHOWN * sim::STRUCTURE_CAP as f32 {
+        let _ = write!(s, "   structures {structures} / {}", sim::STRUCTURE_CAP);
+    }
+    s
 }
 
 fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Option<&mut Text>)>) {
@@ -1101,42 +1259,32 @@ fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Op
                 n.width = percent(100.0 * e.energy / e.energy_capacity.max(1.0));
             }
             (Eco::MassText(_), _, Some(mut t)) => {
-                set(
-                    &mut t,
-                    resource_text(e.mass, e.mass_capacity, e.mass_income, e.mass_expense),
-                );
+                set(&mut t, resource_text(e.mass, e.mass_income, e.mass_expense));
             }
             (Eco::EnergyText(_), _, Some(mut t)) => {
                 set(
                     &mut t,
-                    resource_text(
-                        e.energy,
-                        e.energy_capacity,
-                        e.energy_income,
-                        e.energy_expense,
-                    ),
+                    resource_text(e.energy, e.energy_income, e.energy_expense),
                 );
             }
             (Eco::Info(_), _, Some(mut t)) => {
-                t.0 = format!(
-                    "efficiency {:.0}%   units {} / {}   structures {} / {}",
-                    e.efficiency * 100.0,
-                    e.units,
-                    sim::UNIT_CAP,
-                    e.structures,
-                    sim::STRUCTURE_CAP
-                );
+                set(&mut t, info_text(e.units, e.structures));
             }
             (Eco::Stall(_), _, Some(mut t)) => {
                 let mass = e.mass_demand > 0.0 && e.mass <= 1.0 && e.mass_demand > e.mass_income;
                 let energy =
                     e.energy_demand > 0.0 && e.energy <= 1.0 && e.energy_demand > e.energy_income;
-                t.0 = match (e.stalled(), mass, energy) {
-                    (false, _, _) => String::new(),
-                    (true, true, true) => "STALL: mass and energy".into(),
-                    (true, false, true) => "STALL: energy".into(),
-                    _ => "STALL: mass".into(),
+                let what = match (mass, energy) {
+                    (true, true) => "mass and energy",
+                    (false, true) => "energy",
+                    _ => "mass",
                 };
+                let stall = if e.stalled() {
+                    format!("STALL: {what} {:.0}%", e.efficiency * 100.0)
+                } else {
+                    String::new()
+                };
+                set(&mut t, stall);
             }
             _ => {}
         }
@@ -1147,6 +1295,7 @@ fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Op
 fn update_selection_panel(
     game: Res<Game>,
     selection: Res<Selection>,
+    mut panel: Single<&mut Visibility, With<SelectionPanel>>,
     mut text: Single<&mut Text, With<SelectionText>>,
 ) {
     let s = &mut text.0;
@@ -1155,8 +1304,15 @@ fn update_selection_panel(
     let rows = selection.unit_rows(&game);
     let structures = game.sim.structures();
     let srows = selection.structure_rows(&game);
-    if rows.is_empty() && srows.is_empty() {
-        s.push_str("Nothing selected.\nLeft-click or drag to select.\n? lists the keys.");
+    let shown = if rows.is_empty() && srows.is_empty() {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    if **panel != shown {
+        **panel = shown;
+    }
+    if shown == Visibility::Hidden {
         return;
     }
     if !rows.is_empty() {
@@ -1335,39 +1491,37 @@ fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey 
     }
 }
 
-fn button(
-    parent: &mut ChildSpawnerCommands,
-    action: Action,
-    label: &str,
-    cost: Option<(f32, f32)>,
-) {
+fn button(parent: &mut ChildSpawnerCommands, action: Action, label: &str) {
     parent
         .spawn((
             action,
             Node {
-                width: px(104),
-                min_height: px(38),
-                padding: UiRect::all(px(4)),
-                flex_direction: FlexDirection::Column,
+                width: px(128),
+                min_height: px(32),
+                padding: UiRect {
+                    left: px(5),
+                    right: px(20),
+                    top: px(4),
+                    bottom: px(4),
+                },
+                align_items: AlignItems::Center,
                 ..default()
             },
             BackgroundColor(BUTTON),
-            BorderColor::all(Color::srgb(0.3, 0.34, 0.4)),
         ))
         .with_children(|b| {
-            b.spawn((Text::new(label), font(12.0), TextColor(BRIGHT)));
-            if let Some((mass, energy)) = cost {
-                b.spawn((
-                    Text::new(format!("{mass:.0} m  {energy:.0} e")),
-                    font(11.0),
-                    TextColor(DIM),
-                ));
-            }
+            b.spawn((Text::new(capitalised(label)), font(12.0), TextColor(BRIGHT)));
             if let Action::Queue(t) = action {
                 b.spawn((
                     Text::default(),
                     font(12.0),
                     TextColor(Color::srgb(0.5, 0.9, 1.0)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: px(2),
+                        right: px(4),
+                        ..default()
+                    },
                     Live::Count(t),
                 ));
             }
@@ -1380,6 +1534,7 @@ fn rebuild_command_panel(
     selection: Res<Selection>,
     control: Res<Control>,
     mut key: ResMut<PanelKey>,
+    mut tip: ResMut<UpgradeTip>,
     panel: Single<(Entity, &mut Visibility), With<CommandPanel>>,
 ) {
     let new = panel_for(&game, &selection, &control);
@@ -1387,6 +1542,10 @@ fn rebuild_command_panel(
         return;
     }
     *key = new.clone();
+    tip.0 = match new {
+        PanelKey::Upgrade { to } => Some(to),
+        _ => None,
+    };
     let (entity, mut visibility) = panel.into_inner();
     commands.entity(entity).despawn_children();
     *visibility = if new == PanelKey::None {
@@ -1404,25 +1563,11 @@ fn rebuild_command_panel(
     commands.entity(entity).with_children(|panel| match new {
         PanelKey::None => {}
         PanelKey::Build { tier } => {
-            panel.spawn((
-                Text::new(format!(
-                    "Build (engineers up to T{tier}): click, then left-click to place; \
-                     Shift queues"
-                )),
-                font(13.0),
-                TextColor(BRIGHT),
-            ));
             for t in 1..=tier {
                 panel.spawn(row()).with_children(|r| {
                     r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
                     for stype in StructureTypeId::buildable().filter(|s| s.def().tier == t) {
-                        let def = stype.def();
-                        button(
-                            r,
-                            Action::Build(stype),
-                            def.name,
-                            Some((def.mass, def.energy)),
-                        );
+                        button(r, Action::Build(stype), stype.def().name);
                     }
                 });
             }
@@ -1445,7 +1590,7 @@ fn rebuild_command_panel(
                         // The commander is not buildable.
                         if def.buildable && def.layer == layer && def.tier == t {
                             let id = UnitTypeId(k as u8);
-                            button(r, Action::Queue(id), def.name, Some((def.mass, def.energy)));
+                            button(r, Action::Queue(id), def.name);
                         }
                     }
                 });
@@ -1465,10 +1610,7 @@ fn rebuild_command_panel(
                         Live::RepeatLabel
                     )],
                 ));
-                for (action, label) in [
-                    (Action::Group, "Group selected"),
-                    (Action::Clear, "Clear queue"),
-                ] {
+                for (action, label) in [(Action::Group, "Group"), (Action::Clear, "Clear")] {
                     r.spawn((
                         action,
                         Node {
@@ -1518,10 +1660,7 @@ fn rebuild_command_panel(
                     },
                     BackgroundColor(BUTTON),
                     children![(
-                        Text::new(format!(
-                            "Upgrade to {} ({:.0} m {:.0} e, {:.0} s)",
-                            def.name, def.mass, def.energy, def.upgrade_secs
-                        )),
+                        Text::new(format!("Upgrade to {}", def.name)),
                         font(12.0),
                         TextColor(BRIGHT)
                     )],
@@ -1539,6 +1678,7 @@ fn update_command_panel(
     game: Res<Game>,
     selection: Res<Selection>,
     key: Res<PanelKey>,
+    mut tip: ResMut<UpgradeTip>,
     mut live: Query<(&Live, &mut Text)>,
     mut buttons: Query<(&Action, &mut BackgroundColor)>,
 ) {
@@ -1564,6 +1704,10 @@ fn update_command_panel(
         .max()
         .unwrap_or(0);
     let def = s.types()[first].def();
+    let next = rows.iter().find_map(|&j| s.types()[j].def().upgrade_to);
+    if tip.0 != next {
+        tip.0 = next;
+    }
     for (live, mut text) in &mut live {
         let t = &mut text.0;
         match live {
@@ -1571,39 +1715,39 @@ fn update_command_panel(
                 t.clear();
                 let _ = write!(
                     t,
-                    "{} group {gid}: {} factories, top tier T{top_tier}. Left-click queues \
-                     (Shift: 5), right-click removes; right-click the ground for a rally point.",
+                    "{} group {gid}, {} factor{}, T{top_tier}",
                     if def.kind.builds() == Some(Layer::Air) {
                         "Air"
                     } else {
                         "Land"
                     },
                     members.len(),
+                    if members.len() == 1 { "y" } else { "ies" },
                 );
                 t.push('\n');
-                for (k, &j) in members.iter().enumerate().take(10) {
+                for (k, &j) in members.iter().enumerate().take(8) {
                     let f = &s.factories()[j];
                     let tier = s.types()[j].def().tier;
-                    let sep = if k > 0 { "  |  " } else { "" };
+                    let sep = if k > 0 { "   " } else { "" };
                     let _ = match (s.upgrades()[j], f.current) {
-                        (Some(u), _) => write!(t, "{sep}T{tier} upgrading {:.0}%", u * 100.0),
+                        (Some(u), _) => write!(t, "{sep}T{tier}: upgrading {:.0}%", u * 100.0),
                         (None, Some(c)) => write!(
                             t,
-                            "{sep}T{tier} {} {:.0}%",
+                            "{sep}T{tier}: {} {:.0}%",
                             c.def().name,
                             f.progress * 100.0
                         ),
-                        (None, None) if !s.is_complete(j) => write!(t, "{sep}T{tier} being built"),
-                        (None, None) => write!(t, "{sep}T{tier} idle"),
+                        (None, None) if !s.is_complete(j) => write!(t, "{sep}T{tier}: being built"),
+                        (None, None) => write!(t, "{sep}T{tier}: idle"),
                     };
                 }
-                if members.len() > 10 {
-                    t.push_str("  |  ...");
+                if members.len() > 8 {
+                    let _ = write!(t, "   and {} more", members.len() - 8);
                 }
             }
             Live::Queue => {
                 t.clear();
-                let _ = write!(t, "Queue ({}): ", group.queue.len());
+                t.push_str("Queue: ");
                 let mut runs: Vec<(UnitTypeId, usize)> = Vec::new();
                 for &u in &group.queue {
                     match runs.last_mut() {
@@ -1625,23 +1769,17 @@ fn update_command_panel(
                 let n = group.queue.iter().filter(|&&q| q == *u).count();
                 t.clear();
                 if n > 0 {
-                    let _ = write!(t, "queued {n}");
+                    let _ = write!(t, "{n}");
                 }
             }
             Live::RepeatLabel => {
                 t.clear();
-                let _ = write!(t, "Repeat: {}", if group.repeat { "on" } else { "off" });
+                let _ = write!(t, "Repeat {}", if group.repeat { "on" } else { "off" });
             }
             Live::UpgradeLabel => {
                 t.clear();
-                let next = rows.iter().find_map(|&j| s.types()[j].def().upgrade_to);
                 if let Some(to) = next {
-                    let d = to.def();
-                    let _ = write!(
-                        t,
-                        "Upgrade to T{} ({:.0} m {:.0} e, {:.0} s)",
-                        d.tier, d.mass, d.energy, d.upgrade_secs
-                    );
+                    let _ = write!(t, "Upgrade to T{}", to.def().tier);
                 }
             }
         }
@@ -1661,12 +1799,43 @@ mod tests {
 
     #[test]
     fn the_clock_shows_time_speed_and_pause() {
-        assert_eq!(clock_text(0, 1.0, false), "0:00   speed 1x");
-        assert_eq!(clock_text(6_015, 0.5, false), "10:01   speed 0.5x");
+        assert_eq!(clock_text(0, 1.0, false), "0:00");
+        assert_eq!(clock_text(6_015, 0.5, false), "10:01  0.5x");
+        assert_eq!(clock_text(600, 1.0, true), "1:00  PAUSED");
+        assert_eq!(clock_text(36_000 + 610, 8.0, true), "1:01:01  8x  PAUSED");
+    }
+
+    #[test]
+    fn the_top_bar_says_only_what_matters() {
+        assert_eq!(info_text(56, 68), "units 56 / 2000");
+        let near = (STRUCTURE_SHOWN * sim::STRUCTURE_CAP as f32) as u32;
         assert_eq!(
-            clock_text(36_000 + 610, 8.0, true),
-            "1:01:01   speed 8x   PAUSED"
+            info_text(56, near),
+            format!(
+                "units 56 / 2000   structures {near} / {}",
+                sim::STRUCTURE_CAP
+            )
         );
+        assert_eq!(idle_text(0), "");
+        assert_eq!(idle_text(1), "1 idle engineer");
+        assert_eq!(idle_text(3), "3 idle engineers");
+        assert_eq!(resource_text(4_500.0, 23.5, 212.0), " 4500  +23.5  -212");
+    }
+
+    #[test]
+    fn hints_say_what_to_click() {
+        assert_eq!(hint_text(None, false, None), "");
+        assert!(hint_text(Some(Mode::Patrol), false, None).starts_with("Patrol: right-click"));
+        assert!(hint_text(Some(Mode::Ferry), false, None).contains("pick-up"));
+        assert!(hint_text(Some(Mode::Ferry), true, None).contains("drop-off"));
+        let place = hint_text(
+            Some(Mode::Guard),
+            false,
+            Some(StructureTypeId::MASS_EXTRACTOR_T1),
+        );
+        assert!(place.starts_with("Place "), "{place}");
+        let up = upgrade_stats(StructureTypeId::MASS_EXTRACTOR_T1.def().upgrade_to.unwrap());
+        assert!(up.contains("cost") && up.contains(" s,"), "{up}");
     }
 
     #[test]
@@ -1736,8 +1905,8 @@ mod tests {
         }
         for &a in &values {
             for &b in &values {
-                let s = resource_text(a, b, a, b);
-                assert!(s.chars().count() <= 30, "{s:?} is too wide");
+                let s = resource_text(a, b, a);
+                assert!(s.chars().count() <= 20, "{s:?} is too wide");
             }
         }
     }

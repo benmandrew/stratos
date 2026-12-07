@@ -63,13 +63,6 @@ impl Plugin for IntelPlugin {
 pub struct Viewpoint(pub Option<u8>);
 
 impl Viewpoint {
-    pub fn label(self) -> String {
-        match self.0 {
-            None => "all-seeing".to_owned(),
-            Some(p) => format!("player {} ({})", p + 1, crate::view::player_name(p)),
-        }
-    }
-
     /// Whether the viewpoint sees a point.
     pub fn sees(self, sim: &Sim, p: sim::Vec2) -> bool {
         self.0

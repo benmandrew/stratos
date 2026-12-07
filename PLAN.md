@@ -135,6 +135,7 @@ The weaknesses logged below, most visible first.
 - [x] Sound: procedural sounds for shots, explosions, alerts and order acknowledgements.
 - [x] Transports: load, unload and ferry routes.
 - [x] Crash damage: a falling aircraft deals a small blast where it lands.
+- [x] Interface cleanup: a shorter top bar with a frame-rate counter, a debug HUD with summary and detail modes, plainer build and factory buttons, and click hints.
 
 The work runs in waves of worktree agents, split so that files do not overlap. Wave 1: crowds; combat fixes and scans (interceptor lead, radar spread, wreck and long-range searches); blip targets; saves and replays; HUD and fog. Wave 2: balance with the AI and idle engineers; falling aircraft; orders; controls and alerts; sound. Wave 3: frame time with shield ripples and build streams; transports. Wave 4: demo tuning; AI transports. Wave 5: crash damage. A background `caffeinate -ims` keeps the machine awake until M12 is merged; stop it then.
 
