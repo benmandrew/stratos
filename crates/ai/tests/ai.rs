@@ -612,3 +612,36 @@ fn hard_beats_easy_on_most_seeds() {
     });
     assert!(wins >= 3, "hard won {wins} of 4");
 }
+
+/// Engineers stay at work: over twenty minutes of normal against normal,
+/// each player's engineers, the commander left out, are without a job at
+/// most a tenth of the time.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn engineers_stay_at_work() {
+    let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
+    let (mut sim, mut driver) = new_match(2, 10, 2, &ais, Threads::Workers(2));
+    let mut counts = [(0u64, 0u64); 2];
+    play(&mut sim, &mut driver, 20 * MINUTE, |sim| {
+        if !sim.current_tick().is_multiple_of(10) {
+            return;
+        }
+        let u = sim.units();
+        for i in 0..u.len() {
+            let t = u.types()[i];
+            if t.def().is_engineer() && !t.is_commander() {
+                let c = &mut counts[usize::from(u.owners()[i])];
+                c.0 += 1;
+                c.1 += u64::from(u.work()[i].is_idle());
+            }
+        }
+    });
+    for (p, &(all, jobless)) in counts.iter().enumerate() {
+        let share = jobless as f64 / all as f64;
+        println!(
+            "player {p}: engineers without a job {:.1}% of the time",
+            100.0 * share
+        );
+        assert!(share <= 0.1, "player {p}: {:.1}%", 100.0 * share);
+    }
+}

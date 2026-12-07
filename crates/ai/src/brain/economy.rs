@@ -100,6 +100,14 @@ const DEFENCES: [(S, usize, u32); 10] = [
     (S::ARTILLERY_T3, 1, 9_600),
     (S::ARTILLERY_T3, 2, 13_200),
 ];
+/// With mass to spare and nothing else to build, engineers add
+/// long-range guns up to this count: structures do not count toward the
+/// unit cap, so they spend what a capped army cannot. Guns rather than
+/// turrets and shields, which would only make bases harder to take.
+const SURPLUS_GUNS: usize = 6;
+/// Spare mass: this share of the store, at this income or more.
+const SURPLUS_STORE: f32 = 0.8;
+const SURPLUS_INCOME: f32 = 60.0;
 /// Extractors are built on deposits this far from the base, from each
 /// tick on.
 const EXPANSION: [(f32, u32); 4] = [
@@ -128,6 +136,22 @@ const ENERGY_FULL: f32 = 0.9;
 pub(super) const BASE_RADIUS_M: f32 = 700.0;
 /// Spare engineers reclaim wrecks this close to the rally point.
 const RECLAIM_RADIUS_M: f32 = 700.0;
+/// Spare engineers repair structures, help at sites and reclaim wrecks
+/// this close to them, wrecks only this close to the base, and only
+/// this far from armed enemies in vision.
+const SPARE_REACH_M: f32 = 2_500.0;
+const WRECK_REACH_M: f32 = 3_000.0;
+const SPARE_SAFE_M: f32 = 600.0;
+/// A spare engineer reclaims round a wreck within this radius.
+const WRECK_RADIUS_M: f32 = 250.0;
+
+/// Work for an engineer with nothing to build.
+#[derive(Clone, Copy, Debug)]
+enum Spare {
+    Repair(sim::StructureHandle),
+    Help(sim::StructureHandle),
+    Reclaim(Vec2),
+}
 
 /// Picks from a mix for a group whose highest tier is `tier`, with the
 /// random value `r`. `boost` multiplies the weight of anti-air types.
@@ -583,7 +607,8 @@ impl Brain<'_> {
     }
 
     /// Gives each idle engineer a job: help to finish a site, start the
-    /// most urgent structure, or reclaim near the rally point.
+    /// most urgent structure, or else repair, help at any site or
+    /// reclaim, so that no engineer stands idle while work is in reach.
     fn task_engineers(&mut self) {
         let s = self.s;
         let st = &s.structures;
@@ -731,7 +756,28 @@ impl Brain<'_> {
                 }
                 continue;
             }
-            if wreck_near_rally {
+            if let Some(job) = self.spare_job(here, &sites) {
+                match job {
+                    Spare::Repair(h) | Spare::Help(h) => {
+                        if let Spare::Help(h) = job
+                            && let Some(entry) = sites.iter_mut().find(|e| st[e.0].info.handle == h)
+                        {
+                            entry.1 += 1;
+                        }
+                        self.push(CommandKind::Repair {
+                            units,
+                            target: Target::Structure(h),
+                            queue: false,
+                        });
+                    }
+                    Spare::Reclaim(centre) => self.push(CommandKind::AreaReclaim {
+                        units,
+                        centre,
+                        radius: WRECK_RADIUS_M,
+                        queue: false,
+                    }),
+                }
+            } else if wreck_near_rally {
                 self.push(CommandKind::AreaReclaim {
                     units,
                     centre: self.rally,
@@ -746,6 +792,65 @@ impl Brain<'_> {
                 });
             }
         }
+    }
+
+    /// Work for an engineer at `here` with nothing to build: the nearest
+    /// damaged structure to repair; else the nearest site to help at,
+    /// however many already work there; else the nearest wreck to
+    /// reclaim near the base. Each is within reach and away from armed
+    /// enemies in vision.
+    fn spare_job(&self, here: Vec2, sites: &[(usize, usize)]) -> Option<Spare> {
+        let s = self.s;
+        let st = &s.structures;
+        let safe = |p: Vec2| {
+            !s.enemy_units.iter().any(|u| {
+                !u.unit_type.def().weapons.is_empty() && (u.pos.xy() - p).length() < SPARE_SAFE_M
+            }) && !s.enemy_structures.iter().any(|x| {
+                !x.stype.def().weapons.is_empty()
+                    && (x.footprint.centre() - p).length() < SPARE_SAFE_M
+            })
+        };
+        let near = |p: Vec2| (p - here).length() < SPARE_REACH_M && safe(p);
+        let closer = |a: &&OwnStructureInfo, b: &&OwnStructureInfo| {
+            (a.info.footprint.centre() - here)
+                .length_squared()
+                .total_cmp(&(b.info.footprint.centre() - here).length_squared())
+                .then(a.info.id.cmp(&b.info.id))
+        };
+        let damaged = st
+            .iter()
+            .filter(|x| {
+                complete(x)
+                    && !upgrading(x)
+                    && x.info.health < 0.9 * x.info.stype.def().health
+                    && near(x.info.footprint.centre())
+            })
+            .min_by(closer);
+        if let Some(x) = damaged {
+            return Some(Spare::Repair(x.info.handle));
+        }
+        let site = sites
+            .iter()
+            .map(|&(j, _)| &st[j])
+            .filter(|x| near(x.info.footprint.centre()))
+            .min_by(closer);
+        if let Some(x) = site {
+            return Some(Spare::Help(x.info.handle));
+        }
+        let base = self.base;
+        s.wrecks
+            .iter()
+            .filter(|w| {
+                let p = w.pos.xy();
+                (p - base).length() < WRECK_REACH_M && near(p)
+            })
+            .min_by(|a, b| {
+                (a.pos.xy() - here)
+                    .length_squared()
+                    .total_cmp(&(b.pos.xy() - here).length_squared())
+                    .then(a.id.cmp(&b.id))
+            })
+            .map(|w| Spare::Reclaim(w.pos.xy()))
     }
 
     /// The most urgent structure for an engineer of `tier` at `here`, and
@@ -867,6 +972,13 @@ impl Brain<'_> {
             && e.energy < ENERGY_FULL * e.energy_capacity
             && energy < 1.3 * per_mass * mass + upkeep
             && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        if e.mass >= SURPLUS_STORE * e.mass_capacity
+            && e.mass_income >= SURPLUS_INCOME
+            && self.count(S::ARTILLERY_T3) < SURPLUS_GUNS
+            && let Some(b) = try_build(S::ARTILLERY_T3)
         {
             return Some(b);
         }
