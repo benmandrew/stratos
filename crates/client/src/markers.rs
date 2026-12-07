@@ -277,15 +277,38 @@ fn weapon_rings(gizmos: &mut Gizmos<impl GizmoConfigGroup>, centre: Vec3, weapon
 /// of the range across are drawn once, so a massed selection shows the
 /// outline of its reach instead of a ring per unit.
 const RING_CELL: f32 = 0.5;
+/// Selections of more units than this get faint rings, merged over cells
+/// [`RING_CELL_MASSED`] of the range across, so their rings do not cover
+/// the screen.
+const RING_FULL_UNITS: usize = 8;
+const RING_CELL_MASSED: f32 = 1.5;
+/// The faintest a massed selection's rings get, as a fraction of their
+/// usual opacity.
+const RING_MIN_FADE: f32 = 0.45;
 
-/// The cell a ring of `range` round `p` falls in, for [`RING_CELL`].
-fn ring_cell(range: f32, p: Vec2) -> (i32, i32) {
-    let size = (range * RING_CELL).max(10.0);
+/// How rings are drawn for `n` selected units: the cell size as a
+/// fraction of the range, and the fraction of their usual opacity.
+fn ring_style(n: usize) -> (f32, f32) {
+    if n <= RING_FULL_UNITS {
+        (RING_CELL, 1.0)
+    } else {
+        let fade = (RING_FULL_UNITS as f32 / n as f32)
+            .sqrt()
+            .max(RING_MIN_FADE);
+        (RING_CELL_MASSED, fade)
+    }
+}
+
+/// The cell a ring of `range` round `p` falls in, for cells `cell` of the
+/// range across.
+fn ring_cell(range: f32, cell: f32, p: Vec2) -> (i32, i32) {
+    let size = (range * cell).max(10.0);
     ((p.x / size).floor() as i32, (p.y / size).floor() as i32)
 }
 
 /// Range rings round the selected units, where they are drawn: one per
-/// weapon range and [`ring_cell`], at most [`MAX_RINGS`].
+/// weapon range and [`ring_cell`], at most [`MAX_RINGS`], and fainter and
+/// fewer for a large selection (see [`ring_style`]).
 fn draw_range_rings(
     selection: Res<Selection>,
     frame: Res<Frame>,
@@ -300,13 +323,15 @@ fn draw_range_rings(
     };
     let f = fixed.overstep_fraction().clamp(0.0, 1.0);
     let units = &frame.units;
+    let chosen = |i: usize| units.shown[i] && selection.ids.contains(&units.ids[i]);
+    let (cell, fade) = ring_style((0..units.len()).filter(|&i| chosen(i)).count());
     // Range bits, anti-air, and cell of each ring drawn.
     let mut drawn: Vec<(u32, bool, (i32, i32))> = Vec::new();
     for i in 0..units.len() {
         if drawn.len() >= MAX_RINGS {
             break;
         }
-        if !units.shown[i] || !selection.ids.contains(&units.ids[i]) {
+        if !chosen(i) {
             continue;
         }
         let p = units.drawn(i, f);
@@ -315,16 +340,27 @@ fn draw_range_rings(
             let key = (
                 w.range.to_bits(),
                 w.targets == Targets::AIR,
-                ring_cell(w.range, Vec2::new(p.x, p.z)),
+                ring_cell(w.range, cell, Vec2::new(p.x, p.z)),
             );
             if drawn.contains(&key) {
                 continue;
             }
             drawn.push(key);
             let colour = ring_colour(w);
-            ring(&mut gizmos, ground, w.range, colour);
+            let alpha = colour.alpha();
+            ring(
+                &mut gizmos,
+                ground,
+                w.range,
+                colour.with_alpha(alpha * fade),
+            );
             if w.min_range > 0.0 {
-                ring(&mut gizmos, ground, w.min_range, colour.with_alpha(0.25));
+                ring(
+                    &mut gizmos,
+                    ground,
+                    w.min_range,
+                    colour.with_alpha(0.25 * fade),
+                );
             }
         }
     }
@@ -536,13 +572,34 @@ mod tests {
 
     #[test]
     fn massed_units_share_rings_and_bombs_get_none() {
-        let near = ring_cell(200.0, Vec2::new(5.0, 5.0));
-        assert_eq!(ring_cell(200.0, Vec2::new(30.0, 40.0)), near);
-        assert_ne!(ring_cell(200.0, Vec2::new(300.0, 5.0)), near);
-        assert_ne!(ring_cell(200.0, Vec2::new(-5.0, 5.0)), near);
+        let near = ring_cell(200.0, RING_CELL, Vec2::new(5.0, 5.0));
+        assert_eq!(ring_cell(200.0, RING_CELL, Vec2::new(30.0, 40.0)), near);
+        assert_ne!(ring_cell(200.0, RING_CELL, Vec2::new(300.0, 5.0)), near);
+        assert_ne!(ring_cell(200.0, RING_CELL, Vec2::new(-5.0, 5.0)), near);
+        // A massed selection merges rings over wider cells.
+        let massed = ring_cell(200.0, RING_CELL_MASSED, Vec2::new(5.0, 5.0));
+        assert_eq!(
+            ring_cell(200.0, RING_CELL_MASSED, Vec2::new(250.0, 5.0)),
+            massed
+        );
         let bomber = sim::UnitTypeId::LIGHT_BOMBER.def();
         assert_eq!(ringed(bomber.weapons).count(), 0);
         let tank = sim::UnitTypeId::LIGHT_TANK.def();
         assert_eq!(ringed(tank.weapons).count(), 1);
+    }
+
+    #[test]
+    fn large_selections_get_fainter_fewer_rings() {
+        assert_eq!(ring_style(1), (RING_CELL, 1.0));
+        assert_eq!(ring_style(RING_FULL_UNITS), (RING_CELL, 1.0));
+        let (cell, fade) = ring_style(RING_FULL_UNITS * 2);
+        assert!(cell > RING_CELL && fade < 1.0);
+        let mut last = 1.0;
+        for n in [10, 20, 50, 200, 2_000] {
+            let fade = ring_style(n).1;
+            assert!(fade <= last && fade >= RING_MIN_FADE);
+            last = fade;
+        }
+        assert_eq!(ring_style(2_000).1, RING_MIN_FADE);
     }
 }

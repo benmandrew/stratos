@@ -23,6 +23,7 @@
 //!   time. The selection panel shows them for a selection of one type.
 //! - In play, the row that names the opponents also shows the idle
 //!   engineers, the match clock, the game speed and a paused marker.
+//!   Spectating, a row of its own shows the clock, speed and marker.
 
 use std::fmt::Write;
 
@@ -103,9 +104,10 @@ pub struct Control {
 }
 
 impl Control {
-    /// Rows of the economy bar.
+    /// Rows of the economy bar: one per player shown, then the opponents
+    /// row in play against others, or the clock row when spectating.
     pub fn bar_rows(&self) -> usize {
-        shown_players(self).len() + usize::from(self.player.is_some() && self.players > 1)
+        shown_players(self).len() + usize::from(self.player.is_none() || self.players > 1)
     }
 }
 
@@ -163,7 +165,7 @@ enum Eco {
 struct Opponent(u8);
 
 /// The match clock, speed and paused marker, at the end of the opponents
-/// row.
+/// row, or of the clock row when spectating.
 #[derive(Component)]
 struct Clock;
 
@@ -336,6 +338,27 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                         TextLayout::no_wrap(),
                         IdleCount,
                     ));
+                    row.spawn((
+                        Text::default(),
+                        font(14.0),
+                        TextColor(BRIGHT),
+                        TextLayout::no_wrap(),
+                        Clock,
+                    ));
+                });
+            } else if control.player.is_none() {
+                top.spawn(Node {
+                    height: px(BAR_ROW_PX - 6.0),
+                    align_items: AlignItems::Center,
+                    column_gap: px(18),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn((Text::new("Spectating"), font(13.0), TextColor(DIM)));
+                    row.spawn(Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    });
                     row.spawn((
                         Text::default(),
                         font(14.0),
