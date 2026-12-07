@@ -503,7 +503,12 @@ const TOOLTIP_PX: f32 = 360.0;
 fn show_tooltip(
     window: Query<&Window, With<PrimaryWindow>>,
     options: Res<Options>,
-    buttons: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility, &Action)>,
+    buttons: Query<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        &InheritedVisibility,
+        &Action,
+    )>,
     tip: Single<(&mut Node, &mut Visibility), With<Tooltip>>,
     mut text: Single<&mut Text, With<TooltipText>>,
 ) {
@@ -1605,7 +1610,10 @@ mod tests {
     fn the_clock_shows_time_speed_and_pause() {
         assert_eq!(clock_text(0, 1.0, false), "0:00   speed 1x");
         assert_eq!(clock_text(6_015, 0.5, false), "10:01   speed 0.5x");
-        assert_eq!(clock_text(36_000 + 610, 8.0, true), "1:01:01   speed 8x   PAUSED");
+        assert_eq!(
+            clock_text(36_000 + 610, 8.0, true),
+            "1:01:01   speed 8x   PAUSED"
+        );
     }
 
     #[test]

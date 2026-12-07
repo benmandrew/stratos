@@ -85,13 +85,7 @@ impl Plugin for ControlsPlugin {
             )
             .add_systems(
                 Update,
-                (
-                    order_keys,
-                    group_keys,
-                    idle_keys,
-                    camera_keys,
-                    toggle_help,
-                )
+                (order_keys, group_keys, idle_keys, camera_keys, toggle_help)
                     .chain()
                     .after(UiInput)
                     .in_set(crate::link::UsesGame),
@@ -304,7 +298,11 @@ fn order_keys(
     let mut by_owner: BTreeMap<u8, Vec<_>> = Default::default();
     for j in selection.structure_rows(&game) {
         let busy = s.upgrades()[j].is_some() || s.factories()[j].current.is_some();
-        let pick = if s.is_complete(j) { halt && busy } else { cancel };
+        let pick = if s.is_complete(j) {
+            halt && busy
+        } else {
+            cancel
+        };
         if pick {
             by_owner
                 .entry(s.owners()[j])
@@ -332,7 +330,12 @@ fn order_keys(
             at: mean(&at),
             count: units.len(),
         });
-        send(&mut game, &mut selection, player, CommandKind::Stop { units });
+        send(
+            &mut game,
+            &mut selection,
+            player,
+            CommandKind::Stop { units },
+        );
     }
     for (player, structures, at) in structure_cmds {
         events.write(OrderEvent {
@@ -651,7 +654,11 @@ mod tests {
         };
         assert_eq!(mine.len(), 3);
         let all: Vec<u64> = mine.iter().map(|m| m.0).collect();
-        assert_eq!(idle_engineers(&sim.view_for(0)), all, "the commander is left out");
+        assert_eq!(
+            idle_engineers(&sim.view_for(0)),
+            all,
+            "the commander is left out"
+        );
         // One builds, one walks away; the third stays idle.
         let site = first_site(&sim, base);
         cmd(

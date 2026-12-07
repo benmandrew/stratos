@@ -358,7 +358,9 @@ pub fn notice_text(
     let done: Vec<String> = notices
         .iter()
         .filter_map(|(n, _)| match n {
-            NoticeKind::StructureFinished(t) => Some(format!("{} finished", capitalised(t.def().name))),
+            NoticeKind::StructureFinished(t) => {
+                Some(format!("{} finished", capitalised(t.def().name)))
+            }
             NoticeKind::UpgradeDone(t) => Some(format!("Upgraded to {}", t.def().name)),
             NoticeKind::UnitReady(_) => None,
         })
@@ -388,7 +390,12 @@ pub fn notice_text(
 /// Whether a notice of `rank` may replace the status line's notice, set
 /// at `current`. Alerts always may; a lesser notice waits while an alert,
 /// or a notice from elsewhere such as a save, is fresh.
-fn may_replace(current: Option<Instant>, mine: Option<(Instant, u8)>, rank: u8, now: Instant) -> bool {
+fn may_replace(
+    current: Option<Instant>,
+    mine: Option<(Instant, u8)>,
+    rank: u8,
+    now: Instant,
+) -> bool {
     let Some(at) = current else {
         return true;
     };
@@ -508,7 +515,10 @@ mod tests {
         let (n, a) = t.update(
             0,
             &[structure(1, factory(), true, 100.0)],
-            &[unit(5, UnitTypeId::COMMANDER, 1000.0), unit(6, UnitTypeId::LIGHT_TANK, 50.0)],
+            &[
+                unit(5, UnitTypeId::COMMANDER, 1000.0),
+                unit(6, UnitTypeId::LIGHT_TANK, 50.0),
+            ],
         );
         assert!(n.is_empty() && a.is_empty());
     }
@@ -636,7 +646,10 @@ mod tests {
         assert_eq!(notice_text(&[], &[]), None);
         let (s, rank) = notice_text(&[tank], &[]).unwrap();
         assert_eq!(rank, 0);
-        assert!(s.ends_with(" ready") && s.starts_with(|c: char| c.is_uppercase()), "{s}");
+        assert!(
+            s.ends_with(" ready") && s.starts_with(|c: char| c.is_uppercase()),
+            "{s}"
+        );
         assert_eq!(notice_text(&[tank, tank], &[]).unwrap().0, "2 units ready");
         assert_eq!(notice_text(&[tank, done], &[]).unwrap().1, 1);
         let (s, rank) = notice_text(&[tank, done], &[(AlertKind::Base, at)]).unwrap();

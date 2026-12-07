@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sim::nav::cell_flags;
 use sim::{
-    CRUISE_ALTITUDE_M, Command, CommandKind, Heightmap, Layer, Overlap, Sim, StructureHandle, TICK_SECONDS,
-    UnitHandle, UnitTypeId, Vec2,
+    CRUISE_ALTITUDE_M, Command, CommandKind, Heightmap, Layer, Overlap, Sim, StructureHandle,
+    TICK_SECONDS, UnitHandle, UnitTypeId, Vec2,
 };
 
 /// Runs a log of (tick, player, kind) entries, numbering each player's
@@ -610,7 +610,10 @@ fn groups_pass_through_idle_friendly_units() {
         ("into a gap", (6, 5), true, centre, 0.7),
     ] {
         let (c, far) = cross(idle, gap, target);
-        println!("{name}: {c:?}, furthest {far:.0} m; open ground {} ticks", open.ticks);
+        println!(
+            "{name}: {c:?}, furthest {far:.0} m; open ground {} ticks",
+            open.ticks
+        );
         assert!(
             (c.ticks as f32) < open.ticks as f32 * bound,
             "{name}: {} ticks against {} on open ground",
@@ -618,6 +621,9 @@ fn groups_pass_through_idle_friendly_units() {
             open.ticks
         );
         assert!(far < 70.0, "{name}: a unit ended {far} m from the target");
-        assert!(c.mean < 0.02 && c.typical_worst < 0.2 && c.worst < 1.0, "{name}: {c:?}");
+        assert!(
+            c.mean < 0.02 && c.typical_worst < 0.2 && c.worst < 1.0,
+            "{name}: {c:?}"
+        );
     }
 }

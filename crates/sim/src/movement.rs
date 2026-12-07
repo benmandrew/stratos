@@ -497,7 +497,6 @@ impl Row<'_> {
         *self.mv = MoveState::IDLE;
         *self.order = Order::Move;
     }
-
 }
 
 /// Whether a land unit holds still to fight: it is engaged, under an order
