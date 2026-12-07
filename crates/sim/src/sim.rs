@@ -228,6 +228,17 @@ impl Sim {
     /// A simulation on a map with deposits, but nothing on it yet.
     pub fn with_map(seed: u64, heightmap: Arc<Heightmap>, map_info: Arc<MapInfo>) -> Self {
         let nav = NavGrid::new(&heightmap);
+        Self::with_map_and_nav(seed, heightmap, map_info, nav)
+    }
+
+    /// As [`with_map`](Self::with_map), with a navigation grid the caller
+    /// built or will replace.
+    pub(crate) fn with_map_and_nav(
+        seed: u64,
+        heightmap: Arc<Heightmap>,
+        map_info: Arc<MapInfo>,
+        nav: NavGrid,
+    ) -> Self {
         let spatial = SpatialGrid::new(heightmap.extent());
         let structure_grid = StructureGrid::new(heightmap.extent());
         let shield_grid = StructureGrid::new(heightmap.extent());

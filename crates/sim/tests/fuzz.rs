@@ -313,6 +313,18 @@ fn commands() -> impl Strategy<Value = Vec<Command>> {
     })
 }
 
+/// Runs `f` on a pool of one thread. A tick or load started outside any
+/// pool hands each parallel step to a worker and sleeps until it returns;
+/// this test runs thousands of small ones, and the test runner already
+/// fills every core.
+fn serial<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("thread pool")
+        .install(f)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -322,72 +334,75 @@ proptest! {
         cmds in commands(),
         reload_at in 0..TICKS,
     ) {
-        let map = Arc::new(Heightmap::generate_test_map(seed, MAP_SAMPLES, MAP_SAMPLES));
-        let mut a = Sim::with_map(seed, map.clone(), map_info());
-        let mut b = Sim::with_map(seed, map, map_info());
-        for c in &cmds {
-            a.insert_command(c.clone()).unwrap();
-            b.insert_command(c.clone()).unwrap();
-        }
+        serial(|| -> Result<(), TestCaseError> {
+            let map = Arc::new(Heightmap::generate_test_map(seed, MAP_SAMPLES, MAP_SAMPLES));
+            let mut a = Sim::with_map(seed, map.clone(), map_info());
+            let mut b = Sim::with_map(seed, map, map_info());
+            for c in &cmds {
+                a.insert_command(c.clone()).unwrap();
+                b.insert_command(c.clone()).unwrap();
+            }
 
-        for t in 0..TICKS {
-            if t == reload_at {
-                // The second run is saved and reloaded once; it keeps
-                // step all the same, and saves again byte for byte.
-                let bytes = b.save(&SaveInfo::default());
-                let (loaded, _) = Sim::load(&bytes, Some(&b))
-                    .map_err(|e| TestCaseError::fail(format!("tick {t}: load: {e}")))?;
-                prop_assert_eq!(loaded.state_hash(), b.state_hash());
-                prop_assert!(loaded.save(&SaveInfo::default()) == bytes, "re-save differs");
-                b = loaded;
+            for t in 0..TICKS {
+                if t == reload_at {
+                    // The second run is saved and reloaded once; it keeps
+                    // step all the same, and saves again byte for byte.
+                    let bytes = b.save(&SaveInfo::default());
+                    let (loaded, _) = Sim::load(&bytes, Some(&b))
+                        .map_err(|e| TestCaseError::fail(format!("tick {t}: load: {e}")))?;
+                    prop_assert_eq!(loaded.state_hash(), b.state_hash());
+                    prop_assert!(loaded.save(&SaveInfo::default()) == bytes, "re-save differs");
+                    b = loaded;
+                }
+                let hash = a.tick();
+                if let Err(e) = a.check_invariants() {
+                    return Err(TestCaseError::fail(format!("tick {}: {e}", a.current_tick() - 1)));
+                }
+                // A second run of the same log keeps step.
+                prop_assert_eq!(hash, b.tick());
+                // Views show only enemies in vision.
+                for p in 0..4u8 {
+                    let v = a.view_for(p);
+                    for x in v.enemy_units() {
+                        prop_assert!(v.sees(x.pos.xy()));
+                    }
+                    for b in v.blips() {
+                        prop_assert!(v.radar_covers(b.pos) && !v.sees(b.pos));
+                    }
+                }
             }
-            let hash = a.tick();
-            if let Err(e) = a.check_invariants() {
-                return Err(TestCaseError::fail(format!("tick {}: {e}", a.current_tick() - 1)));
-            }
-            // A second run of the same log keeps step.
-            prop_assert_eq!(hash, b.tick());
-            // Views show only enemies in vision.
+
+            // Every finite spawn of a known type applies, unless its player
+            // was defeated in an earlier tick, and every death leaves a wreck.
+            // Factories add units of their own.
+            let m = a.match_state();
+            let spawns = cmds
+                .iter()
+                .filter(|c| matches!(
+                    &c.kind,
+                    CommandKind::DebugSpawn { pos, unit_type }
+                        if pos.is_finite() && unit_type.get().is_some()
+                ))
+                .filter(|c| m.defeated_at(c.player).is_none_or(|d| d >= c.tick))
+                .count() as u64;
+            let stats = a.stats();
+            prop_assert_eq!(stats.spawned, spawns + stats.produced);
+            prop_assert_eq!(a.wrecks().len() as u64, stats.wrecks_created - stats.wrecks_removed);
+            prop_assert_eq!(
+                stats.wrecks_created + a.falls().len() as u64,
+                stats.died + stats.structures_destroyed
+            );
+            let carried = a.transports().passengers() as u64;
+            prop_assert_eq!(a.units().len() as u64 + carried, stats.spawned - stats.died);
+            prop_assert!(stats.structures_placed >= 4, "the box was placed");
+            // No player holds more than its stores allow, and nothing is
+            // negative.
             for p in 0..4u8 {
-                let v = a.view_for(p);
-                for x in v.enemy_units() {
-                    prop_assert!(v.sees(x.pos.xy()));
-                }
-                for b in v.blips() {
-                    prop_assert!(v.radar_covers(b.pos) && !v.sees(b.pos));
-                }
+                let e = a.economy().player(p).unwrap();
+                prop_assert!(e.mass >= 0.0 && e.mass <= e.mass_capacity);
+                prop_assert!(e.energy >= 0.0 && e.energy <= e.energy_capacity);
             }
-        }
-
-        // Every finite spawn of a known type applies, unless its player
-        // was defeated in an earlier tick, and every death leaves a wreck.
-        // Factories add units of their own.
-        let m = a.match_state();
-        let spawns = cmds
-            .iter()
-            .filter(|c| matches!(
-                &c.kind,
-                CommandKind::DebugSpawn { pos, unit_type }
-                    if pos.is_finite() && unit_type.get().is_some()
-            ))
-            .filter(|c| m.defeated_at(c.player).is_none_or(|d| d >= c.tick))
-            .count() as u64;
-        let stats = a.stats();
-        prop_assert_eq!(stats.spawned, spawns + stats.produced);
-        prop_assert_eq!(a.wrecks().len() as u64, stats.wrecks_created - stats.wrecks_removed);
-        prop_assert_eq!(
-            stats.wrecks_created + a.falls().len() as u64,
-            stats.died + stats.structures_destroyed
-        );
-        let carried = a.transports().passengers() as u64;
-        prop_assert_eq!(a.units().len() as u64 + carried, stats.spawned - stats.died);
-        prop_assert!(stats.structures_placed >= 4, "the box was placed");
-        // No player holds more than its stores allow, and nothing is
-        // negative.
-        for p in 0..4u8 {
-            let e = a.economy().player(p).unwrap();
-            prop_assert!(e.mass >= 0.0 && e.mass <= e.mass_capacity);
-            prop_assert!(e.energy >= 0.0 && e.energy <= e.energy_capacity);
-        }
+            Ok(())
+        })?;
     }
 }

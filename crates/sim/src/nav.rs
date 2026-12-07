@@ -265,6 +265,22 @@ pub struct NavGrid {
 }
 
 impl NavGrid {
+    /// A grid of no cells, for a load to replace once it knows the
+    /// structures; building one for the bare terrain first would double
+    /// the cost of a load.
+    pub(crate) fn placeholder() -> Self {
+        Self {
+            cols: 0,
+            rows: 0,
+            flags: Vec::new(),
+            clearance: Vec::new(),
+            scols: 0,
+            srows: 0,
+            sectors: Vec::new(),
+            portals: Default::default(),
+        }
+    }
+
     /// Builds the grid for a heightmap with no structures.
     pub fn new(map: &Heightmap) -> Self {
         Self::with_structures(map, &[])

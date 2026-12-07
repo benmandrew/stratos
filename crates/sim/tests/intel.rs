@@ -814,6 +814,18 @@ fn spawn_kind() -> impl Strategy<Value = CommandKind> {
     ]
 }
 
+/// Runs `f` on a pool of one thread. A tick or load started outside any
+/// pool hands each parallel step to a worker and sleeps until it returns;
+/// this test runs thousands of small ones, and the test runner already
+/// fills every core.
+fn serial<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("thread pool")
+        .install(f)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -828,65 +840,68 @@ proptest! {
             0..20,
         ),
     ) {
-        let map = Arc::new(Heightmap::flat(SAMPLES, SAMPLES));
-        let mut sim = Sim::with_map(seed, map, Arc::new(MapInfo::default()));
-        for (seq, (player, kind)) in spawns.into_iter().enumerate() {
-            sim.insert_command(Command { tick: 0, player, seq: seq as u32, kind }).unwrap();
-        }
-        for (seq, (tick, player, x, y, how)) in moves.into_iter().enumerate() {
-            // Every unit the player may have: handles of low slots.
-            let units: Vec<_> = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
-            let kind = match how {
-                0 | 1 => CommandKind::AttackMove { units, target: p(x, y) },
-                // Patrols, and guards of whatever unit is in a slot.
-                2 => CommandKind::Waypoint {
-                    units,
-                    target: p(x, y),
-                    kind: WaypointKind::Patrol,
-                    queue: false,
-                    facing: None,
-                },
-                // Board whatever unit is in a slot, if a transport, and
-                // set down later.
-                4 => {
-                    let transport = units[x as usize % 40];
-                    CommandKind::Load { units, transport, queue: false }
-                }
-                5 => CommandKind::Unload { transports: units, pos: p(x, y), queue: true },
-                _ => {
-                    let target = Target::Unit(units[x as usize % 40]);
-                    CommandKind::Guard { units, target }
-                }
-            };
-            sim.insert_command(Command { tick, player, seq: seq as u32, kind }).unwrap();
-        }
-        for _ in 0..80 {
-            // Now and then each player sends its units at its first blip.
-            let now = sim.current_tick();
-            if now.is_multiple_of(10) {
-                for me in 0..3u8 {
-                    if let Some(b) = sim.view_for(me).blips().first() {
-                        let units = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
-                        let kind = CommandKind::AttackBlip { units, blip: b.key };
-                        let seq = 1_000 + u32::from(me);
-                        sim.insert_command(Command { tick: now, player: me, seq, kind }).unwrap();
+        serial(|| -> Result<(), TestCaseError> {
+            let map = Arc::new(Heightmap::flat(SAMPLES, SAMPLES));
+            let mut sim = Sim::with_map(seed, map, Arc::new(MapInfo::default()));
+            for (seq, (player, kind)) in spawns.into_iter().enumerate() {
+                sim.insert_command(Command { tick: 0, player, seq: seq as u32, kind }).unwrap();
+            }
+            for (seq, (tick, player, x, y, how)) in moves.into_iter().enumerate() {
+                // Every unit the player may have: handles of low slots.
+                let units: Vec<_> = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
+                let kind = match how {
+                    0 | 1 => CommandKind::AttackMove { units, target: p(x, y) },
+                    // Patrols, and guards of whatever unit is in a slot.
+                    2 => CommandKind::Waypoint {
+                        units,
+                        target: p(x, y),
+                        kind: WaypointKind::Patrol,
+                        queue: false,
+                        facing: None,
+                    },
+                    // Board whatever unit is in a slot, if a transport, and
+                    // set down later.
+                    4 => {
+                        let transport = units[x as usize % 40];
+                        CommandKind::Load { units, transport, queue: false }
+                    }
+                    5 => CommandKind::Unload { transports: units, pos: p(x, y), queue: true },
+                    _ => {
+                        let target = Target::Unit(units[x as usize % 40]);
+                        CommandKind::Guard { units, target }
+                    }
+                };
+                sim.insert_command(Command { tick, player, seq: seq as u32, kind }).unwrap();
+            }
+            for _ in 0..80 {
+                // Now and then each player sends its units at its first blip.
+                let now = sim.current_tick();
+                if now.is_multiple_of(10) {
+                    for me in 0..3u8 {
+                        if let Some(b) = sim.view_for(me).blips().first() {
+                            let units = (0..40).map(|index| UnitHandle { index, generation: 0 }).collect();
+                            let kind = CommandKind::AttackBlip { units, blip: b.key };
+                            let seq = 1_000 + u32::from(me);
+                            sim.insert_command(Command { tick: now, player: me, seq, kind }).unwrap();
+                        }
                     }
                 }
-            }
-            let rebuild = sim.current_tick().is_multiple_of(INTEL_PERIOD);
-            let expect: Vec<_> = if rebuild {
-                (0..3).map(|me| naive_grid(&sim, me)).collect()
-            } else {
-                Vec::new()
-            };
-            sim.tick();
-            prop_assert!(sim.check_invariants().is_ok());
-            for me in 0..3u8 {
-                if rebuild && let Some(cells) = sim.intel().cells(me) {
-                    prop_assert_eq!(cells, &expect[usize::from(me)][..], "player {}", me);
+                let rebuild = sim.current_tick().is_multiple_of(INTEL_PERIOD);
+                let expect: Vec<_> = if rebuild {
+                    (0..3).map(|me| naive_grid(&sim, me)).collect()
+                } else {
+                    Vec::new()
+                };
+                sim.tick();
+                prop_assert!(sim.check_invariants().is_ok());
+                for me in 0..3u8 {
+                    if rebuild && let Some(cells) = sim.intel().cells(me) {
+                        prop_assert_eq!(cells, &expect[usize::from(me)][..], "player {}", me);
+                    }
+                    check_view(&sim, me)?;
                 }
-                check_view(&sim, me)?;
             }
-        }
+            Ok(())
+        })?;
     }
 }

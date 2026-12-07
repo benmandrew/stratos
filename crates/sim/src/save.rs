@@ -428,7 +428,9 @@ impl Sim {
         let map_info = MapInfo::get(&mut r)?;
         let (heightmap, map_info) = rebuild_map(map_spec, raw, digest, map_info, reuse)?;
 
-        let mut sim = Sim::with_map(seed, heightmap, map_info);
+        // The navigation grid is built once the structures are read and
+        // checked.
+        let mut sim = Sim::with_map_and_nav(seed, heightmap, map_info, NavGrid::placeholder());
         sim.map_spec = map_spec;
         sim.tick = tick;
         sim.next_entity_id = r.u64()?;
@@ -1482,71 +1484,73 @@ mod tests {
 
     #[test]
     fn bad_files_are_refused() {
-        let sim = small_match(100);
-        let bytes = sim.save(&SaveInfo::default());
-        let load = |b: &[u8]| Sim::load(b, Some(&sim));
-        assert!(load(&bytes).is_ok());
-        assert!(matches!(load(b"STRGRPLY"), Err(LoadError::NotASave)));
-        assert!(matches!(load(&[]), Err(LoadError::NotASave)));
-        // Truncated anywhere.
-        for n in [
-            8,
-            12,
-            19,
-            20,
-            27,
-            28,
-            29,
-            bytes.len() / 2,
-            bytes.len() - 9,
-            bytes.len() - 1,
-        ] {
-            let e = load(&bytes[..n]).unwrap_err();
-            assert!(matches!(e, LoadError::Truncated), "{n}: {e}");
-        }
-        // Another version.
-        let mut v = bytes.clone();
-        v[8..12].copy_from_slice(&(SAVE_VERSION + 1).to_le_bytes());
-        assert!(matches!(
-            load(&v),
-            Err(LoadError::Version { found, expected }) if found == SAVE_VERSION + 1
-                && expected == SAVE_VERSION
-        ));
-        // Another balance fingerprint.
-        let mut f = bytes.clone();
-        f[12] ^= 1;
-        assert!(matches!(
-            load(&f),
-            Err(LoadError::Fingerprint { found, expected }) if found == balance_fingerprint() ^ 1
-                && expected == balance_fingerprint()
-        ));
-        // Any flipped byte in the body or checksum.
-        for k in (HEADER_LEN..bytes.len()).step_by(41) {
-            let mut c = bytes.clone();
-            c[k] ^= 0x5A;
-            assert!(matches!(load(&c), Err(LoadError::Checksum)), "byte {k}");
-        }
-        // Flipped bytes behind a valid checksum are refused by decoding,
-        // validation or the hash, and never panic.
-        let body = &bytes[HEADER_LEN..bytes.len() - 8];
-        let mut refused = 0;
-        let mut tried = 0;
-        for k in (0..body.len()).step_by(13) {
-            let mut c = body.to_vec();
-            c[k] ^= 0xFF;
-            tried += 1;
-            if load(&reframe(&c)).is_err() {
-                refused += 1;
+        serial(|| {
+            let sim = small_match(100);
+            let bytes = sim.save(&SaveInfo::default());
+            let load = |b: &[u8]| Sim::load(b, Some(&sim));
+            assert!(load(&bytes).is_ok());
+            assert!(matches!(load(b"STRGRPLY"), Err(LoadError::NotASave)));
+            assert!(matches!(load(&[]), Err(LoadError::NotASave)));
+            // Truncated anywhere.
+            for n in [
+                8,
+                12,
+                19,
+                20,
+                27,
+                28,
+                29,
+                bytes.len() / 2,
+                bytes.len() - 9,
+                bytes.len() - 1,
+            ] {
+                let e = load(&bytes[..n]).unwrap_err();
+                assert!(matches!(e, LoadError::Truncated), "{n}: {e}");
             }
-        }
-        // Only the label, controllers, queued events and pending commands
-        // lie outside the hash.
-        assert!(refused * 100 >= tried * 95, "{refused} of {tried}");
-        // A tampered state with a fixed-up checksum fails the hash check.
-        let mut c = body.to_vec();
-        let at = c.len() - 200;
-        c[at] ^= 1;
-        assert!(load(&reframe(&c)).is_err());
+            // Another version.
+            let mut v = bytes.clone();
+            v[8..12].copy_from_slice(&(SAVE_VERSION + 1).to_le_bytes());
+            assert!(matches!(
+                load(&v),
+                Err(LoadError::Version { found, expected }) if found == SAVE_VERSION + 1
+                    && expected == SAVE_VERSION
+            ));
+            // Another balance fingerprint.
+            let mut f = bytes.clone();
+            f[12] ^= 1;
+            assert!(matches!(
+                load(&f),
+                Err(LoadError::Fingerprint { found, expected }) if found == balance_fingerprint() ^ 1
+                    && expected == balance_fingerprint()
+            ));
+            // Any flipped byte in the body or checksum.
+            for k in (HEADER_LEN..bytes.len()).step_by(41) {
+                let mut c = bytes.clone();
+                c[k] ^= 0x5A;
+                assert!(matches!(load(&c), Err(LoadError::Checksum)), "byte {k}");
+            }
+            // Flipped bytes behind a valid checksum are refused by decoding,
+            // validation or the hash, and never panic.
+            let body = &bytes[HEADER_LEN..bytes.len() - 8];
+            let mut refused = 0;
+            let mut tried = 0;
+            for k in (0..body.len()).step_by(13) {
+                let mut c = body.to_vec();
+                c[k] ^= 0xFF;
+                tried += 1;
+                if load(&reframe(&c)).is_err() {
+                    refused += 1;
+                }
+            }
+            // Only the label, controllers, queued events and pending commands
+            // lie outside the hash.
+            assert!(refused * 100 >= tried * 95, "{refused} of {tried}");
+            // A tampered state with a fixed-up checksum fails the hash check.
+            let mut c = body.to_vec();
+            let at = c.len() - 200;
+            c[at] ^= 1;
+            assert!(load(&reframe(&c)).is_err());
+        });
     }
 
     /// Changes `body` in 1 to 4 places, each a flipped byte, a byte set to
@@ -1572,6 +1576,18 @@ mod tests {
             let end = (at + 4).min(body.len());
             body[at..end].copy_from_slice(&word.to_le_bytes()[..end - at]);
         }
+    }
+
+    /// Runs `f` on a pool of one thread. A tick or load started outside
+    /// any pool hands each parallel step to a worker and sleeps until it
+    /// returns; these tests run thousands of small ones, and the test
+    /// runner already fills every core.
+    fn serial<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("thread pool")
+            .install(f)
     }
 
     /// Runs `f` and reports whether it panicked, without printing the
@@ -1618,91 +1634,95 @@ mod tests {
     /// without panicking.
     #[test]
     fn mutated_saves_never_panic() {
-        let info = SaveInfo {
-            label: "mutated".into(),
-            controllers: vec![Controller::Human, Controller::Ai { level: 1 }],
-            client: vec![1, 2, 3, 4],
-        };
-        let (sim, files) = mutation_inputs(&info);
-        let mut failed = Vec::new();
-        let (mut loaded, mut refused) = (0, 0);
-        for seed in 0..3_000u64 {
-            let file = &files[(seed % files.len() as u64) as usize];
-            let mut body = file[HEADER_LEN..file.len() - 8].to_vec();
-            mutate(&mut body, seed);
-            let crafted = reframe(&body);
-            let reuse = (seed % 3 != 0).then_some(&sim);
-            let mut ok = false;
-            if panics(|| {
-                if let Ok((mut s, _)) = Sim::load_with(&crafted, reuse, false) {
-                    ok = true;
-                    for _ in 0..5 {
-                        s.tick();
+        serial(|| {
+            let info = SaveInfo {
+                label: "mutated".into(),
+                controllers: vec![Controller::Human, Controller::Ai { level: 1 }],
+                client: vec![1, 2, 3, 4],
+            };
+            let (sim, files) = mutation_inputs(&info);
+            let mut failed = Vec::new();
+            let (mut loaded, mut refused) = (0, 0);
+            for seed in 0..3_000u64 {
+                let file = &files[(seed % files.len() as u64) as usize];
+                let mut body = file[HEADER_LEN..file.len() - 8].to_vec();
+                mutate(&mut body, seed);
+                let crafted = reframe(&body);
+                let reuse = (seed % 3 != 0).then_some(&sim);
+                let mut ok = false;
+                if panics(|| {
+                    if let Ok((mut s, _)) = Sim::load_with(&crafted, reuse, false) {
+                        ok = true;
+                        for _ in 0..5 {
+                            s.tick();
+                        }
+                        s.save(&info);
                     }
-                    s.save(&info);
+                }) {
+                    failed.push(seed);
+                } else if ok {
+                    loaded += 1;
+                } else {
+                    refused += 1;
                 }
-            }) {
-                failed.push(seed);
-            } else if ok {
-                loaded += 1;
-            } else {
-                refused += 1;
             }
-        }
-        assert!(failed.is_empty(), "seeds that panicked: {failed:?}");
-        assert!(loaded > 100 && refused > 1_000, "{loaded} {refused}");
+            assert!(failed.is_empty(), "seeds that panicked: {failed:?}");
+            assert!(loaded > 100 && refused > 1_000, "{loaded} {refused}");
+        });
     }
 
     /// Mutated replays with a recomputed checksum are refused or play,
     /// seek and run to the end without panicking.
     #[test]
     fn mutated_replays_never_panic() {
-        use crate::replay::{Playback, REPLAY_MAGIC, REPLAY_VERSION, Recorder, Replay};
-        let mut sim = small_match(0);
-        for _ in 0..60 {
-            sim.tick();
-        }
-        let mut rec = Recorder::new(&sim, &SaveInfo::default());
-        for _ in 0..120 {
-            let h = sim.tick();
-            rec.record(&sim, h);
-        }
-        let bytes = rec.replay(&sim).to_bytes();
-        let body = &bytes[HEADER_LEN..bytes.len() - 8];
-        // Mutate past the starting save, which `mutated_saves_never_panic`
-        // covers.
-        let start_len = 4 + u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
-        let mut failed = Vec::new();
-        let mut played = 0;
-        for seed in 0..600u64 {
-            let mut b = body.to_vec();
-            if seed % 4 == 0 {
-                mutate(&mut b, seed);
-            } else {
-                mutate(&mut b[start_len - 4..], seed);
+        serial(|| {
+            use crate::replay::{Playback, REPLAY_MAGIC, REPLAY_VERSION, Recorder, Replay};
+            let mut sim = small_match(0);
+            for _ in 0..60 {
+                sim.tick();
             }
-            let crafted = frame(REPLAY_MAGIC, REPLAY_VERSION, &b);
-            if panics(|| {
-                let Ok(r) = Replay::from_bytes(&crafted) else {
-                    return;
-                };
-                let (start, end) = (r.start_tick, r.end_tick);
-                let Ok(mut p) = Playback::with_snapshots(r, 40) else {
-                    return;
-                };
-                played += 1;
-                for _ in 0..50 {
-                    p.step();
+            let mut rec = Recorder::new(&sim, &SaveInfo::default());
+            for _ in 0..120 {
+                let h = sim.tick();
+                rec.record(&sim, h);
+            }
+            let bytes = rec.replay(&sim).to_bytes();
+            let body = &bytes[HEADER_LEN..bytes.len() - 8];
+            // Mutate past the starting save, which `mutated_saves_never_panic`
+            // covers.
+            let start_len = 4 + u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+            let mut failed = Vec::new();
+            let mut played = 0;
+            for seed in 0..600u64 {
+                let mut b = body.to_vec();
+                if seed % 4 == 0 {
+                    mutate(&mut b, seed);
+                } else {
+                    mutate(&mut b[start_len - 4..], seed);
                 }
-                let _ = p.seek(start + (end - start) / 3);
-                let _ = p.seek(start);
-                p.run_to_end();
-            }) {
-                failed.push(seed);
+                let crafted = frame(REPLAY_MAGIC, REPLAY_VERSION, &b);
+                if panics(|| {
+                    let Ok(r) = Replay::from_bytes(&crafted) else {
+                        return;
+                    };
+                    let (start, end) = (r.start_tick, r.end_tick);
+                    let Ok(mut p) = Playback::with_snapshots(r, 40) else {
+                        return;
+                    };
+                    played += 1;
+                    for _ in 0..50 {
+                        p.step();
+                    }
+                    let _ = p.seek(start + (end - start) / 3);
+                    let _ = p.seek(start);
+                    p.run_to_end();
+                }) {
+                    failed.push(seed);
+                }
             }
-        }
-        assert!(failed.is_empty(), "seeds that panicked: {failed:?}");
-        assert!(played > 100, "{played}");
+            assert!(failed.is_empty(), "seeds that panicked: {failed:?}");
+            assert!(played > 100, "{played}");
+        });
     }
 
     #[test]
