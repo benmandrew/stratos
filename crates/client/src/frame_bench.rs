@@ -171,11 +171,12 @@ fn measure(
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     let n = sorted.len();
     let report = format!(
-        "frame bench (simulation {}): {n} frames, {} units, {} instances, mean {:.2} ms ({:.0} fps), median {:.2} ms, \
+        "frame bench (simulation {}): {n} frames, {} units, {} instances, {} lines, mean {:.2} ms ({:.0} fps), median {:.2} ms, \
          p95 {:.2} ms, worst {:.2} ms",
         if bench.live { "running" } else { "paused" },
         frame.units.len(),
         batches.instance_count(),
+        batches.line_count(),
         ms(total / n as u32),
         n as f64 / total.as_secs_f64(),
         ms(sorted[n / 2]),

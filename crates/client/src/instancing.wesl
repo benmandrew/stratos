@@ -1,4 +1,4 @@
-// Instanced units: see instancing.rs.
+// Instanced units and lines: see instancing.rs.
 //
 // Each instance carries its previous and current position and heading,
 // and for turrets a pivot and turret yaw. The vertex stage interpolates
@@ -202,4 +202,103 @@ fn icon_fragment(in: IconOutput) -> @location(0) vec4<f32> {
     var pbr = material_input(in.position, in.world_position);
     pbr.material.base_color = vec4(in.colour, 1.0);
     return main_pass_post_lighting_processing(pbr, pbr.material.base_color);
+}
+
+// Lines, as Bevy's gizmo lines draw them: each instance is a segment
+// from anchor + a to anchor + b, the anchor interpolated by
+// globals.fraction, widened on screen to its width in physical pixels.
+// The mesh is a quad from 0 to 1 along x (start to end) and from -0.5 to
+// 0.5 along y (across).
+
+const LINE_SCREEN: u32 = 1u;
+const LINE_ON_TOP: u32 = 2u;
+const EPSILON: f32 = 4.88e-04;
+
+struct LineVertex {
+    @location(0) position: vec3<f32>,
+    // Previous anchor and width, current anchor, flags, offsets and their
+    // sRGB colours.
+    @location(8) prev: vec4<f32>,
+    @location(9) cur: vec3<f32>,
+    @location(10) flags: u32,
+    @location(11) a: vec3<f32>,
+    @location(12) colour_a: vec4<f32>,
+    @location(13) b: vec3<f32>,
+    @location(14) colour_b: vec4<f32>,
+}
+
+struct LineOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) colour: vec4<f32>,
+}
+
+fn srgb_to_linear(c: vec4<f32>) -> vec4<f32> {
+    let lo = c.rgb / 12.92;
+    let hi = pow((c.rgb + 0.055) / 1.055, vec3(2.4));
+    return vec4(select(hi, lo, c.rgb <= vec3(0.04045)), c.a);
+}
+
+// An offset from the anchor: in world axes, or with SCREEN along the
+// camera's right and world up.
+fn line_offset(o: vec3<f32>, screen: bool) -> vec3<f32> {
+    if screen {
+        return view.world_from_view[0].xyz * o.x + vec3(0.0, o.y, 0.0);
+    }
+    return o;
+}
+
+// Moves a towards b onto the near plane if a is behind it and b is not,
+// as Bevy's gizmo lines do.
+fn clip_near_plane(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    if a.z > a.w && b.z <= b.w {
+        let distance_a = a.z - a.w;
+        let distance_b = b.z - b.w;
+        let t = distance_a / (distance_a - distance_b) + EPSILON;
+        return mix(a, b, t);
+    }
+    return a;
+}
+
+@vertex
+fn line_vertex(v: LineVertex) -> LineOutput {
+    let anchor = mix(v.prev.xyz, v.cur, globals.fraction);
+    let screen = (v.flags & LINE_SCREEN) != 0u;
+    var clip_a = view.clip_from_world * vec4(anchor + line_offset(v.a, screen), 1.0);
+    var clip_b = view.clip_from_world * vec4(anchor + line_offset(v.b, screen), 1.0);
+    clip_a = clip_near_plane(clip_a, clip_b);
+    clip_b = clip_near_plane(clip_b, clip_a);
+    let t = v.position.x;
+    let clip = mix(clip_a, clip_b, t);
+
+    let resolution = view.viewport.zw;
+    let screen_a = resolution * (0.5 * clip_a.xy / clip_a.w + 0.5);
+    let screen_b = resolution * (0.5 * clip_b.xy / clip_b.w + 0.5);
+    let d = screen_b - screen_a;
+    let len = length(d);
+    let along = select(vec2(1.0, 0.0), d / len, len > 1e-6);
+    let across = vec2(-along.y, along.x);
+
+    var colour = mix(srgb_to_linear(v.colour_a), srgb_to_linear(v.colour_b), t);
+    var width = v.prev.w;
+    // Thinner than a pixel: a pixel wide and fainter.
+    if width > 0.0 && width < 1.0 {
+        colour.a *= width;
+        width = 1.0;
+    }
+    let p = mix(screen_a, screen_b, t) + across * (width * v.position.y);
+    var depth = clip.z;
+    if (v.flags & LINE_ON_TOP) != 0u {
+        // Just behind the near plane.
+        depth = clip.w - EPSILON * clip.z;
+    }
+
+    var out: LineOutput;
+    out.position = vec4(clip.w * ((2.0 * p) / resolution - 1.0), depth, clip.w);
+    out.colour = colour;
+    return out;
+}
+
+@fragment
+fn line_fragment(in: LineOutput) -> @location(0) vec4<f32> {
+    return in.colour;
 }

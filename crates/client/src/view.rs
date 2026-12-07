@@ -95,7 +95,6 @@ impl Plugin for ViewPlugin {
                 Update,
                 (
                     (fill_unit_batches, set_fraction),
-                    draw_altitude,
                     draw_falls,
                     (
                         (
@@ -640,33 +639,6 @@ fn aim_structure_turrets(
             view.yaw = turn(view.yaw, want, step);
             transform.rotation = Quat::from_rotation_y(view.yaw);
         }
-    }
-}
-
-/// In close view, a faint line from each aircraft down to the ground, so
-/// its height reads at a glance.
-fn draw_altitude(
-    frame: Res<Frame>,
-    fixed: Res<Time<Fixed>>,
-    rts: Res<RtsCamera>,
-    mut gizmos: Gizmos,
-) {
-    if rts.is_strategic() {
-        return;
-    }
-    let Some(map) = &frame.heightmap else {
-        return;
-    };
-    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let units = &frame.units;
-    for i in 0..units.len() {
-        if !units.is_air(i) || !units.shown[i] {
-            continue;
-        }
-        let p = units.drawn(i, f);
-        let ground = map.sample(crate::to_ground(p));
-        let colour = player_colour(units.owners[i]).with_alpha(0.35);
-        gizmos.line(p, Vec3::new(p.x, ground, p.z), colour);
     }
 }
 

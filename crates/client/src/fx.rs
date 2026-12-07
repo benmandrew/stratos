@@ -1,5 +1,6 @@
-//! Combat effects. Gizmos draw projectiles as short tracers, beams, and
-//! health bars over damaged and selected units. Particles from capped
+//! Combat effects. Instanced lines (see [`lines`]) draw projectiles as
+//! short tracers, beams, and health bars over damaged and selected units.
+//! Particles from capped
 //! pools (see [`particles`]) draw muzzle flashes where shots leave, an
 //! explosion sized by the blast radius where each blast lands and where
 //! each unit or structure dies, with a ring of dust out to the blast
@@ -14,24 +15,20 @@
 //! player's eyes, only effects in that player's vision show, and the
 //! player's own shots.
 
+mod lines;
 mod particles;
 
-use bevy::gizmos::config::{GizmoConfig, GizmoLineConfig};
 use bevy::prelude::*;
 use sim::WeaponKind;
 use sim::projectiles::{WeaponRef, lifetime_ticks};
 
 use crate::camera::RtsCamera;
-use crate::frame::Frame;
 use crate::intel::Viewpoint;
-use crate::select::Selection;
 use crate::view::PLAYER_COLOURS;
 use crate::{Game, to_ground, to_world};
 
 use particles::{Particle, Particles, ParticlesPlugin, Pool};
 
-/// Health bars show when the camera is closer than this, in metres.
-const HEALTH_BAR_DIST: f32 = 1_500.0;
 /// Particle effects start only within this multiple of the camera's
 /// distance from the eye.
 const FX_REACH: f32 = 2.5;
@@ -57,54 +54,16 @@ pub struct FxPlugin;
 
 impl Plugin for FxPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_gizmo_config(
-            BarGizmos,
-            GizmoConfig {
-                line: GizmoLineConfig {
-                    width: 4.0,
-                    ..default()
-                },
-                depth_bias: -1.0,
-                ..default()
-            },
-        )
-        .insert_gizmo_config(
-            FxGizmos,
-            GizmoConfig {
-                line: GizmoLineConfig {
-                    width: 2.5,
-                    ..default()
-                },
-                ..default()
-            },
-        )
-        .add_plugins(ParticlesPlugin)
-        .init_resource::<FxState>()
-        .add_systems(
-            FixedUpdate,
-            emit_effects
-                .in_set(crate::link::TickWindow::Read)
-                .after(crate::frame::Snapshot),
-        )
-        .add_systems(
-            Update,
-            (
-                draw_projectiles,
-                draw_long_shells,
-                draw_beams,
-                draw_health_bars,
-            ),
-        );
+        app.add_plugins((ParticlesPlugin, lines::LinesPlugin))
+            .init_resource::<FxState>()
+            .add_systems(
+                FixedUpdate,
+                emit_effects
+                    .in_set(crate::link::TickWindow::Read)
+                    .after(crate::frame::Snapshot),
+            );
     }
 }
-
-/// Thick lines for health bars, drawn over everything.
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct BarGizmos;
-
-/// Tracers and beams.
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct FxGizmos;
 
 /// A projectile as it was after the last tick seen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -727,132 +686,6 @@ fn trail_puff(fx: &mut Particles, rng: &mut Rng, now: f32, at: Vec3, radius: f32
 fn fx_colour(owner: u8) -> Color {
     PLAYER_COLOURS[usize::from(owner).min(PLAYER_COLOURS.len() - 1)]
         .mix(&Color::srgb(1.0, 0.95, 0.6), 0.6)
-}
-
-/// Each projectile as a short line behind its interpolated position:
-/// long and thin for fast shots, short for shells and bombs.
-fn draw_projectiles(
-    frame: Res<Frame>,
-    fixed: Res<Time<Fixed>>,
-    rts: Res<RtsCamera>,
-    mut gizmos: Gizmos<FxGizmos>,
-) {
-    if rts.is_strategic() {
-        return;
-    }
-    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    for shot in frame.shots.iter().filter(|s| !s.long) {
-        let at = shot.prev.lerp(shot.cur, f);
-        let dir = shot.dir;
-        let (len, colour) = match shot.kind {
-            WeaponKind::Direct => (12.0, fx_colour(shot.owner)),
-            WeaponKind::Ballistic => (6.0, Color::srgb(1.0, 0.7, 0.3)),
-            WeaponKind::Homing { .. } => (5.0, Color::WHITE),
-            WeaponKind::Bomb => (3.0, Color::srgb(0.2, 0.2, 0.2)),
-            WeaponKind::Instant { .. } => continue,
-        };
-        gizmos.line(at - dir * len, at, colour);
-        if let WeaponKind::Homing { .. } = shot.kind {
-            // A fading smoke trail.
-            gizmos.line_gradient(
-                at - dir * 30.0,
-                at - dir * len,
-                Color::srgba(0.8, 0.8, 0.8, 0.0),
-                Color::srgba(0.8, 0.8, 0.8, 0.6),
-            );
-        }
-    }
-}
-
-/// Long-range shells at every zoom: a bright head and a trail behind it
-/// along the arc, both sized with the camera's distance so they stay
-/// visible from the strategic view.
-fn draw_long_shells(
-    frame: Res<Frame>,
-    fixed: Res<Time<Fixed>>,
-    rts: Res<RtsCamera>,
-    mut gizmos: Gizmos<FxGizmos>,
-) {
-    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let trail = (0.06 * rts.dist).max(120.0);
-    let head = (0.004 * rts.dist).max(3.0);
-    for shot in frame.shots.iter().filter(|s| s.long) {
-        let at = shot.prev.lerp(shot.cur, f);
-        let glow = Color::srgb(1.0, 0.55, 0.15);
-        gizmos.line_gradient(
-            at - shot.dir * trail,
-            at,
-            glow.with_alpha(0.0),
-            glow.with_alpha(0.9),
-        );
-        gizmos.sphere(
-            Isometry3d::from_translation(at),
-            head,
-            Color::srgb(1.0, 0.9, 0.6),
-        );
-    }
-}
-
-/// Beams fired this tick, from the muzzle to what they hit.
-fn draw_beams(frame: Res<Frame>, rts: Res<RtsCamera>, mut gizmos: Gizmos<FxGizmos>) {
-    if rts.is_strategic() {
-        return;
-    }
-    for b in &frame.beams {
-        let colour = PLAYER_COLOURS[usize::from(b.owner).min(PLAYER_COLOURS.len() - 1)]
-            .mix(&Color::srgb(0.6, 1.0, 1.0), 0.7);
-        gizmos.line(b.from, b.to, colour);
-    }
-}
-
-/// In close view, a bar over each damaged or selected unit: its health,
-/// green when whole, through yellow to red.
-fn draw_health_bars(
-    frame: Res<Frame>,
-    fixed: Res<Time<Fixed>>,
-    rts: Res<RtsCamera>,
-    selection: Res<Selection>,
-    camera: Single<&Transform, With<Camera>>,
-    mut gizmos: Gizmos<BarGizmos>,
-) {
-    if rts.dist > HEALTH_BAR_DIST {
-        return;
-    }
-    let f = fixed.overstep_fraction().clamp(0.0, 1.0);
-    let units = &frame.units;
-    let right = camera.rotation * Vec3::X;
-    let eye = camera.translation;
-    let reach2 = (rts.dist * 2.5).powi(2);
-    for i in 0..units.len() {
-        let t = units.types[i].def();
-        let health = units.health[i];
-        if health >= t.health && !selection.ids.contains(&units.ids[i]) {
-            continue;
-        }
-        if !units.shown[i] {
-            continue;
-        }
-        let p = units.drawn(i, f);
-        if p.distance_squared(eye) > reach2 {
-            continue;
-        }
-        let frac = (health / t.health).clamp(0.0, 1.0);
-        let width = (t.radius * 3.0).clamp(10.0, 36.0);
-        let above = p + Vec3::Y * (t.radius * 1.2 + 4.0);
-        let left = above - right * (width * 0.5);
-        let colour = if frac > 0.5 {
-            Color::srgb(2.0 * (1.0 - frac), 0.9, 0.1)
-        } else {
-            Color::srgb(1.0, 1.8 * frac, 0.1)
-        };
-        let split = left + right * (width * frac);
-        gizmos.line(left, split, colour);
-        gizmos.line(
-            split,
-            left + right * width,
-            Color::srgba(0.0, 0.0, 0.0, 0.7),
-        );
-    }
 }
 
 #[cfg(test)]

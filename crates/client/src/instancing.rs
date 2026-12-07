@@ -27,10 +27,20 @@
 //! positions and colours, in the XY plane, 1 unit tall for `px` pixels,
 //! with +Z towards the camera.
 //!
-//! Batches are drawn in the `Transparent3d` phase, opaque with depth
-//! writes, sorted before every truly transparent item, so shields and
-//! smoke still blend over them. The GPU draws every instance; there is no
-//! frustum culling. The camera needs no special components.
+//! Line batches draw thin lines as Bevy's gizmo lines do, without gizmos:
+//! each [`Line`] instance is a segment between two points offset from an
+//! anchor that moves from its previous to its current position, widened
+//! in the vertex shader to a constant width in pixels and blended over
+//! what is behind it. Tracers, beams, health bars and the lines down from
+//! aircraft are line batches (see `fx/lines.rs`). A line batch draws the
+//! [`LineMesh`].
+//!
+//! Batches are drawn in the `Transparent3d` phase, models and icons
+//! opaque with depth writes, sorted before every truly transparent item,
+//! so shields and smoke still blend over them. Line batches follow them,
+//! blended, and write depth as gizmo lines do. The GPU draws every
+//! instance; there is no frustum culling. The camera needs no special
+//! components.
 
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d};
@@ -89,9 +99,22 @@ pub struct InstanceBatches {
 }
 
 impl InstanceBatches {
-    /// Instances in every batch.
+    /// Instances in every model and icon batch.
     pub fn instance_count(&self) -> usize {
-        self.batches.iter().map(|b| b.instances.len()).sum()
+        self.count(|k| k != BatchKind::Line)
+    }
+
+    /// Lines in every line batch.
+    pub fn line_count(&self) -> usize {
+        self.count(|k| k == BatchKind::Line)
+    }
+
+    fn count(&self, of: impl Fn(BatchKind) -> bool) -> usize {
+        self.batches
+            .iter()
+            .filter(|b| of(b.kind))
+            .map(|b| b.instances.len())
+            .sum()
     }
 }
 
@@ -126,6 +149,9 @@ pub enum BatchKind {
     /// instance's `scale`), lifted towards the eye by 3 times its size so
     /// hills do not clip it.
     Icon { px: f32 },
+    /// Line segments: each instance is a [`Line`], and the mesh is the
+    /// [`LineMesh`].
+    Line,
 }
 
 /// One instance, as the vertex shader reads it: 64 bytes.
@@ -187,6 +213,126 @@ impl Instance {
     }
 }
 
+/// One line segment, as the line shader reads it: 64 bytes, the size of
+/// an [`Instance`], so that line batches share the instance buffers.
+/// Convert it with `Instance::from`.
+///
+/// The segment runs from `anchor + a` to `anchor + b`, where the anchor
+/// moves from `prev` to `cur` through the tick. With [`Line::SCREEN`],
+/// the offsets' x is along the camera's right and their y is up, so a bar
+/// stays square to the screen. Colours are sRGB with linear alpha, and
+/// blend from the start to the end.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Line {
+    /// The anchor at the previous tick, and the width in physical pixels.
+    pub prev: Vec3,
+    pub width: f32,
+    /// The anchor at the current tick, and [`Line::SCREEN`] and
+    /// [`Line::ON_TOP`] flags.
+    pub cur: Vec3,
+    pub flags: u32,
+    /// The start's offset from the anchor, and its colour.
+    pub a: Vec3,
+    pub colour_a: [u8; 4],
+    /// The end's offset from the anchor, and its colour.
+    pub b: Vec3,
+    pub colour_b: [u8; 4],
+}
+
+const _: () = assert!(size_of::<Line>() == size_of::<Instance>());
+
+impl Line {
+    /// Offsets are along the camera's right (x) and world up (y).
+    pub const SCREEN: u32 = 1;
+    /// Drawn over everything, as a gizmo line with a depth bias of -1.
+    pub const ON_TOP: u32 = 2;
+
+    /// A segment from `anchor + a` to `anchor + b`, where the anchor
+    /// moves from `prev` to `cur`, `width` pixels wide, blending from the
+    /// first colour to the second.
+    pub fn moving(
+        prev: Vec3,
+        cur: Vec3,
+        a: Vec3,
+        b: Vec3,
+        width: f32,
+        colours: [Color; 2],
+    ) -> Self {
+        Self {
+            prev,
+            width,
+            cur,
+            flags: 0,
+            a,
+            colour_a: colours[0].to_srgba().to_u8_array(),
+            b,
+            colour_b: colours[1].to_srgba().to_u8_array(),
+        }
+    }
+
+    /// A still segment from `a` to `b` in one colour.
+    pub fn still(a: Vec3, b: Vec3, width: f32, colour: Color) -> Self {
+        Self::moving(Vec3::ZERO, Vec3::ZERO, a, b, width, [colour; 2])
+    }
+
+    /// The same, with `flags` added.
+    pub fn with(self, flags: u32) -> Self {
+        Self {
+            flags: self.flags | flags,
+            ..self
+        }
+    }
+}
+
+impl From<Line> for Instance {
+    fn from(line: Line) -> Self {
+        bytemuck::cast(line)
+    }
+}
+
+/// The mesh every line batch draws: a quad from 0 to 1 along x, the
+/// segment's start to end, and from -0.5 to 0.5 along y, across it.
+#[derive(Resource, Clone)]
+pub struct LineMesh(pub Handle<Mesh>);
+
+fn line_mesh() -> Mesh {
+    let mut mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [0.0, -0.5, 0.0],
+            [1.0, -0.5, 0.0],
+            [1.0, 0.5, 0.0],
+            [0.0, 0.5, 0.0],
+        ],
+    );
+    mesh.insert_indices(bevy::mesh::Indices::U16(vec![0, 1, 2, 0, 2, 3]));
+    mesh
+}
+
+fn add_line_mesh(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
+    commands.insert_resource(LineMesh(meshes.add(line_mesh())));
+}
+
+/// Where a line's ends land at `fraction` through the tick, as the vertex
+/// shader places them, for a camera whose right is `right`.
+#[cfg(test)]
+fn line_ends(l: &Line, fraction: f32, right: Vec3) -> (Vec3, Vec3) {
+    let anchor = l.prev.lerp(l.cur, fraction);
+    let offset = |o: Vec3| {
+        if l.flags & Line::SCREEN != 0 {
+            right * o.x + Vec3::Y * o.y
+        } else {
+            o
+        }
+    };
+    (anchor + offset(l.a), anchor + offset(l.b))
+}
+
 /// The angle `t` of the way from `a` to `b`, turning the shorter way.
 /// The vertex shader's `lerp_angle` does the same.
 #[cfg(test)]
@@ -210,7 +356,8 @@ impl Plugin for InstancingPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "instancing.wesl");
         app.init_resource::<InstanceGlobals>()
-            .init_resource::<InstanceBatches>();
+            .init_resource::<InstanceBatches>()
+            .add_systems(Startup, add_line_mesh);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -381,6 +528,7 @@ fn prepare_buffers(
                 ..default()
             },
             BatchKind::Icon { px } => BatchParams { px, ..default() },
+            BatchKind::Line => BatchParams::default(),
         };
         b.params_offset = render.params.push(&params);
     }
@@ -472,7 +620,25 @@ fn init_pipeline(mut commands: Commands, mesh: Res<MeshPipeline>, asset_server: 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct InstanceKey {
     mesh: MeshPipelineKey,
-    icon: bool,
+    shader: Shading,
+}
+
+/// Which entry points a batch draws with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Shading {
+    Model,
+    Icon,
+    Line,
+}
+
+impl From<BatchKind> for Shading {
+    fn from(kind: BatchKind) -> Self {
+        match kind {
+            BatchKind::Model { .. } => Self::Model,
+            BatchKind::Icon { .. } => Self::Icon,
+            BatchKind::Line => Self::Line,
+        }
+    }
 }
 
 /// Where the instance attributes start, after the mesh's (0 to 7).
@@ -490,10 +656,10 @@ impl SpecializedMeshPipeline for InstancePipeline {
         d.label = Some("unit instances".into());
         d.layout.truncate(INSTANCE_GROUP);
         d.set_layout(INSTANCE_GROUP, self.layout.clone());
-        let (vertex, fragment) = if key.icon {
-            ("icon_vertex", "icon_fragment")
-        } else {
-            ("model_vertex", "model_fragment")
+        let (vertex, fragment) = match key.shader {
+            Shading::Model => ("model_vertex", "model_fragment"),
+            Shading::Icon => ("icon_vertex", "icon_fragment"),
+            Shading::Line => ("line_vertex", "line_fragment"),
         };
         d.vertex.shader = self.shader.clone();
         d.vertex.entry_point = Some(vertex.into());
@@ -502,17 +668,36 @@ impl SpecializedMeshPipeline for InstancePipeline {
             offset,
             shader_location: INSTANCE_LOCATION + k,
         };
-        d.vertex.buffers.push(VertexBufferLayout {
-            array_stride: size_of::<Instance>() as u64,
-            step_mode: VertexStepMode::Instance,
-            attributes: vec![
+        let attributes = if key.shader == Shading::Line {
+            // Lines write depth as gizmo lines do, so that models drawn
+            // after them cannot cover them.
+            if let Some(depth) = d.depth_stencil.as_mut() {
+                depth.depth_write_enabled = Some(true);
+            }
+            d.primitive.cull_mode = None;
+            vec![
+                attribute(VertexFormat::Float32x4, 0, 0),
+                attribute(VertexFormat::Float32x3, 16, 1),
+                attribute(VertexFormat::Uint32, 28, 2),
+                attribute(VertexFormat::Float32x3, 32, 3),
+                attribute(VertexFormat::Unorm8x4, 44, 4),
+                attribute(VertexFormat::Float32x3, 48, 5),
+                attribute(VertexFormat::Unorm8x4, 60, 6),
+            ]
+        } else {
+            vec![
                 attribute(VertexFormat::Float32x4, 0, 0),
                 attribute(VertexFormat::Float32x4, 16, 1),
                 attribute(VertexFormat::Float32x4, 32, 2),
                 attribute(VertexFormat::Float32, 48, 3),
                 attribute(VertexFormat::Uint32, 52, 4),
                 attribute(VertexFormat::Float32, 56, 5),
-            ],
+            ]
+        };
+        d.vertex.buffers.push(VertexBufferLayout {
+            array_stride: size_of::<Instance>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes,
         });
         let f = d
             .fragment
@@ -544,20 +729,30 @@ fn queue(
         let Some(&view_key) = view_keys.get(&view.retained_view_entity) else {
             continue;
         };
-        for b in &render.batches {
+        // Models and icons first, then lines, which blend over them: the
+        // phase keeps the order of items that sort alike.
+        let solid = render.batches.iter().filter(|b| b.kind != BatchKind::Line);
+        let lines = render.batches.iter().filter(|b| b.kind == BatchKind::Line);
+        for b in solid.chain(lines) {
             if b.count() == 0 {
                 continue;
             }
             let Some(mesh) = meshes.get(b.mesh) else {
                 continue;
             };
+            let blend = if b.kind == BatchKind::Line {
+                MeshPipelineKey::BLEND_ALPHA
+            } else {
+                MeshPipelineKey::NONE
+            };
             let key = InstanceKey {
                 mesh: view_key
+                    | blend
                     | MeshPipelineKey::from_primitive_topology_and_strip_index(
                         mesh.primitive_topology(),
                         mesh.index_format(),
                     ),
-                icon: matches!(b.kind, BatchKind::Icon { .. }),
+                shader: b.kind.into(),
             };
             let Ok(id) = pipelines.specialize(&pipeline_cache, &pipeline, key, &mesh.layout) else {
                 continue;
@@ -686,6 +881,33 @@ mod tests {
         };
         let p = place(&turned, Vec3::ZERO, 0.0);
         assert!(p.distance(Vec3::new(0.0, 2.0, -1.0)) < 1e-5, "{p}");
+    }
+
+    #[test]
+    fn lines_pack_into_instances_and_move_with_their_anchor() {
+        let line = Line::moving(
+            Vec3::ZERO,
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(-1.0, 2.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+            4.0,
+            [Color::WHITE, Color::BLACK.with_alpha(0.5)],
+        )
+        .with(Line::SCREEN | Line::ON_TOP);
+        let i = Instance::from(line);
+        let bytes: &[u8] = bytemuck::bytes_of(&i);
+        assert_eq!(&bytes[12..16], &4.0f32.to_ne_bytes());
+        assert_eq!(&bytes[28..32], &3u32.to_ne_bytes());
+        assert_eq!(&bytes[44..48], &[255, 255, 255, 255]);
+        assert_eq!(&bytes[60..64], &[0, 0, 0, 128]);
+        // Halfway through the tick, square to a camera facing -x, whose
+        // right is +z.
+        let (a, b) = line_ends(&line, 0.5, Vec3::Z);
+        assert!(a.distance(Vec3::new(5.0, 2.0, -1.0)) < 1e-5, "{a}");
+        assert!(b.distance(Vec3::new(5.0, 2.0, 1.0)) < 1e-5, "{b}");
+        // Without the flag, offsets are in the world's axes.
+        let (a, _) = line_ends(&Line { flags: 0, ..line }, 1.0, Vec3::Z);
+        assert!(a.distance(Vec3::new(9.0, 2.0, 0.0)) < 1e-5, "{a}");
     }
 
     #[test]

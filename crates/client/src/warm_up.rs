@@ -4,7 +4,7 @@
 //! on macOS it compiles on the render thread, so that frame stalls: the
 //! first zoom in from the strategic view, which draws the first models,
 //! took 60 to 170 ms. Here every mesh and material pair that modules
-//! register, both kinds of instanced batch and gizmo lines are drawn
+//! register, every kind of instanced batch and gizmo lines are drawn
 //! from the first frame, until the pipeline cache has nothing left to
 //! compile. They sit a kilometre under the middle of the map, so the
 //! terrain hides them, and the meshes are a thousandth of their size.
@@ -18,7 +18,7 @@ use bevy::render::render_resource::PipelineCache;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::Game;
-use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches};
+use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches, Line, LineMesh};
 use crate::intel::FogMaterial;
 use crate::models::ModelAssets;
 use crate::models::material::TeamMaterial;
@@ -110,12 +110,13 @@ fn report_idle(cache: Res<PipelineCache>, idle: Res<CacheIdle>) {
     );
 }
 
-/// Spawns the registered pairs and adds a model batch and an icon batch,
-/// each with one instance, under the middle of the map.
+/// Spawns the registered pairs and adds a model batch, an icon batch and
+/// a line batch, each with one instance, under the middle of the map.
 fn start(
     mut commands: Commands,
     game: Res<Game>,
     models: Res<ModelAssets>,
+    line_mesh: Res<LineMesh>,
     mut warm: ResMut<WarmUp>,
     mut batches: ResMut<InstanceBatches>,
 ) {
@@ -148,6 +149,14 @@ fn start(
         batches.batches.push(batch);
         warm.batches.push(batches.batches.len() - 1);
     }
+    // A line of no width has no area.
+    let mut batch = Batch::new(line_mesh.0.clone(), BatchKind::Line);
+    batch
+        .instances
+        .push(Line::still(at, at + Vec3::X, 0.0, Color::NONE).into());
+    batch.version = 1;
+    batches.batches.push(batch);
+    warm.batches.push(batches.batches.len() - 1);
 }
 
 /// Ends the warm-up once the pipeline cache is idle: despawns its
