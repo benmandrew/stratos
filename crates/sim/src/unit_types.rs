@@ -164,9 +164,15 @@ pub struct UnitType {
     pub radius: f32,
     /// Top speed, in metres per second.
     pub max_speed: f32,
-    /// Fastest turn, in radians per second. Land units turn at once, so
-    /// this is only used for air units.
+    /// Fastest yaw, in radians per second, of a hovering aircraft. Land
+    /// units turn at once, and fixed-wing aircraft turn as their
+    /// sideways force allows, so neither uses it.
     pub turn_rate: f32,
+    /// How the unit flies: [`Flight::Ground`] for land units.
+    pub flight: Flight,
+    /// Height an aircraft cruises at above the terrain, in metres; zero
+    /// for land units.
+    pub altitude: f32,
     /// The clearance class of a land unit: it may only stand in navigation
     /// cells whose clearance is at least this. Zero for air units.
     pub clearance: u8,
@@ -199,6 +205,31 @@ pub struct UnitType {
     pub capacity: u8,
 }
 
+/// Standard gravity, in metres per second squared, for sideways forces
+/// given in g.
+pub const G: f32 = 9.81;
+
+/// A fixed-wing aircraft never flies slower than this share of its top
+/// speed.
+pub const STALL_SHARE: f32 = 0.5;
+
+/// How an aircraft flies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Flight {
+    /// A land unit.
+    Ground,
+    /// A fixed-wing aircraft: always on the move, at least
+    /// [`STALL_SHARE`] of its top speed, along its heading. It turns as
+    /// fast as a sideways force of `g` allows, so its turn radius grows
+    /// with the square of its speed, and it takes `roll` seconds to roll
+    /// into its tightest turn. Its speed changes by `accel` m/s².
+    Wing { g: f32, accel: f32, roll: f32 },
+    /// A hovering aircraft: it accelerates and brakes at `accel` m/s² in
+    /// any direction, can stop, and turns to face apart from its course
+    /// at the type's `turn_rate`.
+    Hover { accel: f32 },
+}
+
 /// Land units with a footprint radius up to this, in metres, take one
 /// transport slot; up to [`MEDIUM_CARGO_M`], two; up to
 /// [`LARGE_CARGO_M`], four. Larger ones do not fit.
@@ -222,6 +253,38 @@ impl UnitType {
             4
         } else {
             0
+        }
+    }
+
+    /// A fixed-wing aircraft's sideways acceleration limit and speed
+    /// change, in m/s², and its roll time in seconds.
+    pub fn wing(&self) -> Option<(f32, f32, f32)> {
+        match self.flight {
+            Flight::Wing { g, accel, roll } => Some((g * G, accel, roll)),
+            _ => None,
+        }
+    }
+
+    pub fn hovers(&self) -> bool {
+        matches!(self.flight, Flight::Hover { .. })
+    }
+
+    /// The fastest turn at `speed`, in radians per second: what the
+    /// sideways force allows for a fixed-wing aircraft, the type's yaw
+    /// rate for others.
+    pub fn turn_rate_at(&self, speed: f32) -> f32 {
+        match self.flight {
+            Flight::Wing { g, .. } => g * G / speed.max(1.0),
+            _ => self.turn_rate,
+        }
+    }
+
+    /// The tightest turn radius at `speed`, in metres, of a fixed-wing
+    /// aircraft; zero for others.
+    pub fn turn_radius_at(&self, speed: f32) -> f32 {
+        match self.flight {
+            Flight::Wing { g, .. } => speed * speed / (g * G),
+            _ => 0.0,
         }
     }
 
@@ -383,7 +446,7 @@ const AA_AUTOCANNON: Weapon = Weapon {
     reload: 0.5,
     damage: 15.0,
     damage_radius: 4.0,
-    speed: 300.0,
+    speed: 450.0,
     spread: 0.02,
     ..weapon("AA autocannon", WeaponKind::Direct, Targets::AIR)
 };
@@ -391,7 +454,7 @@ const INTERCEPTOR_GUNS: Weapon = Weapon {
     range: 140.0,
     reload: 0.5,
     damage: 20.0,
-    speed: 300.0,
+    speed: 450.0,
     spread: 0.02,
     ..weapon("air cannons", WeaponKind::Direct, Targets::AIR)
 };
@@ -429,7 +492,7 @@ const FLAK: Weapon = Weapon {
     reload: 1.0,
     damage: 45.0,
     damage_radius: 10.0,
-    speed: 220.0,
+    speed: 330.0,
     spread: 0.03,
     ..weapon("flak", WeaponKind::Direct, Targets::AIR)
 };
@@ -478,7 +541,7 @@ const AA_MISSILE: Weapon = Weapon {
     range: 400.0,
     reload: 2.0,
     damage: 160.0,
-    speed: 110.0,
+    speed: 300.0,
     spread: 0.05,
     ..weapon("SAM", WeaponKind::Homing { turn_rate: 3.0 }, Targets::AIR)
 };
@@ -494,7 +557,7 @@ const ASF_MISSILE: Weapon = Weapon {
     range: 300.0,
     reload: 2.0,
     damage: 200.0,
-    speed: 140.0,
+    speed: 330.0,
     spread: 0.03,
     ..weapon(
         "air-to-air missile",
@@ -529,6 +592,8 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         radius: 4.0,
         max_speed: 10.0,
         turn_rate: 0.0,
+        flight: Flight::Ground,
+        altitude: 0.0,
         clearance: 1,
         health: 100.0,
         mass: 50.0,
@@ -627,8 +692,13 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // Fast, unarmed eyes.
     UnitType {
         radius: 4.0,
-        max_speed: 55.0,
-        turn_rate: 1.2,
+        max_speed: 150.0,
+        flight: Flight::Wing {
+            g: 4.0,
+            accel: 25.0,
+            roll: 0.4,
+        },
+        altitude: 80.0,
         clearance: 0,
         health: 60.0,
         mass: 30.0,
@@ -640,8 +710,13 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // Hunts aircraft; cannot hit ground units.
     UnitType {
         radius: 5.0,
-        max_speed: 45.0,
-        turn_rate: 1.1,
+        max_speed: 120.0,
+        flight: Flight::Wing {
+            g: 4.0,
+            accel: 25.0,
+            roll: 0.4,
+        },
+        altitude: 75.0,
         clearance: 0,
         health: 250.0,
         mass: 80.0,
@@ -654,8 +729,13 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // Raids clumps and engineers in passes.
     UnitType {
         radius: 7.0,
-        max_speed: 32.0,
-        turn_rate: 0.7,
+        max_speed: 80.0,
+        flight: Flight::Wing {
+            g: 2.0,
+            accel: 10.0,
+            roll: 0.7,
+        },
+        altitude: 65.0,
         clearance: 0,
         health: 350.0,
         mass: 140.0,
@@ -720,8 +800,10 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // Hovers over ground targets with a pulse laser.
     UnitType {
         radius: 7.0,
-        max_speed: 20.0,
+        max_speed: 50.0,
         turn_rate: 1.6,
+        flight: Flight::Hover { accel: 8.0 },
+        altitude: 35.0,
         clearance: 0,
         health: 900.0,
         mass: 300.0,
@@ -736,8 +818,10 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     UnitType {
         capacity: 8,
         radius: 10.0,
-        max_speed: 25.0,
+        max_speed: 60.0,
         turn_rate: 0.8,
+        flight: Flight::Hover { accel: 5.0 },
+        altitude: 45.0,
         clearance: 0,
         health: 1_200.0,
         mass: 180.0,
@@ -815,8 +899,13 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // Air superiority with homing missiles; cannot hit ground units.
     UnitType {
         radius: 6.0,
-        max_speed: 55.0,
-        turn_rate: 1.2,
+        max_speed: 140.0,
+        flight: Flight::Wing {
+            g: 4.0,
+            accel: 25.0,
+            roll: 0.4,
+        },
+        altitude: 85.0,
         clearance: 0,
         health: 1_800.0,
         mass: 200.0,
@@ -829,8 +918,13 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // Heavy area bombs in slow passes.
     UnitType {
         radius: 12.0,
-        max_speed: 35.0,
-        turn_rate: 0.5,
+        max_speed: 90.0,
+        flight: Flight::Wing {
+            g: 1.5,
+            accel: 8.0,
+            roll: 0.9,
+        },
+        altitude: 90.0,
         clearance: 0,
         health: 4_000.0,
         mass: 720.0,
@@ -843,8 +937,10 @@ pub const UNIT_TYPES: [UnitType; 23] = [
     // A flying fortress with a sustained beam.
     UnitType {
         radius: 11.0,
-        max_speed: 16.0,
+        max_speed: 40.0,
         turn_rate: 1.2,
+        flight: Flight::Hover { accel: 5.0 },
+        altitude: 40.0,
         clearance: 0,
         health: 5_000.0,
         mass: 880.0,
@@ -893,15 +989,29 @@ mod tests {
         for t in &UNIT_TYPES {
             assert!(t.radius <= MAX_RADIUS, "{}", t.name);
             assert!(t.max_speed > 0.0);
-            assert!(t.max_speed * TICK_SECONDS <= crate::spatial::MAX_STEP_M);
+            assert!(t.max_speed * TICK_SECONDS <= crate::spatial::max_step(t.layer));
             assert!((1..=3).contains(&t.tier));
             assert!(t.health > 0.0 && t.mass > 0.0 && t.energy > 0.0 && t.build_time > 0.0);
             assert!(t.weapons.len() <= MAX_WEAPONS);
             match t.layer {
                 Layer::Land => {
                     assert!((1..=crate::nav::MAX_CLEARANCE).contains(&t.clearance));
+                    assert_eq!(t.flight, Flight::Ground);
+                    assert_eq!(t.altitude, 0.0);
                 }
-                Layer::Air => assert!(t.clearance == 0 && t.turn_rate > 0.0),
+                Layer::Air => {
+                    assert_eq!(t.clearance, 0);
+                    assert!(t.altitude >= 30.0, "{}", t.name);
+                    match t.flight {
+                        Flight::Ground => panic!("{} cannot fly", t.name),
+                        Flight::Wing { g, accel, roll } => {
+                            assert!(g > 0.0 && accel > 0.0 && roll > 0.0, "{}", t.name);
+                        }
+                        Flight::Hover { accel } => {
+                            assert!(accel > 0.0 && t.turn_rate > 0.0, "{}", t.name);
+                        }
+                    }
+                }
             }
             for w in t.weapons {
                 assert!(w.range <= MAX_RANGE && w.min_range < w.range, "{}", w.name);
@@ -920,6 +1030,48 @@ mod tests {
             }
         }
         assert_eq!(UnitTypeId(200).get(), None);
+    }
+
+    /// Every anti-air shot flies at least twice as fast as the fastest
+    /// aircraft, so that it can catch one flying away.
+    #[test]
+    fn anti_air_outpaces_aircraft() {
+        let fastest = UNIT_TYPES
+            .iter()
+            .filter(|t| t.layer == Layer::Air)
+            .map(|t| t.max_speed)
+            .fold(0.0f32, f32::max);
+        let structures = crate::structure_types::STRUCTURE_TYPES
+            .iter()
+            .flat_map(|s| s.weapons);
+        let weapons = UNIT_TYPES.iter().flat_map(|t| t.weapons).chain(structures);
+        let mut seen = 0;
+        for w in weapons.filter(|w| w.targets.hits(Layer::Air)) {
+            if !matches!(w.kind, WeaponKind::Instant { .. }) {
+                assert!(w.speed >= 2.0 * fastest, "{} at {} m/s", w.name, w.speed);
+                seen += 1;
+            }
+        }
+        assert!(seen >= 7, "{seen} anti-air weapons");
+    }
+
+    /// A fixed-wing aircraft's turn rate and radius follow from its
+    /// sideways force; a hovering one turns at its own rate.
+    #[test]
+    fn turns_follow_the_flight_model() {
+        let fighter = UnitTypeId::INTERCEPTOR.def();
+        let (lateral, _, _) = fighter.wing().unwrap();
+        assert_eq!(lateral, 4.0 * G);
+        let v = fighter.max_speed;
+        assert_eq!(fighter.turn_rate_at(v), lateral / v);
+        assert_eq!(fighter.turn_radius_at(v), v * v / lateral);
+        // Half the speed, a quarter of the radius.
+        let ratio = fighter.turn_radius_at(v) / fighter.turn_radius_at(0.5 * v);
+        assert!((ratio - 4.0).abs() < 1e-4);
+        let gunship = UnitTypeId::GUNSHIP.def();
+        assert!(gunship.hovers() && gunship.wing().is_none());
+        assert_eq!(gunship.turn_rate_at(v), gunship.turn_rate);
+        assert_eq!(gunship.turn_radius_at(v), 0.0);
     }
 
     #[test]

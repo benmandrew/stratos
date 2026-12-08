@@ -14,7 +14,7 @@ use crate::math::{Vec2, Vec3};
 use crate::slots::SlotTable;
 use crate::structures::StructureHandle;
 use crate::transports::Passenger;
-use crate::unit_types::{MAX_WEAPONS, UnitTypeId};
+use crate::unit_types::{MAX_WEAPONS, STALL_SHARE, UnitTypeId};
 
 /// A stable entity ID, never reused within a match. Used as a sort key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,6 +159,9 @@ pub mod move_flags {
     /// loading or unloading. It does not arrive, so it stays in its
     /// group, and keeps its target while it is down.
     pub const LAND: u8 = 16;
+    /// A fixed-wing aircraft has passed its target and flies on, straight,
+    /// before it turns back for another pass.
+    pub const EXTEND: u8 = 32;
 }
 
 /// Structure-of-arrays unit storage.
@@ -173,8 +176,14 @@ pub struct Units {
     pub(crate) prev_pos: Vec<Vec3>,
     /// Facing, in radians counter-clockwise from +x (east).
     pub(crate) heading: Vec<f32>,
-    /// Top speed, in metres per second, from the unit's type.
-    pub(crate) speed: Vec<f32>,
+    /// Velocity over the last tick, in metres per second. An aircraft
+    /// flies on from it: a fixed-wing aircraft along its heading, a
+    /// hovering one in any direction.
+    pub(crate) vel: Vec<Vec3>,
+    /// How fast the heading turns, in radians per second, counter-
+    /// clockwise. Only aircraft use it: a roll rate limits how fast it
+    /// changes.
+    pub(crate) yaw_rate: Vec<f32>,
     /// The point of the current move order, or `None` when idle.
     pub(crate) target: Vec<Option<Vec2>>,
     /// Where the unit is going: its formation slot while it has a move
@@ -241,8 +250,15 @@ impl Units {
         &self.heading
     }
 
-    pub fn speeds(&self) -> &[f32] {
-        &self.speed
+    /// Each unit's velocity over the last tick, in metres per second.
+    pub fn velocities(&self) -> &[Vec3] {
+        &self.vel
+    }
+
+    /// Each unit's turn rate, in radians per second, counter-clockwise;
+    /// zero for land units.
+    pub fn yaw_rates(&self) -> &[f32] {
+        &self.yaw_rate
     }
 
     pub fn targets(&self) -> &[Option<Vec2>] {
@@ -299,7 +315,16 @@ impl Units {
         self.pos.push(u.pos);
         self.prev_pos.push(u.pos);
         self.heading.push(u.heading);
-        self.speed.push(u.unit_type.def().max_speed);
+        // A fixed-wing aircraft leaves its factory at its stall speed.
+        let t = u.unit_type.def();
+        let speed = if t.wing().is_some() {
+            t.max_speed * STALL_SHARE
+        } else {
+            0.0
+        };
+        let (s, c) = (libm::sinf(u.heading), libm::cosf(u.heading));
+        self.vel.push(Vec3::new(c * speed, s * speed, 0.0));
+        self.yaw_rate.push(0.0);
         self.target.push(None);
         self.dest.push(u.pos.xy());
         self.owner.push(u.owner);
@@ -388,7 +413,8 @@ impl Units {
         self.pos.swap_remove(i);
         self.prev_pos.swap_remove(i);
         self.heading.swap_remove(i);
-        self.speed.swap_remove(i);
+        self.vel.swap_remove(i);
+        self.yaw_rate.swap_remove(i);
         self.target.swap_remove(i);
         self.dest.swap_remove(i);
         self.owner.swap_remove(i);
@@ -412,7 +438,8 @@ impl Units {
         h.write_column(&self.pos, write_vec3);
         h.write_column(&self.prev_pos, write_vec3);
         h.write_column(&self.heading, |h, &v| h.write_f32(v));
-        h.write_column(&self.speed, |h, &v| h.write_f32(v));
+        h.write_column(&self.vel, write_vec3);
+        h.write_column(&self.yaw_rate, |h, &v| h.write_f32(v));
         h.write_column(&self.target, |h, t| match t {
             None => h.write_u64(u64::MAX),
             Some(t) => h.write_f32x2(t.x, t.y),
@@ -450,7 +477,8 @@ impl Units {
             self.pos.len(),
             self.prev_pos.len(),
             self.heading.len(),
-            self.speed.len(),
+            self.vel.len(),
+            self.yaw_rate.len(),
             self.target.len(),
             self.dest.len(),
             self.owner.len(),

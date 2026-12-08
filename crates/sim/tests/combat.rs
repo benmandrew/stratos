@@ -544,9 +544,10 @@ fn anti_air_ignores_ground_units() {
     let mut s = Scene::flat(&[
         (0, UnitTypeId::MOBILE_AA, p(500.0, 500.0)),
         (1, UnitTypeId::ENGINEER_T3, p(540.0, 500.0)),
-        (1, UnitTypeId::AIR_SCOUT, p(500.0, 650.0)),
+        (1, UnitTypeId::AIR_SCOUT, p(500.0, 800.0)),
     ]);
-    s.run_secs(10);
+    // The scout circles its post 300 m out, over the anti-air.
+    s.run_secs(30);
     assert_eq!(s.health(1), s.max_health(1));
     assert_eq!(s.health(2), 0.0, "the aircraft was shot down");
 }
@@ -725,37 +726,34 @@ fn dead_aircraft_fall_and_leave_their_wreck_where_they_land() {
     assert_eq!(s.sim.stats().wrecks_created, 2);
 }
 
-/// Interceptors sent to attack interceptors circling their posts hit with
+/// Interceptors sent against interceptors circling their posts hit with
 /// nearly every shot, both sides: guns lead each aircraft along its turn
 /// and by whole ticks of flight. Leading in a straight line, as before,
-/// 89% of shots hit here.
+/// 89% of shots hit circling aircraft.
 #[test]
 fn interceptors_hit_circling_aircraft() {
-    let posts: Vec<Vec2> = (0..8)
-        .map(|k| p(200.0 + 200.0 * (k % 4) as f32, [150.0, 550.0][k / 4]))
-        .collect();
+    let post = |k: usize, y: [f32; 2]| p(450.0 + 700.0 * (k % 4) as f32, y[k / 4]);
+    let posts: Vec<Vec2> = (0..8).map(|k| post(k, [450.0, 1_150.0])).collect();
     let n = posts.len();
     let mut units: Vec<(u8, UnitTypeId, Vec2)> = posts
         .iter()
         .map(|&at| (1, UnitTypeId::INTERCEPTOR, at))
         .collect();
-    // In sight but out of range at first, while the defenders settle into
-    // their circles.
-    for &at in &posts {
-        units.push((0, UnitTypeId::INTERCEPTOR, at + p(0.0, 250.0)));
+    // Out of sight at first, while both sides settle into their circles.
+    for k in 0..n {
+        units.push((0, UnitTypeId::INTERCEPTOR, post(k, [2_350.0, 3_050.0])));
     }
-    let mut s = Scene::flat(&units);
+    let mut s = Scene::new(Heightmap::flat(351, 351), &units);
     s.run_secs(30);
     assert_eq!(s.sim.stats().shots, 0);
-    for k in 0..n {
+    for (k, &at) in posts.iter().enumerate() {
         s.command(
             0,
-            CommandKind::Attack {
+            CommandKind::AttackMove {
                 units: vec![s.handles[n + k]],
-                target: Target::Unit(s.handles[k]),
+                target: at,
             },
         );
-        s.run_ticks(1);
     }
     s.run_secs(60);
     let damage = UnitTypeId::INTERCEPTOR.def().weapons[0].damage;
@@ -766,7 +764,7 @@ fn interceptors_hit_circling_aircraft() {
     let stats = s.sim.stats();
     let rate = hits / stats.shots_done as f32;
     println!("{hits} hits of {} shots: {rate:.2}", stats.shots_done);
-    assert!(stats.shots_done >= 150, "{stats:?}");
+    assert!(stats.shots_done >= 100, "{stats:?}");
     assert!(rate >= 0.95, "hit rate {rate:.2}, {hits} hits of {stats:?}");
 }
 

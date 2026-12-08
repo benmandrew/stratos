@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sim::nav::cell_flags;
 use sim::{
-    CRUISE_ALTITUDE_M, Command, CommandKind, Heightmap, Layer, Overlap, Sim, StructureHandle,
-    TICK_SECONDS, UnitHandle, UnitTypeId, Vec2,
+    Command, CommandKind, Heightmap, Layer, Overlap, STALL_SHARE, Sim, StructureHandle,
+    TICK_SECONDS, Target, UnitHandle, UnitTypeId, Vec2,
 };
 
 /// Runs a log of (tick, player, kind) entries, numbering each player's
@@ -87,7 +87,7 @@ fn moves_straight_to_target_on_open_ground() {
     d.spawn(2, UnitTypeId::LIGHT_TANK, start);
     d.tick();
     let h = d.sim.units().handle_at(0);
-    let speed = d.sim.units().speeds()[0];
+    let speed = UnitTypeId::LIGHT_TANK.def().max_speed;
     let target = Vec2::new(400.0, 500.0);
     d.move_units(2, vec![h], target);
 
@@ -117,7 +117,7 @@ fn moves_to_target_on_terrain() {
     d.spawn(2, UnitTypeId::LIGHT_TANK, Vec2::new(100.0, 100.0));
     d.tick();
     let h = d.sim.units().handle_at(0);
-    let speed = d.sim.units().speeds()[0];
+    let speed = UnitTypeId::LIGHT_TANK.def().max_speed;
     let target = Vec2::new(800.0, 900.0);
     d.move_units(2, vec![h], target);
     let ticks = d.run_until_idle(2_000);
@@ -233,34 +233,52 @@ fn aircraft_fly_at_altitude_turn_and_circle() {
     let a = (0..2)
         .find(|&i| d.sim.units().types()[i] == UnitTypeId::LIGHT_BOMBER)
         .unwrap();
+    let (lateral, accel, roll) = air.wing().unwrap();
     let mut arrived_at = None;
-    for t in 0..600 {
-        let before = d.sim.units().headings()[a];
+    let mut rate = d.sim.units().yaw_rates()[a];
+    let mut speed = d.sim.units().velocities()[a].xy().length();
+    for t in 0..900 {
         d.tick();
         let u = d.sim.units();
         let p = u.positions()[a];
         let ground = d.sim.heightmap().sample(p.xy());
         assert!(p.z >= ground + 19.9, "too low at {p:?}");
-        let turn = (u.headings()[a] - before).abs();
-        let turn = turn.min(std::f32::consts::TAU - turn);
-        assert!(turn <= air.turn_rate * TICK_SECONDS + 1e-4, "turned {turn}");
-        let step = (p.xy() - u.prev_positions()[a].xy()).length();
-        assert!(step <= air.max_speed * TICK_SECONDS + 1e-3);
+        // The turn rate stays within what the sideways force allows at the
+        // speed it started the tick at, and changes no faster than the
+        // roll allows, beyond what a rise in speed takes off it.
+        let step = (p.xy() - u.prev_positions()[a].xy()).length() / TICK_SECONDS;
+        let w = u.yaw_rates()[a];
+        let w_max = lateral / speed;
+        assert!(w.abs() <= w_max + 1e-3, "turning at {w} at {speed} m/s");
+        let was = rate.clamp(-w_max, w_max);
+        assert!(
+            (w - was).abs() <= w_max / roll * TICK_SECONDS + 1e-3,
+            "tick {t}: {rate} to {w} at {speed} m/s"
+        );
+        rate = w;
+        // Speed between stall and top speed, changing at most by the
+        // acceleration.
+        assert!(step >= air.max_speed * STALL_SHARE - 1e-2 && step <= air.max_speed + 1e-2);
+        assert!(
+            (step - speed).abs() <= accel * TICK_SECONDS + 1e-2,
+            "{speed} to {step}"
+        );
+        speed = step;
         if arrived_at.is_none() && u.targets()[a].is_none() {
             arrived_at = Some(t);
         }
         if let Some(t0) = arrived_at
-            && t > t0 + 20
+            && t > t0 + 200
         {
-            // Circling round the destination.
+            // Circling round the destination, a few hundred metres out.
             let dist = (p.xy() - u.destinations()[a]).length();
-            assert!(dist < 150.0, "drifted {dist} m away");
+            assert!(dist < 450.0, "drifted {dist} m away");
         }
     }
     assert!(arrived_at.is_some(), "never arrived");
     let p = d.sim.units().positions()[a];
     let ground = d.sim.heightmap().sample(p.xy());
-    assert!((p.z - ground - CRUISE_ALTITUDE_M).abs() < 30.0);
+    assert!(p.z - ground >= air.altitude - 30.0, "{} m up", p.z - ground);
 }
 
 #[test]
@@ -626,4 +644,313 @@ fn groups_pass_through_idle_friendly_units() {
             "{name}: {c:?}"
         );
     }
+}
+
+/// The dense row of the only unit of type `ty`.
+fn row_of(d: &Driver, ty: UnitTypeId) -> usize {
+    let types = d.sim.units().types();
+    let mut rows = (0..types.len()).filter(|&i| types[i] == ty);
+    let i = rows.next().expect("a unit of the type");
+    assert!(rows.next().is_none(), "one unit of the type");
+    i
+}
+
+/// The angle between two headings, in radians, from 0 to π.
+fn angle_between(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(std::f32::consts::TAU);
+    d.min(std::f32::consts::TAU - d)
+}
+
+/// A fighter flying at a plateau 100 m above the plain climbs before it
+/// reaches the edge, by looking ahead over the terrain, so it never jumps
+/// upwards and never drops below its least clearance.
+#[test]
+fn aircraft_climb_before_high_ground() {
+    let n = 201;
+    let top = 100.0 / sim::heightmap::METRES_PER_UNIT;
+    let heights = (0..n * n)
+        .map(|k| {
+            if (100..=130).contains(&(k % n)) {
+                top as u16
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut d = Driver::new(Heightmap::from_raw(n, n, heights));
+    d.spawn(0, UnitTypeId::INTERCEPTOR, Vec2::new(200.0, 1_000.0));
+    d.tick();
+    d.move_units(0, d.handles(), Vec2::new(1_800.0, 1_000.0));
+    let mut over = false;
+    for t in 0..300 {
+        d.tick();
+        let u = d.sim.units();
+        let p = u.positions()[0];
+        let was = u.prev_positions()[0];
+        let ground = d.sim.heightmap().sample(p.xy());
+        assert!(
+            p.z >= ground + 20.0 - 1e-3,
+            "tick {t}: {} m up",
+            p.z - ground
+        );
+        assert!(
+            p.z - was.z <= 2.5 + 1e-3,
+            "tick {t}: jumped {} m",
+            p.z - was.z
+        );
+        over |= ground > 99.0;
+    }
+    assert!(over, "never crossed the plateau");
+}
+
+/// Ground too steep to climb in time lifts an aircraft to its clearance
+/// at once, but it keeps no more than the climb rate, so it comes back
+/// down to its cruise height instead of flying on upwards.
+#[test]
+fn aircraft_settle_after_a_cliff() {
+    let n = 201;
+    let top = 600.0 / sim::heightmap::METRES_PER_UNIT;
+    let heights = (0..n * n)
+        .map(|k| {
+            if (100..=130).contains(&(k % n)) {
+                top as u16
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut d = Driver::new(Heightmap::from_raw(n, n, heights));
+    d.spawn(0, UnitTypeId::INTERCEPTOR, Vec2::new(200.0, 1_000.0));
+    d.tick();
+    d.move_units(0, d.handles(), Vec2::new(1_800.0, 1_000.0));
+    let cruise = UnitTypeId::INTERCEPTOR.def().altitude;
+    let mut highest = 0.0f32;
+    for t in 0..600 {
+        d.tick();
+        let u = d.sim.units();
+        let vz = u.velocities()[0].z;
+        assert!(vz.abs() <= 25.0 + 1e-3, "tick {t}: climbing at {vz} m/s");
+        highest = highest.max(u.positions()[0].z);
+    }
+    assert!(highest < 600.0 + cruise + 30.0, "rose to {highest} m");
+    let p = d.sim.units().positions()[0];
+    let above = p.z - d.sim.heightmap().sample(p.xy());
+    assert!((above - cruise).abs() < 10.0, "{above} m up at the end");
+}
+
+/// A gunship stops on its goal, and on an attack order holds a ring round
+/// its target inside its weapon's range, facing it.
+#[test]
+fn gunships_stop_and_hold_round_their_target() {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    d.spawn(0, UnitTypeId::GUNSHIP, Vec2::new(400.0, 1_000.0));
+    d.spawn(1, UnitTypeId::ASSAULT_WALKER, Vec2::new(1_400.0, 1_000.0));
+    d.tick();
+    let walker_def = UnitTypeId::ASSAULT_WALKER.def();
+    assert!(
+        walker_def
+            .weapons
+            .iter()
+            .all(|w| !w.targets.hits(Layer::Air)),
+        "the target cannot shoot back"
+    );
+    let gunship = d.sim.units().handle_at(row_of(&d, UnitTypeId::GUNSHIP));
+    let walker = d
+        .sim
+        .units()
+        .handle_at(row_of(&d, UnitTypeId::ASSAULT_WALKER));
+    let goal = Vec2::new(1_220.0, 1_000.0);
+    d.move_units(0, vec![gunship], goal);
+    for _ in 0..600 {
+        d.tick();
+        if d.sim.units().targets()[row_of(&d, UnitTypeId::GUNSHIP)].is_none() {
+            break;
+        }
+    }
+    let g = row_of(&d, UnitTypeId::GUNSHIP);
+    let at = d.sim.units().positions()[g].xy();
+    assert!((at - goal).length() < 3.0, "stopped at {at:?}");
+    // It settles on its slot within a few seconds, and stays there.
+    for t in 0..80 {
+        d.tick();
+        let g = row_of(&d, UnitTypeId::GUNSHIP);
+        let v = d.sim.units().velocities()[g].xy().length();
+        assert!(t < 30 || v < 0.1, "tick {t}: drifting at {v} m/s");
+    }
+    d.cmd(
+        0,
+        CommandKind::Attack {
+            units: vec![gunship],
+            target: Target::Unit(walker),
+        },
+    );
+    let range = UnitTypeId::GUNSHIP.def().weapons[0].range;
+    for t in 0..450 {
+        d.tick();
+        if t < 150 {
+            continue;
+        }
+        let u = d.sim.units();
+        let g = row_of(&d, UnitTypeId::GUNSHIP);
+        let w = row_of(&d, UnitTypeId::ASSAULT_WALKER);
+        let to = u.positions()[w].xy() - u.positions()[g].xy();
+        let dist = to.length();
+        assert!(
+            dist > 0.4 * range && dist < 0.8 * range,
+            "tick {t}: {dist} m out, range {range}"
+        );
+        let off = angle_between(to.y.atan2(to.x), u.headings()[g]);
+        assert!(off < 0.35, "tick {t}: {off} rad off its target");
+        assert!(u.velocities()[g].xy().length() < 10.0);
+    }
+}
+
+/// A light bomber on an attack order makes run after run: it overflies its
+/// target, runs out, turns and lines up again, and its bombs hit each time.
+#[test]
+fn bombers_make_repeated_runs() {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    d.spawn(0, UnitTypeId::LIGHT_BOMBER, Vec2::new(700.0, 1_000.0));
+    d.spawn(1, UnitTypeId::ASSAULT_WALKER, Vec2::new(1_000.0, 1_000.0));
+    for _ in 0..6 {
+        d.tick();
+    }
+    let bomber = d
+        .sim
+        .units()
+        .handle_at(row_of(&d, UnitTypeId::LIGHT_BOMBER));
+    let walker = d
+        .sim
+        .units()
+        .handle_at(row_of(&d, UnitTypeId::ASSAULT_WALKER));
+    d.cmd(
+        0,
+        CommandKind::Attack {
+            units: vec![bomber],
+            target: Target::Unit(walker),
+        },
+    );
+    let health = |d: &Driver| d.sim.units().health()[row_of(d, UnitTypeId::ASSAULT_WALKER)];
+    let mut last = health(&d);
+    let mut hits = 0;
+    let mut far = 0.0f32;
+    for t in 0..1_200 {
+        d.tick();
+        let h = health(&d);
+        hits += usize::from(h < last);
+        last = h;
+        let u = d.sim.units();
+        let b = row_of(&d, UnitTypeId::LIGHT_BOMBER);
+        let w = row_of(&d, UnitTypeId::ASSAULT_WALKER);
+        let gap = (u.positions()[b].xy() - u.positions()[w].xy()).length();
+        far = far.max(gap);
+        assert_eq!(
+            u.orders()[b],
+            sim::Order::Attack(Target::Unit(walker)),
+            "tick {t}"
+        );
+    }
+    assert!(hits >= 3, "{hits} hits");
+    // It ran out to turn, but kept its target in sight.
+    let vision = UnitTypeId::LIGHT_BOMBER.def().vision;
+    assert!(far > 150.0 && far < vision, "ran {far} m out");
+}
+
+/// A fighter ordered to move with a slower transport circles round it on
+/// the way instead of flying ahead, then both arrive.
+#[test]
+fn fast_aircraft_escort_slow_ones() {
+    let mut d = Driver::new(Heightmap::flat(401, 401));
+    d.spawn(0, UnitTypeId::INTERCEPTOR, Vec2::new(300.0, 300.0));
+    d.spawn(0, UnitTypeId::TRANSPORT, Vec2::new(330.0, 300.0));
+    d.tick();
+    let goal = Vec2::new(3_300.0, 3_300.0);
+    d.move_units(0, d.handles(), goal);
+    let mut turned = 0.0f32;
+    for t in 0..400 {
+        d.tick();
+        if t < 50 {
+            continue;
+        }
+        let u = d.sim.units();
+        let f = row_of(&d, UnitTypeId::INTERCEPTOR);
+        let tr = row_of(&d, UnitTypeId::TRANSPORT);
+        let gap = (u.positions()[f].xy() - u.positions()[tr].xy()).length();
+        assert!(gap < 700.0, "tick {t}: {gap} m from the transport");
+        turned += (u.yaw_rates()[f] * TICK_SECONDS).abs();
+    }
+    // Circling, at least half a turn, not flying straight alongside.
+    assert!(turned > std::f32::consts::PI, "turned {turned} rad");
+    d.run_until_idle(2_000);
+    for p in d.sim.units().positions() {
+        assert!((p.xy() - goal).length() < 400.0, "{p:?}");
+    }
+}
+
+/// Hovering aircraft sent one by one to the same point all arrive: those
+/// held off the point by a neighbour on it count as there.
+#[test]
+fn hovering_aircraft_share_a_point() {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    for k in 0..3 {
+        d.spawn(
+            0,
+            UnitTypeId::GUNSHIP,
+            Vec2::new(400.0, 800.0 + 200.0 * k as f32),
+        );
+    }
+    d.tick();
+    let goal = Vec2::new(1_200.0, 1_000.0);
+    for h in d.handles() {
+        d.move_units(0, vec![h], goal);
+    }
+    let mut arrived = false;
+    for _ in 0..900 {
+        d.tick();
+        if d.sim.units().targets().iter().all(Option::is_none) {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "goals left: {:?}", d.sim.units().targets());
+    for p in d.sim.units().positions() {
+        assert!((p.xy() - goal).length() < 40.0, "held at {p:?}");
+    }
+}
+
+/// An unarmed transport given an attack order flies to the target's
+/// position and its order ends, instead of hovering over the target.
+#[test]
+fn unarmed_aircraft_do_not_chase_an_attack_order() {
+    let mut d = Driver::new(Heightmap::flat(201, 201));
+    d.spawn(0, UnitTypeId::TRANSPORT, Vec2::new(1_000.0, 1_000.0));
+    d.spawn(1, UnitTypeId::ASSAULT_WALKER, Vec2::new(1_150.0, 1_000.0));
+    // Until intel is first built, the walker is unknown.
+    for _ in 0..10 {
+        d.tick();
+    }
+    let transport = d.sim.units().handle_at(row_of(&d, UnitTypeId::TRANSPORT));
+    let walker = d
+        .sim
+        .units()
+        .handle_at(row_of(&d, UnitTypeId::ASSAULT_WALKER));
+    assert!(UnitTypeId::TRANSPORT.def().weapons.is_empty());
+    d.cmd(
+        0,
+        CommandKind::Attack {
+            units: vec![transport],
+            target: Target::Unit(walker),
+        },
+    );
+    d.tick();
+    assert!(d.sim.units().targets()[row_of(&d, UnitTypeId::TRANSPORT)].is_some());
+    let mut done = false;
+    for _ in 0..600 {
+        d.tick();
+        if d.sim.units().targets()[row_of(&d, UnitTypeId::TRANSPORT)].is_none() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "still on its attack order");
 }

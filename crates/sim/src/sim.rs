@@ -19,7 +19,7 @@ use crate::heightmap::{Heightmap, METRES_PER_UNIT};
 use crate::intel::{INTEL_PERIOD, Intel};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
-use crate::movement::{AIR_GAP_M, CRUISE_ALTITUDE_M, FlowCache, LAND_GAP_M, Scratch};
+use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, Scratch};
 use crate::nav::{CELL_M, NavGrid, SNAP_RADIUS};
 use crate::projectiles::{Projectiles, lifetime_ticks};
 use crate::spatial::{SpatialGrid, StructureGrid};
@@ -1682,7 +1682,7 @@ impl Sim {
                 }
                 self.heightmap.sample(pos)
             }
-            Layer::Air => self.heightmap.sample(pos) + CRUISE_ALTITUDE_M,
+            Layer::Air => self.heightmap.sample(pos) + t.altitude,
         };
         let h = self.units.insert(NewUnit {
             id,

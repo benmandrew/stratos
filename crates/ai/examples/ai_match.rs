@@ -200,7 +200,8 @@ fn main() {
                     st.engineers += 1;
                     let no_jobs = u.work()[i].is_idle();
                     st.jobless_engineers += u64::from(no_jobs);
-                    st.idle_engineers += u64::from(no_jobs && u.speeds()[i] < 0.5);
+                    st.idle_engineers +=
+                        u64::from(no_jobs && u.velocities()[i].xy().length() < 0.5);
                 }
             }
         }
@@ -512,7 +513,7 @@ fn print_report(sim: &Sim, players: usize) {
             zones[z] += 1;
             if units.targets()[i].is_none() {
                 idle += 1;
-            } else if z <= 1 && units.speeds()[i] < 0.5 {
+            } else if z <= 1 && units.velocities()[i].xy().length() < 0.5 {
                 stuck += 1;
             }
             if units.combat()[i].engaged {
@@ -605,7 +606,7 @@ fn debug_units(sim: &Sim, p: u8, field: bool) {
                 .take(12)
                 .collect::<String>(),
             t,
-            u.speeds()[i] > 0.5,
+            u.velocities()[i].xy().length() > 0.5,
             u.combat()[i].engaged,
         );
         *lines.entry(key).or_insert(0) += 1;

@@ -55,7 +55,7 @@ pub use heightmap::Heightmap;
 pub use intel::{Ghost, INTEL_CELL_M, INTEL_PERIOD, Intel, RADAR_SPREAD};
 pub use map::{MapInfo, generate_skirmish_map};
 pub use math::{Vec2, Vec3};
-pub use movement::{AIR_GAP_M, CRUISE_ALTITUDE_M, LAND_GAP_M, Overlap};
+pub use movement::{AIR_GAP_M, LAND_GAP_M, Overlap};
 pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};
 pub use replay::{
@@ -71,7 +71,9 @@ pub use structure_types::{
 };
 pub use structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
 pub use transports::{CarryJob, Passenger, Transport, Transports};
-pub use unit_types::{Layer, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind};
+pub use unit_types::{
+    Flight, Layer, STALL_SHARE, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind,
+};
 pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
 pub use view::{
     Blip, BlipKey, IntelMap, OrderInfo, OwnStructureInfo, OwnUnitInfo, PlayerView, StructureInfo,

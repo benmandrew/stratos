@@ -66,7 +66,11 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 6;
+pub const SAVE_VERSION: u32 = 7;
+
+/// The fastest turn a saved unit may have, in radians per second: more
+/// than any type can reach.
+const MAX_SAVED_YAW_RATE: f32 = 10.0;
 
 /// Magic, version, balance fingerprint and body length.
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
@@ -501,21 +505,49 @@ impl Sim {
         if !u.owner.iter().all(|&o| player(o)) {
             return Err("a unit has an unknown owner".into());
         }
-        // Only land units follow routes; aircraft steer straight.
+        // Only land units follow routes; aircraft steer straight. Only
+        // fixed-wing aircraft fly on past a target.
         let known = move_flags::NEED_ROUTE
             | move_flags::DIRECT
             | move_flags::CHECK_LINE
             | move_flags::WAITING
-            | move_flags::LAND;
+            | move_flags::LAND
+            | move_flags::EXTEND;
         for (i, m) in u.mv.iter().enumerate() {
-            let air = u.unit_type[i].def().layer == Layer::Air;
-            let air_flags = m.flags & !(move_flags::WAITING | move_flags::LAND);
+            let t = u.unit_type[i].def();
+            let air = t.layer == Layer::Air;
+            let air_flags =
+                m.flags & !(move_flags::WAITING | move_flags::LAND | move_flags::EXTEND);
             let lands = m.flags & move_flags::LAND != 0;
+            let extends = m.flags & move_flags::EXTEND != 0;
             if m.flags & !known != 0
                 || (air && (air_flags != 0 || m.route != NO_ROUTE))
                 || (!air && lands)
+                || (extends && t.wing().is_none())
             {
                 return Err(format!("row {i} has move state {m:?}"));
+            }
+            // Flight state within what the type can do, so the next tick
+            // steps no further than the spatial grid allows. Crowds push
+            // land units faster than their own speed, up to the land step.
+            let v = u.vel[i];
+            let fastest = if air {
+                t.max_speed + 1.0
+            } else {
+                crate::spatial::max_step(Layer::Land) / crate::TICK_SECONDS + 1.0
+            };
+            if !v.is_finite()
+                || v.xy().length() > fastest
+                || (air && v.z.abs() > crate::movement::flight::CLIMB_RATE)
+                || !u.yaw_rate[i].is_finite()
+                || u.yaw_rate[i].abs() > MAX_SAVED_YAW_RATE
+                || !u.heading[i].is_finite()
+                || u.heading[i].abs() > std::f32::consts::PI + 1e-3
+            {
+                return Err(format!(
+                    "row {i} flies at {v:?}, heading {}, turning {}",
+                    u.heading[i], u.yaw_rate[i]
+                ));
             }
         }
         for w in &u.work {
@@ -892,7 +924,8 @@ persist_struct!(Units {
     pos,
     prev_pos,
     heading,
-    speed,
+    vel,
+    yaw_rate,
     target,
     dest,
     owner,
@@ -1422,6 +1455,122 @@ mod tests {
             }
         }
         assert!(saved >= 2, "too few saves with passengers aboard");
+    }
+
+    /// Aircraft keep their velocity, turn and run state through a save and
+    /// fly on alike; a velocity or turn no type could reach, or a hovering
+    /// aircraft marked as running out from a pass, is refused.
+    #[test]
+    fn flight_state_round_trips_and_is_checked() {
+        let mut a = Sim::new(3, Arc::new(Heightmap::flat(201, 201)));
+        let mut seq = 0;
+        let mut push = |sim: &mut Sim, player: u8, kind: CommandKind| {
+            seq += 1;
+            let tick = sim.current_tick();
+            sim.insert_command(Command {
+                tick,
+                player,
+                seq,
+                kind,
+            })
+            .unwrap();
+        };
+        for (player, unit_type, x) in [
+            (0, UnitTypeId::INTERCEPTOR, 300.0),
+            (0, UnitTypeId::GUNSHIP, 400.0),
+            (1, UnitTypeId::LIGHT_BOMBER, 1_700.0),
+        ] {
+            let pos = Vec2::new(x, 1_000.0);
+            push(&mut a, player, CommandKind::DebugSpawn { pos, unit_type });
+        }
+        a.tick();
+        let h = |i: u32| UnitHandle {
+            index: i,
+            generation: 0,
+        };
+        let target = Vec2::new(1_000.0, 1_600.0);
+        push(
+            &mut a,
+            0,
+            CommandKind::Move {
+                units: vec![h(0), h(1)],
+                target,
+            },
+        );
+        push(
+            &mut a,
+            1,
+            CommandKind::Move {
+                units: vec![h(2)],
+                target,
+            },
+        );
+        for _ in 0..25 {
+            a.tick();
+        }
+        let u = a.units();
+        assert!(
+            u.yaw_rates().iter().any(|&w| w.abs() > 0.05),
+            "none turning"
+        );
+        assert!(u.velocities().iter().all(|v| v.xy().length() > 1.0));
+        let bytes = a.save(&SaveInfo::default());
+        let (mut b, _) = Sim::load(&bytes, Some(&a)).unwrap();
+        assert_eq!(b.units().velocities(), a.units().velocities());
+        assert_eq!(b.units().yaw_rates(), a.units().yaw_rates());
+        for _ in 0..100 {
+            assert_eq!(a.tick(), b.tick());
+        }
+
+        let refused = |f: &dyn Fn(&mut Sim)| {
+            let mut c = a.clone();
+            f(&mut c);
+            let bytes = c.save(&SaveInfo::default());
+            matches!(Sim::load(&bytes, Some(&a)), Err(LoadError::Invalid(_)))
+        };
+        let fighter = |s: &Sim| {
+            let u = s.units();
+            (0..u.len())
+                .find(|&i| u.types()[i] == UnitTypeId::INTERCEPTOR)
+                .unwrap()
+        };
+        let hover = |s: &Sim| {
+            let u = s.units();
+            (0..u.len())
+                .find(|&i| u.types()[i] == UnitTypeId::GUNSHIP)
+                .unwrap()
+        };
+        assert!(!refused(&|_| ()));
+        assert!(refused(&|s| {
+            let i = fighter(s);
+            s.units.vel[i].x = 2.0 * UnitTypeId::INTERCEPTOR.def().max_speed;
+        }));
+        assert!(refused(&|s| {
+            let i = fighter(s);
+            s.units.vel[i].y = f32::NAN;
+        }));
+        assert!(refused(&|s| {
+            let i = fighter(s);
+            s.units.yaw_rate[i] = 2.0 * MAX_SAVED_YAW_RATE;
+        }));
+        assert!(refused(&|s| {
+            let i = fighter(s);
+            s.units.vel[i].z = 2.0 * crate::movement::flight::CLIMB_RATE;
+        }));
+        for heading in [f32::NAN, 1e30, 4.0] {
+            assert!(refused(&|s| {
+                let i = hover(s);
+                s.units.heading[i] = heading;
+            }));
+        }
+        assert!(refused(&|s| {
+            let i = hover(s);
+            s.units.mv[i].flags |= move_flags::EXTEND;
+        }));
+        assert!(!refused(&|s| {
+            let i = fighter(s);
+            s.units.mv[i].flags |= move_flags::EXTEND;
+        }));
     }
 
     fn reframe(body: &[u8]) -> Vec<u8> {

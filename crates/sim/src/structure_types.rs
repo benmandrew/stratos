@@ -261,7 +261,7 @@ const AA_TURRET_GUN: Weapon = Weapon {
     reload: 0.5,
     damage: 20.0,
     damage_radius: 4.0,
-    speed: 320.0,
+    speed: 480.0,
     spread: 0.02,
     ..weapon("AA turret cannon", WeaponKind::Direct, Targets::AIR)
 };
@@ -270,7 +270,7 @@ const SAM_TURRET: Weapon = Weapon {
     range: 450.0,
     reload: 1.5,
     damage: 160.0,
-    speed: 160.0,
+    speed: 320.0,
     spread: 0.02,
     ..weapon(
         "SAM battery",

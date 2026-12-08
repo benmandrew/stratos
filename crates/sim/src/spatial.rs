@@ -23,10 +23,21 @@ use crate::unit_types::{Layer, UnitTypeId};
 /// to at most four cells.
 pub const SPATIAL_CELL_M: f32 = 64.0;
 
-/// The furthest any unit moves in one tick, in metres. The grid holds
-/// positions from the start of the tick; queries made after movement
-/// widen their reach by this and test the units' current positions.
+/// The furthest any land unit moves in one tick, in metres. The grid
+/// holds positions from the start of the tick; queries made after
+/// movement widen their reach by [`max_step`] for the layer and test the
+/// units' current positions.
 pub const MAX_STEP_M: f32 = 6.0;
+/// The furthest any aircraft moves in one tick, in metres: 160 m/s.
+pub const MAX_AIR_STEP_M: f32 = 16.0;
+
+/// The furthest a unit of `layer` moves in one tick, in metres.
+pub const fn max_step(layer: Layer) -> f32 {
+    match layer {
+        Layer::Land => MAX_STEP_M,
+        Layer::Air => MAX_AIR_STEP_M,
+    }
+}
 
 /// Cells per task in the parallel prefix sum.
 const PREFIX_CHUNK: usize = 1 << 14;

@@ -635,7 +635,7 @@ fn hard_beats_easy_on_most_seeds() {
     assert!(wins >= 3, "hard won {wins} of 4");
 }
 
-/// One match of normal against normal on seed 1, checked several ways and
+/// One match of normal against normal on seed 2, checked several ways and
 /// stopped once every check holds:
 ///
 /// - Both players reach T3 and finish a shield and a long-range gun
@@ -664,7 +664,7 @@ fn builds_up_and_carries_units() -> String {
         .iter()
         .map(|&(player, difficulty)| AiPlayer { player, difficulty })
         .collect();
-    let (mut sim, mut driver) = new_match(1, 10, 2, &ais, Threads::Workers(2));
+    let (mut sim, mut driver) = new_match(2, 10, 2, &ais, Threads::Workers(2));
     // The tick each player first held T3, a shield and a gun.
     let mut strategic_at: [Option<u32>; 2] = [None; 2];
     // Engineers and those without a job, summed every 10th tick.

@@ -8,14 +8,16 @@
 //! deduplicates their keys, and computes the missing fields in parallel
 //! into the cache. Phase 3 rebuilds the spatial grid and moves every unit
 //! in parallel. Each unit reads the cache, the grids and the positions at
-//! the start of the tick, and writes only its own row.
+//! the start of the tick, and writes only its own row. Aircraft fly in
+//! [`flight`].
+
+pub(crate) mod flight;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rayon::prelude::*;
 
-use crate::combat::centre;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
@@ -24,20 +26,8 @@ use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
 use crate::structures::Structures;
-use crate::transports::HOVER_M;
 use crate::unit_types::{Layer, MAX_RADIUS, UnitType, UnitTypeId};
-use crate::units::{Combat, MoveState, NO_ROUTE, Order, Target, Units, move_flags};
-
-/// Height aircraft cruise at above the terrain, in metres.
-pub const CRUISE_ALTITUDE_M: f32 = 60.0;
-/// Fastest climb or descent of an aircraft, in metres per second.
-const CLIMB_RATE: f32 = 25.0;
-/// Aircraft never fly lower than this above the terrain, in metres.
-const MIN_AIR_CLEARANCE_M: f32 = 20.0;
-/// Aircraft circle at this multiple of their tightest turn radius.
-const CIRCLE_FACTOR: f32 = 1.3;
-/// Deceleration of an aircraft setting down on its slot, in m/s².
-const SET_DOWN_BRAKE: f32 = 5.0;
+use crate::units::{Combat, MoveState, NO_GROUP, NO_ROUTE, Order, Units, move_flags};
 
 /// Gap between neighbouring formation slots, beyond the footprints.
 pub const LAND_GAP_M: f32 = 4.0;
@@ -132,6 +122,12 @@ pub struct Scratch {
     /// Whether each unit moves this tick: it has a goal and is not holding
     /// to fight.
     moving: Vec<bool>,
+    /// Each unit's velocity at the start of the tick, for aircraft that
+    /// lead their targets.
+    vel0: Vec<Vec3>,
+    /// For each air group with members on the move, sorted by group ID:
+    /// the centre of its slowest members, which faster aircraft escort.
+    pace: Vec<(u32, Vec2)>,
 }
 
 /// How deeply units of one layer overlap, for checks and benchmarks. For
@@ -364,6 +360,8 @@ impl Sim {
             pos,
             prev_pos,
             heading,
+            vel,
+            yaw_rate,
             target,
             dest,
             unit_type,
@@ -379,6 +377,15 @@ impl Sim {
             .with_min_len(MIN_LEN)
             .map(|(t, o, c)| t.is_some() && !holds(c, t, o))
             .collect_into_vec(&mut self.scratch.moving);
+        self.scratch.vel0.clone_from(vel);
+        air_pace(
+            &mut self.scratch.pace,
+            &self.groups,
+            unit_type,
+            target,
+            mv,
+            prev_pos,
+        );
         let ctx = MoveCtx {
             owner,
             map: &self.heightmap,
@@ -396,6 +403,8 @@ impl Sim {
         (
             pos.par_iter_mut(),
             heading.par_iter_mut(),
+            vel.par_iter_mut(),
+            yaw_rate.par_iter_mut(),
             target.par_iter_mut(),
             mv.par_iter_mut(),
             order.par_iter_mut(),
@@ -403,11 +412,13 @@ impl Sim {
             .into_par_iter()
             .enumerate()
             .with_min_len(MIN_LEN)
-            .for_each(|(i, (pos, heading, target, mv, order))| {
+            .for_each(|(i, (pos, heading, vel, yaw_rate, target, mv, order))| {
                 let row = Row {
                     i,
                     pos,
                     heading,
+                    vel,
+                    yaw_rate,
                     target,
                     mv,
                     order,
@@ -417,6 +428,38 @@ impl Sim {
                     Layer::Air => ctx.move_air(row),
                 }
             });
+    }
+}
+
+/// Fills `pace` with the centre of each air group's slowest members that
+/// are still on the move, sorted by group ID, in row order within each.
+fn air_pace(
+    pace: &mut Vec<(u32, Vec2)>,
+    groups: &Groups,
+    types: &[UnitTypeId],
+    target: &[Option<Vec2>],
+    mv: &[MoveState],
+    pos: &[Vec3],
+) {
+    let mut rows: Vec<(u32, u32)> = Vec::new();
+    for (i, t) in types.iter().enumerate() {
+        let def = t.def();
+        let group = mv[i].group;
+        if def.layer != Layer::Air || target[i].is_none() || group == NO_GROUP {
+            continue;
+        }
+        if groups.get(group).is_some_and(|g| def.max_speed <= g.speed) {
+            rows.push((group, i as u32));
+        }
+    }
+    rows.sort_unstable();
+    pace.clear();
+    for run in rows.chunk_by(|a, b| a.0 == b.0) {
+        let mut sum = Vec2::ZERO;
+        for &(_, i) in run {
+            sum += pos[i as usize].xy();
+        }
+        pace.push((run[0].0, sum / run.len() as f32));
     }
 }
 
@@ -489,6 +532,8 @@ struct Row<'a> {
     i: usize,
     pos: &'a mut Vec3,
     heading: &'a mut f32,
+    vel: &'a mut Vec3,
+    yaw_rate: &'a mut f32,
     target: &'a mut Option<Vec2>,
     mv: &'a mut MoveState,
     order: &'a mut Order,
@@ -706,25 +751,6 @@ impl MoveCtx<'_> {
             from
         }
     }
-
-    /// Where an armed aircraft heads to engage, if anywhere: the position
-    /// of its first weapon's target, unless it is on a plain move order.
-    fn chase(&self, i: usize, row: &Row) -> Option<Vec2> {
-        if row.target.is_some() && *row.order == Order::Move {
-            return None;
-        }
-        match self.combat[i].weapons.iter().find_map(|w| w.target)? {
-            Target::Unit(h) => {
-                let j = self.slots.resolve(h.index, h.generation)?;
-                Some(centre(self.prev[j], self.types[j].def()).xy())
-            }
-            Target::Structure(h) => {
-                let j = self.structures.dense_index(h)?;
-                Some(self.structures.footprint[j].centre())
-            }
-        }
-    }
-
     fn move_land(&self, mut row: Row) {
         let i = row.i;
         let t = self.types[i].def();
@@ -796,7 +822,9 @@ impl MoveCtx<'_> {
         if moved_len > 1e-4 {
             *row.heading = libm::atan2f(moved.y, moved.x);
         }
-        *row.pos = next.extend(self.map.sample(next));
+        let z = self.map.sample(next);
+        *row.vel = (moved / TICK_SECONDS).extend((z - self.prev[i].z) / TICK_SECONDS);
+        *row.pos = next.extend(z);
 
         if row.target.is_none() || holding {
             return;
@@ -821,103 +849,6 @@ impl MoveCtx<'_> {
         } else if before < STUCK_REPLAN && m.stuck >= STUCK_REPLAN {
             m.flags = move_flags::NEED_ROUTE;
         }
-    }
-
-    fn move_air(&self, mut row: Row) {
-        let i = row.i;
-        let t = self.types[i].def();
-        let prev = self.prev[i];
-        let p = prev.xy();
-        let dest = self.dest[i];
-        if row.target.is_some() && row.mv.has(move_flags::LAND) {
-            self.set_down(row);
-            return;
-        }
-        let speed = match row.target {
-            Some(_) => self.group(row.mv).map_or(t.max_speed, |g| g.speed),
-            None => t.max_speed,
-        };
-        let circle = speed / t.turn_rate * CIRCLE_FACTOR;
-        let chase = self.chase(i, &row);
-        let dest = chase.unwrap_or(dest);
-        let to_dest = dest - p;
-        let dist = to_dest.length();
-        if row.target.is_some() && chase.is_none() && dist <= circle {
-            let wait = self.waits(row.mv);
-            row.arrive(wait);
-        }
-        let desired = if row.target.is_some() || chase.is_some() || dist > 2.0 * circle {
-            to_dest
-        } else if dist > 1e-3 {
-            // Circle counter-clockwise, pulled back onto the circle.
-            let out = (p - dest) / dist;
-            let tangent = Vec2::new(-out.y, out.x);
-            tangent + out * ((circle - dist) / circle)
-        } else {
-            heading_vec(*row.heading)
-        };
-        let push = self.separation(i, Layer::Air, p, t.radius);
-        let desired = desired / desired.length().max(1e-6) + push * AIR_SEPARATION_WEIGHT;
-
-        let want = libm::atan2f(desired.y, desired.x);
-        let max_turn = t.turn_rate * TICK_SECONDS;
-        let turn = wrap_angle(want - *row.heading).clamp(-max_turn, max_turn);
-        let h = wrap_angle(*row.heading + turn);
-        let next = self.map.clamp(p + heading_vec(h) * (speed * TICK_SECONDS));
-        let ground = self.map.sample(next);
-        let climb = CLIMB_RATE * TICK_SECONDS;
-        let z = prev.z + (ground + CRUISE_ALTITUDE_M - prev.z).clamp(-climb, climb);
-        // An aircraft taking off from low down climbs to its clearance
-        // instead of jumping there.
-        let low = prev.z - self.map.sample(p) + climb;
-        *row.heading = h;
-        *row.pos = next.extend(z.max(ground + MIN_AIR_CLEARANCE_M.min(low)));
-    }
-
-    /// An aircraft setting down at its slot, a transport: it flies there
-    /// as usual, turning, until it is within twice its circling radius,
-    /// then goes straight to the slot, slowing to stop on it, and descends
-    /// to [`HOVER_M`] above the ground. It does not arrive, and keeps
-    /// clear of no one.
-    fn set_down(&self, row: Row) {
-        let i = row.i;
-        let t = self.types[i].def();
-        let prev = self.prev[i];
-        let p = prev.xy();
-        let to_dest = self.dest[i] - p;
-        let dist = to_dest.length();
-        let approach = 2.0 * t.max_speed / t.turn_rate * CIRCLE_FACTOR;
-        let max_turn = t.turn_rate * TICK_SECONDS;
-        let climb = CLIMB_RATE * TICK_SECONDS;
-        let (next, h, height) = if dist > approach {
-            let want = libm::atan2f(to_dest.y, to_dest.x);
-            let turn = wrap_angle(want - *row.heading).clamp(-max_turn, max_turn);
-            let h = wrap_angle(*row.heading + turn);
-            let next = p + heading_vec(h) * (t.max_speed * TICK_SECONDS);
-            (self.map.clamp(next), h, CRUISE_ALTITUDE_M)
-        } else {
-            // Slow down at a constant 5 m/s², to stop on the slot.
-            let speed = (2.0 * SET_DOWN_BRAKE * dist).sqrt().clamp(1.0, t.max_speed);
-            let step = speed * TICK_SECONDS;
-            let next = if step >= dist {
-                self.dest[i]
-            } else {
-                p + to_dest * (step / dist)
-            };
-            let h = if dist > 1.0 {
-                let want = libm::atan2f(to_dest.y, to_dest.x);
-                wrap_angle(
-                    *row.heading + wrap_angle(want - *row.heading).clamp(-max_turn, max_turn),
-                )
-            } else {
-                *row.heading
-            };
-            (next, h, HOVER_M)
-        };
-        let ground = self.map.sample(next);
-        let z = prev.z + (ground + height - prev.z).clamp(-climb, climb);
-        *row.heading = h;
-        *row.pos = next.extend(z.max(ground + HOVER_M));
     }
 }
 

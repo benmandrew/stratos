@@ -43,7 +43,7 @@ use crate::projectiles::{WeaponRef, WeaponSource};
 use crate::rng::{rand_u64, stream, unit_f32};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
-use crate::spatial::{MAX_STEP_M, SpatialGrid, StructureGrid};
+use crate::spatial::{SpatialGrid, StructureGrid, max_step};
 use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, ShieldState, StructureHandle, Structures};
 use crate::unit_types::{
@@ -241,7 +241,7 @@ impl<'a> StructView<'a> {
 
 /// Read-only view of the world for hit tests, after movement. The grid
 /// holds positions from the start of the tick; tests widen their reach by
-/// [`MAX_STEP_M`] and use the current positions.
+/// [`max_step`] for the layer and use the current positions.
 pub(crate) struct World<'a> {
     pub grid: &'a SpatialGrid,
     pub map: &'a Heightmap,
@@ -404,7 +404,7 @@ impl World<'_> {
         let limit = terrain.unwrap_or(1.0);
         let mut best: Option<(f32, EntityId, Struck)> = None;
         let mid = ((a + b) * 0.5).xy();
-        let reach = len * 0.5 + MAX_RADIUS + MAX_STEP_M + fuse;
+        let reach = |layer| len * 0.5 + MAX_RADIUS + max_step(layer) + fuse;
         let mut offer = |s: f32, id: EntityId, r: Struck| {
             if s <= limit && best.is_none_or(|(bs, bid, _)| (s, id) < (bs, bid)) {
                 best = Some((s, id, r));
@@ -431,7 +431,7 @@ impl World<'_> {
                 Layer::Air => fuse,
             };
             let g = self.grid.layer(layer);
-            self.grid.for_each_near(layer, mid, reach, |e| {
+            self.grid.for_each_near(layer, mid, reach(layer), |e| {
                 if g.owner[e] == owner {
                     return;
                 }
@@ -542,10 +542,10 @@ impl World<'_> {
         owner: u8,
         mut f: impl FnMut(Row),
     ) {
-        let reach = radius + MAX_RADIUS + MAX_STEP_M;
+        let reach = |layer| radius + MAX_RADIUS + max_step(layer);
         let mut cover: Vec<(Vec3, f32)> = Vec::new();
         self.st
-            .for_each_enemy_bubble(p.xy(), reach, owner, |c, r, _| {
+            .for_each_enemy_bubble(p.xy(), reach(Layer::Air), owner, |c, r, _| {
                 if (p - c).length_squared() > r * r {
                     cover.push((c, r));
                 }
@@ -556,7 +556,7 @@ impl World<'_> {
                 continue;
             }
             let g = self.grid.layer(layer);
-            self.grid.for_each_near(layer, p.xy(), reach, |e| {
+            self.grid.for_each_near(layer, p.xy(), reach(layer), |e| {
                 if g.owner[e] == owner {
                     return;
                 }
@@ -1306,7 +1306,10 @@ fn fire(
             WeaponKind::Direct => {
                 let v = world.row_velocity(r);
                 let at = match r {
-                    Row::Unit(j) if world.types[j].def().layer == Layer::Air => {
+                    // A fixed-wing aircraft flies along its heading, so it
+                    // is led along its turn; a hovering one, which faces
+                    // apart from its course, linearly.
+                    Row::Unit(j) if world.types[j].def().wing().is_some() => {
                         let d = headings[0][j] - headings[1][j];
                         let turn = libm::remainderf(d, std::f32::consts::TAU) / TICK_SECONDS;
                         lead_aircraft(me, aim, v, turn, w.speed)
