@@ -174,7 +174,32 @@ pub struct Instance {
     pub team: u32,
     /// Icon size multiplier; models ignore it.
     pub scale: f32,
-    pub _pad: f32,
+    /// Bank and pitch before the tick, then after it, as signed bytes
+    /// of a quarter turn: see [`Attitude`]. Zero for land units.
+    pub attitude: [i8; 4],
+}
+
+/// An aircraft's bank and pitch, in radians. A positive roll lifts the
+/// left wing, so an aircraft turning left has a negative roll; a positive
+/// pitch lifts the nose. The model turns by pitch, then roll, after its
+/// heading.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Attitude {
+    pub roll: f32,
+    pub pitch: f32,
+}
+
+impl Attitude {
+    /// Each angle as a signed byte of a quarter turn, as the shader's
+    /// `Snorm8x4` attribute reads it.
+    fn pack(self) -> [i8; 2] {
+        let byte = |a: f32| {
+            (a / std::f32::consts::FRAC_PI_2 * 127.0)
+                .round()
+                .clamp(-127.0, 127.0) as i8
+        };
+        [byte(self.roll), byte(self.pitch)]
+    }
 }
 
 const _: () = assert!(size_of::<Instance>() == 64);
@@ -201,6 +226,16 @@ impl Instance {
             turret_prev: prev,
             turret_cur: cur,
             ..body
+        }
+    }
+
+    /// The same, banked and pitched as `prev`, then `cur`.
+    pub fn tilted(self, prev: Attitude, cur: Attitude) -> Self {
+        let [a, b] = prev.pack();
+        let [c, d] = cur.pack();
+        Self {
+            attitude: [a, b, c, d],
+            ..self
         }
     }
 
@@ -692,6 +727,7 @@ impl SpecializedMeshPipeline for InstancePipeline {
                 attribute(VertexFormat::Float32, 48, 3),
                 attribute(VertexFormat::Uint32, 52, 4),
                 attribute(VertexFormat::Float32, 56, 5),
+                attribute(VertexFormat::Snorm8x4, 60, 6),
             ]
         };
         d.vertex.buffers.push(VertexBufferLayout {

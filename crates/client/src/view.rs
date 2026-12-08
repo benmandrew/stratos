@@ -35,7 +35,7 @@ use bevy::camera::primitives::{Frustum, Sphere as Bounds};
 
 use crate::frame::Frame;
 use crate::icons;
-use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches, InstanceGlobals};
+use crate::instancing::{Attitude, Batch, BatchKind, Instance, InstanceBatches, InstanceGlobals};
 use crate::intel::Viewpoint;
 use crate::models::ModelAssets;
 use crate::models::material::{TeamMaterial, TeamMaterials};
@@ -189,8 +189,66 @@ struct UnitDrawn {
     /// Turret yaw relative to the body, before and after the tick.
     turret_prev: f32,
     turret: f32,
+    /// An aircraft's bank and pitch before and after the tick, and its
+    /// velocity over the tick, in the simulation's frame.
+    attitude_prev: Attitude,
+    attitude: Attitude,
+    vel: sim::Vec3,
     /// Whether it shows its low-detail mesh.
     far: bool,
+}
+
+/// A hovering aircraft leans this many radians at top speed, nose down
+/// when flying forward and to the side it slides.
+const HOVER_LEAN: f32 = 0.2;
+/// Nor does it lean more than this.
+const HOVER_LEAN_MAX: f32 = 0.5;
+/// A hovering aircraft moves this share of the way to its new lean each
+/// tick, so that the jolts of its controller do not show.
+const HOVER_EASE: f32 = 0.4;
+
+/// An aircraft's bank and pitch after a tick, given its velocity `vel`
+/// and turn rate over it, its heading, and how it was drawn before
+/// (`None` when it was not). A fixed-wing aircraft banks as far as its
+/// turn takes and points its nose along its climb. A hovering one leans
+/// into its acceleration and its speed. Land units stay level.
+fn attitude(
+    t: &sim::UnitType,
+    vel: sim::Vec3,
+    yaw_rate: f32,
+    heading: f32,
+    was: Option<&UnitDrawn>,
+    dt: f32,
+) -> Attitude {
+    const G: f32 = 9.81;
+    match t.flight {
+        sim::Flight::Ground => Attitude::default(),
+        sim::Flight::Wing { .. } => {
+            let speed = vel.xy().length();
+            Attitude {
+                roll: -(speed * yaw_rate / G).atan(),
+                pitch: vel.z.atan2(speed),
+            }
+        }
+        sim::Flight::Hover { .. } => {
+            let v = vel.xy();
+            let accel = was.map_or(sim::Vec2::ZERO, |w| (v - w.vel.xy()) / dt);
+            let fwd = sim::Vec2::new(heading.cos(), heading.sin());
+            let left = sim::Vec2::new(-fwd.y, fwd.x);
+            // Lean down towards `axis` as the aircraft speeds up or
+            // moves along it.
+            let lean = |axis: sim::Vec2| {
+                let a = -(accel.dot(axis) / G).atan() - HOVER_LEAN * v.dot(axis) / t.max_speed;
+                a.clamp(-HOVER_LEAN_MAX, HOVER_LEAN_MAX)
+            };
+            let (pitch, roll) = (lean(fwd), lean(left));
+            let before = was.map_or(Attitude::default(), |w| w.attitude);
+            Attitude {
+                roll: before.roll + (roll - before.roll) * HOVER_EASE,
+                pitch: before.pitch + (pitch - before.pitch) * HOVER_EASE,
+            }
+        }
+    }
 }
 
 /// The instance batches units are drawn in.
@@ -481,14 +539,22 @@ fn fill_unit_batches(
         views.by_id.reserve(units.len());
         let before = &views.spare;
         let step = TURRET_TURN * TICK_S * ticks as f32;
+        let dt = TICK_S * ticks as f32;
         for i in 0..units.len() {
-            let was = before.get(&units.ids[i]).copied().unwrap_or_default();
+            let seen = before.get(&units.ids[i]);
+            let was = seen.copied().unwrap_or_default();
             let want = units.aims[i].map_or(0.0, |a| a - units.headings[i]);
+            let def = units.types[i].def();
+            let (vel, heading) = (units.vel[i], units.headings[i]);
+            let now = attitude(def, vel, units.yaw_rates[i], heading, seen, dt);
             views.by_id.insert(
                 units.ids[i],
                 UnitDrawn {
                     turret_prev: was.turret,
                     turret: turn(was.turret, want, step),
+                    attitude_prev: seen.map_or(now, |w| w.attitude),
+                    attitude: now,
+                    vel,
                     far: was.far,
                 },
             );
@@ -520,7 +586,8 @@ fn fill_unit_batches(
             units.cur[i],
             units.headings[i],
             owner,
-        );
+        )
+        .tilted(drawn.attitude_prev, drawn.attitude);
         if drawn.far {
             staged[far].instances.push(instance);
             continue;
@@ -1264,6 +1331,66 @@ fn sync_shields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fighter turning left banks left, lowering its left wing, and one
+    /// turning right banks right; a climb lifts the nose. A gunship
+    /// speeding up forward dips its nose, and leans the way it slides. A
+    /// tank stays level.
+    #[test]
+    fn aircraft_bank_into_turns_and_lean_into_motion() {
+        let fighter = sim::UnitTypeId::INTERCEPTOR.def();
+        let v = sim::Vec3::new(100.0, 0.0, 0.0);
+        let left = attitude(fighter, v, 0.3, 0.0, None, 0.1);
+        let right = attitude(fighter, v, -0.3, 0.0, None, 0.1);
+        assert!(left.roll < -1.0 && left.roll > -1.4, "{left:?}");
+        assert_eq!(right.roll, -left.roll);
+        // 100 m/s at 0.3 rad/s pulls 3 g: about 72 degrees of bank.
+        assert!((left.roll + (3.0f32 / 0.981).atan()).abs() < 0.01);
+        let climb = attitude(
+            fighter,
+            sim::Vec3::new(100.0, 0.0, 20.0),
+            0.0,
+            0.0,
+            None,
+            0.1,
+        );
+        assert!(climb.pitch > 0.19 && climb.pitch < 0.2, "{climb:?}");
+        assert_eq!(climb.roll, 0.0);
+
+        let gunship = sim::UnitTypeId::GUNSHIP.def();
+        let still = UnitDrawn::default();
+        let fwd = attitude(
+            gunship,
+            sim::Vec3::new(1.0, 0.0, 0.0),
+            0.0,
+            0.0,
+            Some(&still),
+            0.1,
+        );
+        assert!(fwd.pitch < -0.01 && fwd.roll == 0.0, "{fwd:?}");
+        let slide = attitude(
+            gunship,
+            sim::Vec3::new(0.0, 1.0, 0.0),
+            0.0,
+            0.0,
+            Some(&still),
+            0.1,
+        );
+        assert!(slide.roll < -0.01 && slide.pitch == 0.0, "{slide:?}");
+        // It eases into its lean: steady flight at top speed settles at
+        // the lean for that speed.
+        let mut drawn = UnitDrawn::default();
+        let top = sim::Vec3::new(gunship.max_speed, 0.0, 0.0);
+        for _ in 0..30 {
+            drawn.attitude = attitude(gunship, top, 0.0, 0.0, Some(&drawn), 0.1);
+            drawn.vel = top;
+        }
+        assert!((drawn.attitude.pitch + HOVER_LEAN).abs() < 1e-3);
+
+        let tank = sim::UnitTypeId::LIGHT_TANK.def();
+        let level = attitude(tank, sim::Vec3::new(5.0, 0.0, 1.0), 0.5, 0.0, None, 0.1);
+        assert_eq!(level, Attitude::default());
+    }
 
     /// A falling hull starts level on its unit's heading, where the unit
     /// was drawn, then noses down along its arc as it rolls; it ends at

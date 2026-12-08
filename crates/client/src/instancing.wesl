@@ -1,9 +1,10 @@
 // Instanced units and lines: see instancing.rs.
 //
-// Each instance carries its previous and current position and heading,
-// and for turrets a pivot and turret yaw. The vertex stage interpolates
-// them by globals.fraction:
-//   world = T(position) · Ry(yaw) · T(pivot) · Ry(turret yaw) · vertex.
+// Each instance carries its previous and current position, heading,
+// pitch and roll, and for turrets a pivot and turret yaw. The vertex
+// stage interpolates them by globals.fraction:
+//   world = T(position) · Ry(yaw) · Rz(pitch) · Rx(roll) · T(pivot)
+//           · Ry(turret yaw) · vertex.
 //
 // Models are lit as models/team.wesl lights the team material. Icons are
 // flat, faced to the camera at a constant size on screen, in the team
@@ -45,6 +46,7 @@ struct BatchParams {
 @group(2) @binding(105) var<uniform> params: BatchParams;
 
 const TAU: f32 = 6.283185307179586;
+const FRAC_PI_2: f32 = 1.5707963267948966;
 
 // The angle t of the way from a to b, turning the shorter way.
 fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
@@ -57,6 +59,17 @@ fn rotate_y(v: vec3<f32>, a: f32) -> vec3<f32> {
     let c = cos(a);
     let s = sin(a);
     return vec3(c * v.x + s * v.z, v.y, c * v.z - s * v.x);
+}
+
+// Rotation by pitch about +Z, after roll about +X: an aircraft's
+// attitude in its own frame, nose along +x.
+fn tilt(v: vec3<f32>, roll: f32, pitch: f32) -> vec3<f32> {
+    let cr = cos(roll);
+    let sr = sin(roll);
+    let r = vec3(v.x, cr * v.y - sr * v.z, sr * v.y + cr * v.z);
+    let cp = cos(pitch);
+    let sp = sin(pitch);
+    return vec3(cp * r.x - sp * r.y, sp * r.x + cp * r.y, r.z);
 }
 
 fn team_colour(team: u32) -> vec3<f32> {
@@ -96,6 +109,8 @@ struct ModelVertex {
     @location(11) turret_cur: f32,
     @location(12) team: u32,
     @location(13) scale: f32,
+    // Previous roll and pitch, then current, over a quarter turn.
+    @location(14) attitude: vec4<f32>,
 }
 
 struct ModelOutput {
@@ -115,14 +130,17 @@ fn model_vertex(v: ModelVertex) -> ModelOutput {
     let p = mix(v.prev.xyz, v.cur.xyz, f);
     let yaw = lerp_angle(v.prev.w, v.cur.w, f);
     let turret = lerp_angle(v.pivot.w, v.turret_cur, f);
-    let world = p + rotate_y(v.pivot.xyz + rotate_y(v.position, turret), yaw);
-    let turn = yaw + turret;
+    let att = mix(v.attitude.xy, v.attitude.zw, f) * FRAC_PI_2;
+    let body = tilt(v.pivot.xyz + rotate_y(v.position, turret), att.x, att.y);
+    let world = p + rotate_y(body, yaw);
+    let normal = rotate_y(tilt(rotate_y(v.normal, turret), att.x, att.y), yaw);
+    let tangent = rotate_y(tilt(rotate_y(v.tangent.xyz, turret), att.x, att.y), yaw);
 
     var out: ModelOutput;
     out.world_position = vec4(world, 1.0);
     out.position = view.clip_from_world * out.world_position;
-    out.world_normal = normalize(rotate_y(v.normal, turn));
-    out.world_tangent = vec4(normalize(rotate_y(v.tangent.xyz, turn)), v.tangent.w);
+    out.world_normal = normalize(normal);
+    out.world_tangent = vec4(normalize(tangent), v.tangent.w);
     out.uv = v.uv;
     out.uv_b = v.uv_b;
     out.color = v.color;

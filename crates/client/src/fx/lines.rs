@@ -1,8 +1,9 @@
 //! Lines drawn through instanced line batches (see
 //! [`crate::instancing::Line`]) instead of gizmos: tracers behind
 //! projectiles, with a smoke trail behind missiles, beams, long-range
-//! shells, health bars, and a faint line from each aircraft down to the
-//! ground. Tracers, beams and aircraft lines are filled once per tick and
+//! shells, health bars, a faint line from each aircraft down to the
+//! ground, and engine trails behind the aircraft nearest the camera.
+//! Tracers, beams, aircraft lines and trails are filled once per tick and
 //! interpolated on the GPU, like the units; health bars also when the
 //! camera or selection changes; long-range shells, which are few, when
 //! the zoom changes too.
@@ -32,20 +33,32 @@ const BAR_WIDTH: f32 = 4.0;
 const ALTITUDE_WIDTH: f32 = 2.0;
 /// Segments in each of the three circles round a long-range shell's head.
 const HEAD_SEGMENTS: usize = 12;
+/// Engine trails: the ticks of flight each one shows, its width in
+/// pixels, the most aircraft that have one, and how far from the eye
+/// they may be, in metres. An aircraft slower than `TRAIL_SPEED` m/s, a
+/// hovering one at rest, leaves none.
+const TRAIL_TICKS: usize = 8;
+const TRAIL_WIDTH: f32 = 2.0;
+const TRAIL_MAX: usize = 96;
+const TRAIL_DIST: f32 = 2_000.0;
+const TRAIL_SPEED: f32 = 15.0;
 
 pub struct LinesPlugin;
 
 impl Plugin for LinesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LineBatches>().add_systems(
-            Update,
-            (
-                fill_shots,
-                fill_long_shells,
-                fill_health_bars,
-                fill_altitude,
-            ),
-        );
+        app.init_resource::<LineBatches>()
+            .init_resource::<Trails>()
+            .add_systems(
+                Update,
+                (
+                    fill_shots,
+                    fill_long_shells,
+                    fill_health_bars,
+                    fill_altitude,
+                    fill_trails,
+                ),
+            );
     }
 }
 
@@ -56,11 +69,12 @@ enum Kind {
     LongShells,
     Bars,
     Altitude,
+    Trails,
 }
 
 #[derive(Resource, Default)]
 struct LineBatches {
-    index: Option<[usize; 4]>,
+    index: Option<[usize; 5]>,
     /// What each batch was last filled for: strategic zoom, and the
     /// camera's distance for long-range shells.
     shots_strategic: Option<bool>,
@@ -294,9 +308,130 @@ fn fill_altitude(
     }
 }
 
+/// Where each aircraft has been over the last [`TRAIL_TICKS`] ticks,
+/// newest first, by unit ID.
+#[derive(Resource, Default)]
+struct Trails {
+    tick: Option<u32>,
+    resets: u32,
+    strategic: Option<bool>,
+    by_id: bevy::platform::collections::HashMap<u64, Vec<Vec3>>,
+}
+
+impl Trails {
+    /// Records this tick's aircraft positions; forgets aircraft gone from
+    /// the frame.
+    fn record(&mut self, frame: &Frame) {
+        let units = &frame.units;
+        let mut by_id = std::mem::take(&mut self.by_id);
+        let mut next = bevy::platform::collections::HashMap::with_capacity(by_id.len());
+        for i in (0..units.len()).filter(|&i| units.is_air(i)) {
+            let mut points = by_id.remove(&units.ids[i]).unwrap_or_default();
+            if points.is_empty() {
+                points.push(units.prev[i]);
+            }
+            points.insert(0, units.cur[i]);
+            points.truncate(TRAIL_TICKS + 1);
+            next.insert(units.ids[i], points);
+        }
+        self.by_id = next;
+    }
+}
+
+/// The segments of a trail through `points`, newest first, the first the
+/// aircraft's position now. Each segment's anchor moves one point on
+/// through the tick, so the trail follows the aircraft smoothly, and it
+/// fades from `colour` to clear at its end.
+fn trail(points: &[Vec3], colour: Color) -> impl Iterator<Item = Line> + '_ {
+    let n = points.len().saturating_sub(1);
+    let alpha = move |k: usize| colour.with_alpha(colour.alpha() * (1.0 - k as f32 / n as f32));
+    (0..n).map(move |k| {
+        let (new, old) = (points[k], points[k + 1]);
+        Line::moving(
+            old,
+            new,
+            Vec3::ZERO,
+            old - new,
+            TRAIL_WIDTH,
+            [alpha(k), alpha(k + 1)],
+        )
+    })
+}
+
+/// After each tick, the engine trails of the moving aircraft nearest the
+/// camera, in close view.
+fn fill_trails(
+    frame: Res<Frame>,
+    rts: Res<RtsCamera>,
+    camera: Single<&Transform, With<Camera3d>>,
+    mesh: Res<LineMesh>,
+    mut trails: ResMut<Trails>,
+    mut lines: ResMut<LineBatches>,
+    mut batches: ResMut<InstanceBatches>,
+) {
+    let strategic = rts.is_strategic();
+    if trails.resets != frame.resets {
+        trails.resets = frame.resets;
+        trails.by_id.clear();
+        trails.tick = None;
+    }
+    let advance = frame.tick.is_some() && trails.tick != frame.tick;
+    if !advance && trails.strategic == Some(strategic) {
+        return;
+    }
+    if advance {
+        trails.tick = frame.tick;
+        trails.record(&frame);
+    }
+    trails.strategic = Some(strategic);
+    let out = lines.refill(Kind::Trails, &mesh, &mut batches);
+    if strategic {
+        return;
+    }
+    let units = &frame.units;
+    let eye = camera.translation;
+    let mut near: Vec<(f32, usize)> = (0..units.len())
+        .filter(|&i| units.is_air(i) && units.shown[i])
+        .filter(|&i| units.vel[i].xy().length() >= TRAIL_SPEED)
+        .map(|i| (eye.distance_squared(units.cur[i]), i))
+        .filter(|&(d2, _)| d2 <= TRAIL_DIST * TRAIL_DIST)
+        .collect();
+    if near.len() > TRAIL_MAX {
+        near.select_nth_unstable_by(TRAIL_MAX, |a, b| a.0.total_cmp(&b.0));
+        near.truncate(TRAIL_MAX);
+    }
+    let smoke = Color::srgba(0.85, 0.85, 0.85, 0.45);
+    for (_, i) in near {
+        if let Some(points) = trails.by_id.get(&units.ids[i]) {
+            out.extend(trail(points, smoke).map(Instance::from));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A trail starts at the aircraft at the end of the tick, runs back
+    /// through where it was, and fades out.
+    #[test]
+    fn trails_follow_the_aircraft_and_fade() {
+        let points: Vec<Vec3> = (0..4)
+            .map(|k| Vec3::new(-10.0 * k as f32, 50.0, 0.0))
+            .collect();
+        let lines: Vec<Line> = trail(&points, Color::WHITE).collect();
+        assert_eq!(lines.len(), 3);
+        // At the end of the tick each segment spans two points in turn.
+        for (k, l) in lines.iter().enumerate() {
+            assert_eq!(l.cur + l.a, points[k]);
+            assert_eq!(l.cur + l.b, points[k + 1]);
+            // At its start, one point further back.
+            assert_eq!(l.prev + l.a, points[k + 1]);
+        }
+        assert_eq!(lines[0].colour_a[3], 255);
+        assert_eq!(lines[2].colour_b[3], 0);
+        assert!(lines[1].colour_a[3] < 255 && lines[1].colour_a[3] > 0);
+    }
 
     fn shot(kind: WeaponKind, long: bool) -> FrameShot {
         FrameShot {

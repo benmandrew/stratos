@@ -94,6 +94,10 @@ pub struct FrameUnits {
     /// Headings before and after the tick, in radians.
     pub prev_headings: Vec<f32>,
     pub headings: Vec<f32>,
+    /// Velocity over the tick, in the simulation's frame, and turn rate,
+    /// for banking and pitching aircraft.
+    pub vel: Vec<sim::Vec3>,
+    pub yaw_rates: Vec<f32>,
     pub health: Vec<f32>,
     /// Whether the viewpoint shows the unit.
     pub shown: Vec<bool>,
@@ -222,6 +226,10 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
     u.prev_headings.clear();
     u.prev_headings
         .extend((0..n).map(|i| before.get(&u.ids[i]).copied().unwrap_or(u.headings[i])));
+    u.vel.clear();
+    u.vel.extend_from_slice(units.velocities());
+    u.yaw_rates.clear();
+    u.yaw_rates.extend_from_slice(units.yaw_rates());
     u.health.clear();
     u.health.extend_from_slice(units.health());
     u.shown.clear();
