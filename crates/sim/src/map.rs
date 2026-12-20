@@ -48,17 +48,17 @@ pub struct MapInfo {
 }
 
 impl MapInfo {
-    /// The footprint of an extractor on deposit `d`.
-    pub fn deposit_footprint(d: Vec2) -> Footprint {
+    /// The footprint of an extractor on deposit `d`, or `None` if the
+    /// deposit is too close to the map's low edges to hold one.
+    pub fn deposit_footprint(d: Vec2) -> Option<Footprint> {
         let cells = StructureTypeId::MASS_EXTRACTOR_T1.def().cells;
-        let x0 = (d.x / CELL_M + 0.5) as u32 - cells / 2;
-        let y0 = (d.y / CELL_M + 0.5) as u32 - cells / 2;
-        Footprint {
-            x0,
-            y0,
+        let start = |v: f32| ((v / CELL_M + 0.5) as u32).checked_sub(cells / 2);
+        Some(Footprint {
+            x0: start(d.x)?,
+            y0: start(d.y)?,
             w: cells,
             h: cells,
-        }
+        })
     }
 
     /// The deposit nearest `p` within `radius`, if any.
@@ -224,6 +224,28 @@ mod tests {
     use super::*;
     use crate::nav::NavGrid;
 
+    /// Found by fuzzing: the footprint used to wrap round to a huge cell.
+    #[test]
+    fn a_deposit_on_the_low_edge_takes_no_extractor() {
+        let map = Heightmap::flat(33, 33);
+        let nav = NavGrid::new(&map);
+        let site = |d: Vec2| {
+            let info = MapInfo {
+                starts: Vec::new(),
+                deposits: vec![d],
+            };
+            let extractor = StructureTypeId::MASS_EXTRACTOR_T1;
+            crate::sim::site_footprint(&nav, &map, &info, extractor, d)
+        };
+        for d in [Vec2::new(96.0, 2.0), Vec2::new(2.0, 96.0)] {
+            assert_eq!(MapInfo::deposit_footprint(d), None);
+            assert_eq!(site(d), None);
+        }
+        let d = Vec2::new(CELL_M, CELL_M);
+        assert_eq!(site(d), MapInfo::deposit_footprint(d));
+        assert!(site(d).is_some());
+    }
+
     #[test]
     fn starts_and_deposits_are_symmetric_and_usable() {
         for players in [2, 3, 4, 8] {
@@ -238,7 +260,7 @@ mod tests {
                 assert_eq!(d.x % CELL_M, 0.0);
                 assert_eq!(d.y % CELL_M, 0.0);
                 assert!(d.x > 0.0 && d.y > 0.0 && d.x < extent.x && d.y < extent.y);
-                let fp = MapInfo::deposit_footprint(d);
+                let fp = MapInfo::deposit_footprint(d).unwrap();
                 assert_eq!(fp.centre(), d);
                 for y in fp.y0..fp.y0 + fp.h {
                     for x in fp.x0..fp.x0 + fp.w {

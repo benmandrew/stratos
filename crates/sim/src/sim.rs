@@ -502,13 +502,13 @@ impl Sim {
 
     /// Phase 1: applies this tick's commands in log order. Orders,
     /// queues and economy changes take effect at once; spawns, deaths and
-    /// structure changes are queued for phase 6. Defeated players'
-    /// commands are ignored.
+    /// structure changes are queued for phase 6. Commands are ignored if
+    /// the player is defeated or does not exist, as in a damaged save.
     fn apply_commands(&mut self) {
         let mut seq = 0u32;
         let log = std::mem::take(&mut self.log);
         for cmd in log.for_tick(self.tick) {
-            if self.match_state.is_defeated(cmd.player) {
+            if usize::from(cmd.player) >= MAX_PLAYERS || self.match_state.is_defeated(cmd.player) {
                 continue;
             }
             self.apply_command(cmd, &mut seq);
@@ -2310,7 +2310,7 @@ pub fn site_footprint(
     let extractor = t.kind == StructureKind::MassExtractor;
     let footprint = if extractor {
         let d = map_info.deposit_near(pos, DEPOSIT_SNAP_M)?;
-        MapInfo::deposit_footprint(d)
+        MapInfo::deposit_footprint(d)?
     } else {
         let size = Vec2::new(t.size_m(), t.size_m());
         let fp = footprint_at(nav, heightmap, pos, size);
@@ -2334,7 +2334,8 @@ pub fn site_footprint(
         && map_info
             .deposits
             .iter()
-            .any(|&d| MapInfo::deposit_footprint(d).overlaps(&footprint))
+            .filter_map(|&d| MapInfo::deposit_footprint(d))
+            .any(|d| d.overlaps(&footprint))
     {
         return None;
     }
