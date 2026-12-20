@@ -72,6 +72,20 @@ pub const SAVE_VERSION: u32 = 7;
 /// than any type can reach.
 const MAX_SAVED_YAW_RATE: f32 = 10.0;
 
+/// The fastest saved shot, in metres per second, and the furthest one may
+/// be above or below the datum, in metres: more than any weapon reaches. A
+/// tick searches the whole of a shot's path, so a shot without limits
+/// could make one tick take seconds.
+const MAX_SAVED_SHOT_SPEED: f32 = 2_000.0;
+const MAX_SAVED_SHOT_HEIGHT: f32 = 100_000.0;
+
+/// The saved tick, counters and next IDs must be below these: more than
+/// any match reaches, with room for the rest of the match. Phases add the
+/// tick to an ID, and the highest group ID means "no group".
+const MAX_SAVED_TICK: u32 = 1 << 30;
+const MAX_SAVED_COUNT: u64 = 1 << 48;
+const MAX_SAVED_GROUP_ID: u32 = 1 << 31;
+
 /// Magic, version, balance fingerprint and body length.
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
 
@@ -500,6 +514,9 @@ impl Sim {
                 && u64::from(f.x0) + u64::from(f.w) <= u64::from(cols)
                 && u64::from(f.y0) + u64::from(f.h) <= u64::from(rows)
         };
+        let in_flight = |v: Vec3| in_map(v.xy()) && v.z.abs() <= MAX_SAVED_SHOT_HEIGHT;
+        let shot_speed = |v: Vec3| v.is_finite() && v.length() <= MAX_SAVED_SHOT_SPEED;
+        self.validate_counters()?;
         let u = &self.units;
         u.check_invariants()?;
         if !u.owner.iter().all(|&o| player(o)) {
@@ -524,6 +541,7 @@ impl Sim {
                 || (air && (air_flags != 0 || m.route != NO_ROUTE))
                 || (!air && lands)
                 || (extends && t.wing().is_none())
+                || self.groups.get(m.group).is_some_and(|g| g.layer != t.layer)
             {
                 return Err(format!("row {i} has move state {m:?}"));
             }
@@ -635,16 +653,19 @@ impl Sim {
         {
             return Err("groups are not sorted by issued ID".into());
         }
+        // A group moves at its slowest member's top speed. A faster one
+        // would step its units further than the spatial grid allows.
+        let paced = |g: &Group| {
+            UNIT_TYPES
+                .iter()
+                .any(|t| t.layer == g.layer && t.max_speed == g.speed)
+        };
         for g in &gs.list {
             let board = match g.board {
                 Some(Board::Ferry(p)) => in_map(p),
                 _ => true,
             };
-            if !player(g.owner)
-                || !in_map(g.goal)
-                || !g.heading.is_finite()
-                || !g.speed.is_finite()
-                || !board
+            if !player(g.owner) || !in_map(g.goal) || !g.heading.is_finite() || !paced(g) || !board
             {
                 return Err(format!("group {} is not valid", g.id));
             }
@@ -685,6 +706,15 @@ impl Sim {
         }
         if !p.weapon.iter().all(|w| w.get().is_some()) || !p.owner.iter().all(|&o| player(o)) {
             return Err("a projectile has an unknown weapon or owner".into());
+        }
+        for i in 0..p.len() {
+            if ![p.origin[i], p.pos[i], p.prev_pos[i]]
+                .into_iter()
+                .all(in_flight)
+                || !shot_speed(p.vel[i])
+            {
+                return Err(format!("projectile {i} is not on a path over the map"));
+            }
         }
         let w = &self.wrecks;
         let lens = [
@@ -738,7 +768,12 @@ impl Sim {
                 } => {
                     player(*owner) && unit(*unit_type) && in_map(*pos) && rally.is_none_or(&in_map)
                 }
-                EventKind::SpawnProjectile(p) => player(p.owner) && p.weapon.get().is_some(),
+                EventKind::SpawnProjectile(p) => {
+                    player(p.owner)
+                        && p.weapon.get().is_some()
+                        && in_flight(p.origin)
+                        && shot_speed(p.vel)
+                }
                 EventKind::PlaceStructure {
                     owner,
                     stype,
@@ -753,6 +788,50 @@ impl Sim {
             if !ok {
                 return Err(format!("a queued event is not valid: {e:?}"));
             }
+        }
+        Ok(())
+    }
+
+    /// Checks that the tick, totals and next IDs are small enough to count
+    /// on from, and that nothing was removed more often than added.
+    /// [`Sim::check_invariants`] subtracts these.
+    fn validate_counters(&self) -> Result<(), String> {
+        let Stats {
+            spawned,
+            died,
+            structures_placed,
+            structures_removed,
+            structures_destroyed,
+            wrecks_created,
+            wrecks_removed,
+            produced,
+            shots,
+            shots_done,
+            lost,
+        } = self.stats;
+        let counts = [
+            self.next_entity_id,
+            spawned,
+            structures_placed,
+            structures_destroyed,
+            wrecks_created,
+            produced,
+            shots,
+        ];
+        if counts.iter().chain(&lost).any(|&c| c >= MAX_SAVED_COUNT)
+            || died > spawned
+            || structures_removed > structures_placed
+            || wrecks_removed > wrecks_created
+            || shots_done > shots
+        {
+            return Err(format!("the totals are not valid: {:?}", self.stats));
+        }
+        let next = self.groups.next_id.max(self.factory_groups.next_id);
+        if next >= MAX_SAVED_GROUP_ID {
+            return Err(format!("the next group ID is {next}"));
+        }
+        if self.tick >= MAX_SAVED_TICK {
+            return Err(format!("the tick is {}", self.tick));
         }
         Ok(())
     }
@@ -1570,6 +1649,93 @@ mod tests {
         assert!(!refused(&|s| {
             let i = fighter(s);
             s.units.mv[i].flags |= move_flags::EXTEND;
+        }));
+    }
+
+    /// Found by fuzzing. Each of these loaded, and then made a tick slow,
+    /// broke an invariant or overflowed.
+    #[test]
+    fn impossible_shots_and_counters_are_refused() {
+        let mut a = small_match(0);
+        while a.projectiles().is_empty() {
+            assert!(a.current_tick() < 60 * TICK_RATE_HZ);
+            a.tick();
+        }
+        let refused = |f: &dyn Fn(&mut Sim)| {
+            let mut c = a.clone();
+            f(&mut c);
+            let bytes = c.save(&SaveInfo::default());
+            matches!(Sim::load(&bytes, Some(&a)), Err(LoadError::Invalid(_)))
+        };
+        assert!(!refused(&|_| ()));
+        for far in [f32::NAN, f32::INFINITY, -1.0, 1e10] {
+            assert!(refused(&|s| s.projectiles.pos[0].x = far), "{far}");
+            assert!(refused(&|s| s.projectiles.prev_pos[0].y = far), "{far}");
+            assert!(refused(&|s| s.projectiles.origin[0].x = far), "{far}");
+        }
+        for far in [f32::NAN, -1e10, 1e10] {
+            assert!(refused(&|s| s.projectiles.origin[0].z = far), "{far}");
+            assert!(refused(&|s| s.projectiles.vel[0].z = far), "{far}");
+        }
+        assert!(refused(&|s| s.tick = u32::MAX - 1));
+        assert!(refused(&|s| s.groups.next_id = u32::MAX));
+        assert!(refused(&|s| s.factory_groups.next_id = u32::MAX));
+        assert!(refused(&|s| s.next_entity_id = u64::MAX));
+        assert!(refused(&|s| s.stats.died = s.stats.spawned + 1));
+        assert!(refused(&|s| s.stats.shots_done = u64::MAX));
+        assert!(refused(&|s| s.stats.lost = [u64::MAX; MAX_PLAYERS]));
+    }
+
+    /// Found by fuzzing. A stored command from a player past the last made
+    /// units for it, and the next save did not load.
+    #[test]
+    fn commands_of_unknown_players_are_ignored() {
+        let info = SaveInfo::default();
+        for (player, spawned) in [(MAX_PLAYERS as u8 - 1, 1), (MAX_PLAYERS as u8, 0), (17, 0)] {
+            let mut a = small_match(0);
+            a.insert_command(Command {
+                tick: 0,
+                player,
+                seq: 1000,
+                kind: CommandKind::DebugSpawn {
+                    pos: Vec2::new(60.0, 60.0),
+                    unit_type: UnitTypeId::LIGHT_TANK,
+                },
+            })
+            .unwrap();
+            let mut plain = small_match(0);
+            let (mut b, _) = Sim::load(&a.save(&info), None).unwrap();
+            plain.tick();
+            b.tick();
+            assert_eq!(b.units().len(), plain.units().len() + spawned, "{player}");
+            assert!(Sim::load(&b.save(&info), None).is_ok(), "{player}");
+        }
+    }
+
+    /// Found by fuzzing. Each of these loaded, and then moved a land unit
+    /// further in one tick than a save may hold.
+    #[test]
+    fn impossible_group_speeds_are_refused() {
+        let a = small_match(60);
+        let land = |g: &Group| g.layer == Layer::Land;
+        let at = a.groups.list.iter().position(land).expect("a land group");
+        let id = a.groups.list[at].id;
+        assert!(a.units.mv.iter().any(|m| m.group == id));
+        let refused = |f: &dyn Fn(&mut Group)| {
+            let mut c = a.clone();
+            f(&mut c.groups.list[at]);
+            let bytes = c.save(&SaveInfo::default());
+            matches!(Sim::load(&bytes, Some(&a)), Err(LoadError::Invalid(_)))
+        };
+        assert!(!refused(&|_| ()));
+        for speed in [f32::NAN, f32::INFINITY, -1.0, 0.0, 1000.0] {
+            assert!(refused(&|g| g.speed = speed), "{speed}");
+        }
+        // The pace of an air group, with land units in it.
+        let air = UNIT_TYPES.iter().find(|t| t.layer == Layer::Air).unwrap();
+        assert!(refused(&|g| {
+            g.layer = Layer::Air;
+            g.speed = air.max_speed;
         }));
     }
 

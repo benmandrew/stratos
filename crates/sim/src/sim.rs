@@ -502,13 +502,13 @@ impl Sim {
 
     /// Phase 1: applies this tick's commands in log order. Orders,
     /// queues and economy changes take effect at once; spawns, deaths and
-    /// structure changes are queued for phase 6. Defeated players'
-    /// commands are ignored.
+    /// structure changes are queued for phase 6. Commands are ignored if
+    /// the player is defeated or does not exist, as in a damaged save.
     fn apply_commands(&mut self) {
         let mut seq = 0u32;
         let log = std::mem::take(&mut self.log);
         for cmd in log.for_tick(self.tick) {
-            if self.match_state.is_defeated(cmd.player) {
+            if usize::from(cmd.player) >= MAX_PLAYERS || self.match_state.is_defeated(cmd.player) {
                 continue;
             }
             self.apply_command(cmd, &mut seq);
