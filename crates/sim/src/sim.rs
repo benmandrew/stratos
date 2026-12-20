@@ -2310,7 +2310,7 @@ pub fn site_footprint(
     let extractor = t.kind == StructureKind::MassExtractor;
     let footprint = if extractor {
         let d = map_info.deposit_near(pos, DEPOSIT_SNAP_M)?;
-        MapInfo::deposit_footprint(d)
+        MapInfo::deposit_footprint(d)?
     } else {
         let size = Vec2::new(t.size_m(), t.size_m());
         let fp = footprint_at(nav, heightmap, pos, size);
@@ -2334,7 +2334,8 @@ pub fn site_footprint(
         && map_info
             .deposits
             .iter()
-            .any(|&d| MapInfo::deposit_footprint(d).overlaps(&footprint))
+            .filter_map(|&d| MapInfo::deposit_footprint(d))
+            .any(|d| d.overlaps(&footprint))
     {
         return None;
     }
