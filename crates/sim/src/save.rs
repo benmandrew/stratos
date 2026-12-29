@@ -66,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 10;
+pub const SAVE_VERSION: u32 = 11;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -502,6 +502,7 @@ impl Sim {
         sim.rebuild_structure_grid();
         let u = &sim.units;
         sim.spatial.rebuild(&u.prev_pos, &u.unit_type, &u.owner);
+        crate::lattice::rebuild(&mut sim);
 
         let computed = sim.state_hash();
         if check_hash && computed != stored_hash {
@@ -611,7 +612,8 @@ impl Sim {
                         .list
                         .iter()
                         .flat_map(|e| e.cargo.iter().map(|p| &p.id)),
-                );
+                )
+                .chain(self.lattice.riders().map(|(_, p)| &p.id));
         if ids
             .chain(&self.projectiles.id)
             .any(|id| id.0 >= self.next_entity_id)
@@ -1101,6 +1103,7 @@ persist_struct!(Group {
 persist_enum!(Board {
     0 => Transport { 0: a },
     1 => Ferry { 0: a },
+    2 => Rail {},
 });
 persist_struct!(Groups { list, next_id });
 persist_struct!(Passenger {
@@ -1315,6 +1318,8 @@ persist_enum!(CommandKind {
     28 => Ferry { transports: a, pickup: b, dropoff: c },
     29 => SendToFerry { units: a, transport: b },
     31 => SetGridFocus { focus: a },
+    // Lattice: 40 to 49.
+    40 => March { units: a, target: b, kind: c, queue: d, facing: e },
 });
 persist_struct!(Command {
     tick,
@@ -1338,6 +1343,7 @@ pub(crate) fn get_commands(r: &mut Reader<'_>) -> Result<Vec<Command>, DecodeErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::faction::Faction;
     use crate::sim::TICK_RATE_HZ;
 
     const SPEC: MapSpec = MapSpec::Skirmish {
@@ -1551,6 +1557,122 @@ mod tests {
             }
         }
         assert!(saved >= 2, "too few saves with passengers aboard");
+    }
+
+    /// A Lattice player's eight tanks riding between two hubs, and a
+    /// factory on its second engineer, after `ticks` ticks.
+    fn rail_match(ticks: u32) -> Sim {
+        let mut sim = Sim::new(9, Arc::new(Heightmap::flat(201, 201)));
+        sim.set_faction(0, Faction::Lattice);
+        let mut seq = 0;
+        let mut push = |sim: &mut Sim, kind: CommandKind| {
+            seq += 1;
+            let tick = sim.current_tick();
+            sim.insert_command(Command {
+                tick,
+                player: 0,
+                seq,
+                kind,
+            })
+            .unwrap();
+        };
+        let place = |structure_type, x: f32| CommandKind::DebugStructure {
+            structure_type,
+            pos: Vec2::new(x, 1_005.0),
+        };
+        push(
+            &mut sim,
+            place(StructureTypeId::LATTICE_LAND_FACTORY_T1, 160.0),
+        );
+        push(&mut sim, place(StructureTypeId::LATTICE_HUB, 400.0));
+        push(&mut sim, place(StructureTypeId::LATTICE_HUB, 1_800.0));
+        for k in 1..8 {
+            let x = 400.0 + 175.0 * k as f32;
+            push(&mut sim, place(StructureTypeId::LATTICE_JUNCTION, x));
+        }
+        for k in 0..8 {
+            let pos = Vec2::new(340.0, 920.0 + 20.0 * k as f32);
+            let unit_type = UnitTypeId::LATTICE_LINE_TANK;
+            push(&mut sim, CommandKind::DebugSpawn { pos, unit_type });
+        }
+        let commander = CommandKind::DebugSpawn {
+            pos: Vec2::new(200.0, 400.0),
+            unit_type: UnitTypeId::COMMANDER,
+        };
+        push(&mut sim, commander);
+        sim.tick();
+        sim.tick();
+        let units = (0..8).map(|index| UnitHandle {
+            index,
+            generation: 0,
+        });
+        let order = CommandKind::AttackMove {
+            units: units.collect(),
+            target: Vec2::new(1_800.0, 1_300.0),
+        };
+        push(&mut sim, order);
+        let queue = CommandKind::QueueUnits {
+            factories: vec![StructureHandle {
+                index: 0,
+                generation: 0,
+            }],
+            unit_type: UnitTypeId::LATTICE_ENGINEER_T1,
+            count: 3,
+        };
+        push(&mut sim, queue);
+        while sim.current_tick() < ticks {
+            sim.tick();
+        }
+        sim
+    }
+
+    /// Trips and assembly lines survive a save; made-up ones are refused.
+    #[test]
+    fn rail_state_round_trips_and_is_checked() {
+        let mut a = rail_match(0);
+        while a.lattice.lines.is_empty() || a.lattice.riders().count() < 3 {
+            assert!(a.current_tick() < 2_000);
+            a.tick();
+        }
+        let bytes = a.save(&SaveInfo::default());
+        let (mut b, _) = Sim::load(&bytes, Some(&a)).unwrap();
+        assert!(b.save(&SaveInfo::default()) == bytes);
+        let mut c = a.clone();
+        for _ in 0..200 {
+            assert_eq!(c.tick(), b.tick());
+        }
+        let refused = |f: &dyn Fn(&mut Sim)| {
+            let mut c = a.clone();
+            f(&mut c);
+            let bytes = c.save(&SaveInfo::default());
+            matches!(Sim::load(&bytes, Some(&a)), Err(LoadError::Invalid(_)))
+        };
+        assert!(!refused(&|_| ()));
+        assert!(refused(&|s| s.lattice.trips[0].riders[0].dist = f32::NAN));
+        assert!(refused(&|s| s.lattice.trips[0].riders[0].dist = 1e6));
+        assert!(refused(&|s| s.lattice.trips[0].riders[0].to.x = -5.0));
+        assert!(refused(&|s| {
+            s.lattice.trips[0].riders[0].unit.unit_type = UnitTypeId::LATTICE_FIGHTER;
+        }));
+        assert!(refused(&|s| {
+            let r = s.lattice.trips[0].riders[0];
+            s.lattice.trips[0].riders.push(r);
+        }));
+        assert!(refused(&|s| {
+            s.lattice.trips[0].riders.pop();
+        }));
+        assert!(refused(&|s| s.lattice.trips[0].plan.clear()));
+        assert!(refused(&|s| s.lattice.trips[0].plan[0].pos.y = f32::NAN));
+        assert!(refused(&|s| s.lattice.trips[0].id = 9_999));
+        assert!(refused(&|s| s.lattice.trips[0].owner = 1));
+        assert!(refused(&|s| s.lattice.uses[1] = 1));
+        assert!(refused(&|s| s.lattice.lines[0].built = 0));
+        assert!(refused(&|s| s.lattice.lines[0].factory = EntityId(1)));
+        assert!(refused(&|s| s.lattice.lines[0].idle = u32::MAX));
+        assert!(refused(&|s| {
+            let l = s.lattice.lines[0];
+            s.lattice.lines.push(l);
+        }));
     }
 
     /// Aircraft keep their velocity, turn and run state through a save and
@@ -1956,6 +2078,9 @@ mod tests {
                 carry.tick();
             }
             files.push(carry.save(info));
+        }
+        for t in [60, 300] {
+            files.push(rail_match(t).save(info));
         }
         (sim, files)
     }

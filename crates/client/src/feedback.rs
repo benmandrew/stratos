@@ -93,7 +93,7 @@ impl OrderKind {
             CommandKind::Move { .. } => Self::Move,
             CommandKind::AttackMove { .. } => Self::AttackMove,
             CommandKind::Attack { .. } | CommandKind::AttackBlip { .. } => Self::Attack,
-            CommandKind::Waypoint { kind, .. } => match kind {
+            CommandKind::Waypoint { kind, .. } | CommandKind::March { kind, .. } => match kind {
                 WaypointKind::Move => Self::Move,
                 WaypointKind::AttackMove => Self::AttackMove,
                 WaypointKind::Patrol => Self::Patrol,
@@ -136,6 +136,7 @@ impl OrderEvent {
             CommandKind::Move { units, .. }
             | CommandKind::AttackMove { units, .. }
             | CommandKind::Waypoint { units, .. }
+            | CommandKind::March { units, .. }
             | CommandKind::Guard { units, .. }
             | CommandKind::Attack { units, .. }
             | CommandKind::AttackBlip { units, .. }

@@ -164,11 +164,13 @@ fn players_build_only_their_factions_structures() {
                     pos,
                 }],
             );
-            let structures = structures(&sim, |_| true);
+            // Lattice starts with a hub, which is not the one placed here.
+            let structures = structures(&sim, |x| x.def().kind != StructureKind::RailHub);
             assert_eq!(structures.len(), 1, "{name}");
+            let j = sim.structures().dense_index(structures[0]).unwrap();
             run(&mut sim, vec![CommandKind::Upgrade { structures }]);
             assert_eq!(
-                sim.structures().upgrades()[0].is_some(),
+                sim.structures().upgrades()[j].is_some(),
                 f.has_structure(to),
                 "{f:?} {name}"
             );

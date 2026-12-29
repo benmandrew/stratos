@@ -45,6 +45,15 @@ impl WaypointKind {
             Self::AttackMove | Self::Patrol => Order::AttackMove,
         }
     }
+
+    /// The waypoint kind of a plain move or attack-move order.
+    pub(crate) fn of(order: Order) -> Option<Self> {
+        match order {
+            Order::Move => Some(Self::Move),
+            Order::AttackMove => Some(Self::AttackMove),
+            _ => None,
+        }
+    }
 }
 
 /// One point of a group's plan.
@@ -89,6 +98,9 @@ pub enum Board {
     /// or one within [`FERRY_MATCH_M`](crate::transports::FERRY_MATCH_M)
     /// of it.
     Ferry(Vec2),
+    /// A hub of its owner's rail network, which the group's goal is. What
+    /// they do after the ride is kept apart: see `lattice/ride.rs`.
+    Rail,
 }
 
 /// Planned route shared by the group's members of one clearance class that
@@ -265,6 +277,7 @@ impl Groups {
                     h.write_u8(1);
                     h.write_f32x2(p.x, p.y);
                 }
+                Some(Board::Rail) => h.write_u8(2),
             }
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {

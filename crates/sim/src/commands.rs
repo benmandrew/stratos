@@ -99,6 +99,16 @@ pub enum CommandKind {
         queue: bool,
         facing: Option<f32>,
     },
+    /// As [`Waypoint`](Self::Waypoint), but on foot: Lattice's units do
+    /// not take rail, however long the way. The same as `Waypoint` for
+    /// other factions.
+    March {
+        units: Vec<UnitHandle>,
+        target: Vec2,
+        kind: WaypointKind,
+        queue: bool,
+        facing: Option<f32>,
+    },
     /// Guard one of the player's own units or structures: the units
     /// follow it, and fight enemies that come near it or attack it,
     /// returning to it afterwards. Aircraft circle it. Ignored if the

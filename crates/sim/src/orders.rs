@@ -64,6 +64,9 @@ pub const RETURN_FIRE_TICKS: u32 = 300;
 impl Sim {
     /// Phase 1: a move, attack-move or patrol waypoint for a player's
     /// units. See [`CommandKind::Waypoint`](crate::CommandKind::Waypoint).
+    ///
+    /// Lattice's units may start on it by rail, unless `rail` is false.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn order_waypoint(
         &mut self,
         player: u8,
@@ -72,6 +75,7 @@ impl Sim {
         kind: WaypointKind,
         queue: bool,
         facing: Option<f32>,
+        rail: bool,
     ) {
         if !target.is_finite() {
             return;
@@ -88,7 +92,7 @@ impl Sim {
             for &i in &rows {
                 self.units.work[i].clear();
             }
-            self.start_plans(&rows, wp);
+            self.start_plans(&rows, wp, rail);
             return;
         }
         rows.retain(|&i| self.units.work[i].jobs.is_empty());
@@ -125,13 +129,14 @@ impl Sim {
                     for &(_, i) in &planned[lo..hi] {
                         self.units.mv[i].group = copy;
                     }
+                    self.split_trip(id, copy);
                     copy
                 };
                 self.append(target, wp);
             }
         }
         if !fresh.is_empty() {
-            self.start_plans(&fresh, wp);
+            self.start_plans(&fresh, wp, rail);
         }
     }
 
@@ -149,13 +154,16 @@ impl Sim {
 
     /// Gives units `rows` a new plan of one waypoint, one group per
     /// layer. A patrol starts from the group's centre.
-    fn start_plans(&mut self, rows: &[usize], wp: Waypoint) {
+    fn start_plans(&mut self, rows: &[usize], wp: Waypoint, rail: bool) {
         for layer in [Layer::Land, Layer::Air] {
-            let members: Vec<usize> = rows
+            let mut members: Vec<usize> = rows
                 .iter()
                 .copied()
                 .filter(|&i| self.units.unit_type[i].def().layer == layer)
                 .collect();
+            if rail && layer == Layer::Land {
+                members = self.take_rail(members, wp);
+            }
             if members.is_empty() {
                 continue;
             }
@@ -188,6 +196,9 @@ impl Sim {
     fn append(&mut self, id: u32, wp: Waypoint) {
         // A transport's flight to a carry job takes no waypoints.
         if self.transports.list.iter().any(|e| e.group == id) {
+            return;
+        }
+        if self.append_to_trip(id, wp) {
             return;
         }
         let Some(g) = self.groups.get_mut(id) else {

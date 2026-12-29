@@ -764,7 +764,7 @@ impl Sim {
     /// reach `at`, or the nearest cell to the slot that it can, or else the
     /// nearest cell to `at` it can stand in. If there is none near, the
     /// slot.
-    fn drop_spot(&self, at: Vec2, slot: Vec2, class: u8) -> Vec2 {
+    pub(crate) fn drop_spot(&self, at: Vec2, slot: Vec2, class: u8) -> Vec2 {
         let nav = &self.nav;
         let slot = self.heightmap.clamp(slot);
         let home = nav.cell_at(at);
@@ -803,6 +803,7 @@ impl Sim {
                             .any(|j| matches!(*j, CarryJob::Load { group, .. } if group == g.id))
                 }),
                 Some(Board::Ferry(p)) => self.ferry_near(g.owner, p).is_none(),
+                Some(Board::Rail) => self.lattice.trip(g.id).is_none(),
             })
             .map(|g| g.id)
             .collect();
@@ -929,6 +930,16 @@ impl Sim {
                 return Err(format!("transport {:?} queues jobs with a ferry", e.id));
             }
         }
+        for (_, p) in self.lattice.riders() {
+            let ok = p
+                .unit_type
+                .get()
+                .is_some_and(|d| p.health > 0.0 && p.health <= d.health);
+            if !ok || !u.is_parked(p.handle) || u.dense_index(p.handle).is_some() {
+                return Err(format!("{p:?} rides by rail"));
+            }
+            handles.push(p.handle);
+        }
         let n = handles.len();
         handles.sort_unstable();
         handles.dedup();
@@ -941,6 +952,7 @@ impl Sim {
         }
         let mut ids: Vec<EntityId> = u.id.clone();
         ids.extend(list.iter().flat_map(|e| e.cargo.iter().map(|p| p.id)));
+        ids.extend(self.lattice.riders().map(|(_, p)| p.id));
         ids.sort_unstable();
         if ids.windows(2).any(|w| w[0] == w[1]) {
             return Err("a passenger shares an ID".into());

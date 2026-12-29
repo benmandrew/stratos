@@ -450,7 +450,8 @@ impl Sim {
             if let Some(ut) = f.current {
                 let ud = ut.def();
                 let secs = production_secs(ud.build_time, ud.tier, t.tier);
-                let dp = (dt / secs).min(1.0 - f.progress);
+                let line = crate::lattice::line::speed(self, j, ut);
+                let dp = (dt * line / secs).min(1.0 - f.progress);
                 if dp > 0.0 {
                     uses.push((
                         s.owner[j],
@@ -634,6 +635,7 @@ impl Sim {
             let f = &mut self.structures.factory[j];
             f.current = None;
             f.progress = 0.0;
+            crate::lattice::line::finished(self, j, unit_type);
         }
         let _ = spawns_due;
         for j in upgraded {

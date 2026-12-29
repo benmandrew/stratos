@@ -63,7 +63,7 @@ impl Faction {
         match self {
             Self::Bastion => Self::Bastion,
             Self::Brood => Self::Bastion,
-            Self::Lattice => Self::Bastion,
+            Self::Lattice => Self::Lattice,
         }
     }
 

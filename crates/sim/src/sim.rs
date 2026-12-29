@@ -510,6 +510,7 @@ impl Sim {
         self.resolve_events(); // Phase 6.
         timings.events = lap();
         self.run_economy(); // Phase 7.
+        crate::lattice::end_tick(self);
         timings.economy = lap();
         let hash = hashed.then(|| self.state_hash()); // Phase 8.
         timings.hash = lap();
@@ -568,7 +569,14 @@ impl Sim {
                 kind,
                 queue,
                 facing,
-            } => self.order_waypoint(player, units, *target, *kind, *queue, *facing),
+            } => self.order_waypoint(player, units, *target, *kind, *queue, *facing, true),
+            CommandKind::March {
+                units,
+                target,
+                kind,
+                queue,
+                facing,
+            } => self.order_waypoint(player, units, *target, *kind, *queue, *facing, false),
             CommandKind::Guard { units, target } => self.order_guard(player, units, *target),
             CommandKind::Build {
                 units,
@@ -585,11 +593,10 @@ impl Sim {
                 let Some(footprint) = self.check_site(player, *structure_type, *pos) else {
                     return;
                 };
-                let job = Job::Build {
-                    stype: *structure_type,
-                    footprint,
-                };
-                self.give_job(player, units, job, *queue, t.tier);
+                let jobs = self.build_jobs(player, units, *structure_type, footprint, *queue);
+                for (k, job) in jobs.into_iter().enumerate() {
+                    self.give_job(player, units, job, *queue || k > 0, t.tier);
+                }
             }
             CommandKind::Repair {
                 units,
@@ -1098,11 +1105,22 @@ impl Sim {
         rows.sort_unstable();
         rows.dedup();
         for layer in [Layer::Land, Layer::Air] {
-            let members: Vec<usize> = rows
+            let mut members: Vec<usize> = rows
                 .iter()
                 .copied()
                 .filter(|&i| self.units.unit_type[i].def().layer == layer)
                 .collect();
+            if layer == Layer::Land
+                && attack.is_none()
+                && let Some(kind) = WaypointKind::of(order)
+            {
+                let wp = Waypoint {
+                    pos: target,
+                    kind,
+                    facing: None,
+                };
+                members = self.take_rail(members, wp);
+            }
             if !members.is_empty() {
                 self.order_group(layer, &members, target, order, attack);
             }
@@ -1124,12 +1142,8 @@ impl Sim {
         let heading = heading_to(centre, goal, 0.0);
         let owner = self.units.owner[rows[0]];
         let group = self.groups.push(owner, layer, goal, heading, speed, attack);
-        let kind = match order {
-            Order::Move if attack.is_none() => Some(WaypointKind::Move),
-            Order::AttackMove if attack.is_none() => Some(WaypointKind::AttackMove),
-            _ => None,
-        };
-        if let Some(kind) = kind
+        if attack.is_none()
+            && let Some(kind) = WaypointKind::of(order)
             && let Some(g) = self.groups.get_mut(group)
         {
             g.plan.push(Waypoint {
@@ -2095,7 +2109,7 @@ impl Sim {
             }
         }
         let expected = self.stats.spawned - self.stats.died;
-        let carried = self.transports.passengers();
+        let carried = self.transports.passengers() + self.lattice.riders().count();
         if (u.len() + carried) as u64 != expected {
             return Err(format!(
                 "{} units and {carried} carried, but {} spawned and {} died",
@@ -2166,7 +2180,8 @@ impl Sim {
             .transports
             .as_slice()
             .iter()
-            .flat_map(|e| e.cargo.iter().map(move |_| e.owner));
+            .flat_map(|e| e.cargo.iter().map(move |_| e.owner))
+            .chain(self.lattice.riders().map(|r| r.0));
         for o in self.units.owner.iter().copied().chain(carried) {
             if let Some(c) = units.get_mut(usize::from(o)) {
                 *c += 1;

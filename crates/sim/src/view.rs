@@ -220,8 +220,8 @@ impl IntelMap<'_> {
 /// What one player knows of the match. See the module documentation.
 #[derive(Clone, Copy)]
 pub struct PlayerView<'a> {
-    sim: &'a Sim,
-    player: u8,
+    pub(crate) sim: &'a Sim,
+    pub(crate) player: u8,
 }
 
 impl Sim {

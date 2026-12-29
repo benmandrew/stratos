@@ -146,6 +146,7 @@ fn command_units(c: &CommandKind) -> &[UnitHandle] {
         | CommandKind::Attack { units, .. }
         | CommandKind::AttackBlip { units, .. }
         | CommandKind::Waypoint { units, .. }
+        | CommandKind::March { units, .. }
         | CommandKind::Guard { units, .. }
         | CommandKind::Stop { units }
         | CommandKind::Build { units, .. }
