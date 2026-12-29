@@ -1147,6 +1147,12 @@ impl MoveCtx<'_> {
                 exact = Some(self.dest[i]);
             }
             v = drive + push;
+            // Marching units in contact answer each other's last step, and
+            // would swing to and fro every other tick. The mean with the
+            // unit's own last step cancels that.
+            if station.is_some() && v != dir * wanted {
+                v = (v + self.scratch.vel0[i].xy() * TICK_SECONDS) * 0.5;
+            }
         } else {
             let drive = match holding {
                 true => self.jockey(i, t, *row.heading),

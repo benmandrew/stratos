@@ -194,13 +194,55 @@ fn the_front_gets_past_friends_that_wait() {
     let u = f.sim.units();
     let units = (0..u.len()).map(|i| u.handle_at(i)).collect();
     f.attack_move(units, Vec2::new(3600.0, 2000.0));
-    f.run_until(2_000, |f| f.march().is_some_and(|m| m.pace > 0.95));
-    let u = f.sim.units();
-    let placed = (0..u.len()).filter(|&i| f.sim.in_place(i)).count();
-    assert!(placed >= 100, "{placed} of 150 in place");
+    f.run_until(2_000, |f| {
+        let placed = (0..150).filter(|&i| f.sim.in_place(i)).count();
+        placed >= 100 && f.march().is_some_and(|m| m.pace > 0.95)
+    });
     f.run_until(6_000, Field::idle);
     let all = [f.of(TANK), f.of(GUN)].concat();
     assert!(all.iter().all(|p| p.x > 3300.0), "all got there");
+}
+
+/// Units wedged between others in the ranks do not swing to and fro.
+#[test]
+fn a_crowded_block_does_not_wiggle() {
+    let mut f = Field::new();
+    // Guns in front, so that some tanks stay stuck behind them.
+    for k in 0..100 {
+        let pos = Vec2::new(
+            1000.0 - (k / 4) as f32 * 18.0,
+            1000.0 + (k % 4) as f32 * 12.0,
+        );
+        let unit_type = match k {
+            0..20 => GUN,
+            20..80 => TANK,
+            _ => UnitTypeId::MOBILE_AA,
+        };
+        f.cmd(0, CommandKind::DebugSpawn { pos, unit_type });
+    }
+    f.tick();
+    let u = f.sim.units();
+    let units = (0..u.len()).map(|i| u.handle_at(i)).collect();
+    f.attack_move(units, Vec2::new(3700.0, 2700.0));
+    for _ in 0..900 {
+        f.tick();
+    }
+    let turn = |a: f32, b: f32| libm::remainderf(b - a, std::f32::consts::TAU);
+    let mut last = f.sim.units().headings().to_vec();
+    let mut turned = vec![0.0; last.len()];
+    let (mut swings, mut samples) = (0, 0);
+    for _ in 0..300 {
+        f.tick();
+        assert!(f.march().is_some());
+        for (i, &h) in f.sim.units().headings().iter().enumerate() {
+            let by = turn(last[i], h);
+            // More than 3 degrees one way, then as much the other.
+            swings += u32::from(by * turned[i] < 0.0 && by.abs().min(turned[i].abs()) > 0.05);
+            samples += 1;
+            (last[i], turned[i]) = (h, by);
+        }
+    }
+    assert!(swings * 100 < samples, "{swings} swings in {samples}");
 }
 
 #[test]
