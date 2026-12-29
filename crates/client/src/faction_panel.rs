@@ -583,7 +583,7 @@ mod tests {
         assert!(!colossus.contains("build time"), "{colossus}");
         assert!(!stats(UnitTypeId::LIGHT_TANK).contains("fuse"));
         let nest = crate::ui::structure_stats(StructureTypeId::NEST);
-        assert!(nest.contains("0.5 mass/s"), "{nest}");
+        assert!(nest.contains("0.4 mass/s"), "{nest}");
     }
 
     #[test]

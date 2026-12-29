@@ -117,11 +117,11 @@ Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70
 
 | Structure | Mass | Energy | Work (s) | Health | Effect |
 |---|---|---|---|---|---|
-| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.5 / 3.5 mass/s |
+| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.5 / 2.75 mass/s |
 | Power cell T1 / T2 | 70 / 440 | 280 / 3,600 | 11 / upgrade 50 | 350 / 1,500 | 15 / 120 energy/s |
 | Mass vat | 150 | 1,500 | 15 | 700 | +1,000 mass capacity |
 | Energy vat | 120 | 1,200 | 15 | 700 | +8,000 energy capacity |
-| Nest | 220 | 2,200 | 45 | 2,500 | builds T1 units; 0.5 mass/s if no older nest is within 150 m |
+| Nest | 220 | 2,200 | 45 | 2,500 | builds T1 units; 0.4 mass/s if no older nest is within 150 m |
 | Spine turret T1 / T2 | 120 / 380 | 1,200 / 3,800 | 18 / upgrade 40 | 1,600 / 5,000 | direct, 150 m, 26, 0.8 s / 210 m, 125 (blast radius 3), 1.5 s |
 | Needle turret | 100 | 1,000 | 16 | 1,100 | direct, air only, 260 m, 15 (blast radius 4), 0.4 s |
 | Feeler | 60 | 500 | 15 | 250 | radar 1,800 m, 15 energy/s upkeep |

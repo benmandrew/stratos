@@ -30,7 +30,7 @@ use crate::unit_types::{Layer, UnitTypeId};
 use crate::units::{NO_GROUP, Order, UnitHandle, move_flags};
 
 /// Mass per second from a finished nest.
-pub const NEST_INCOME: f32 = 0.5;
+pub const NEST_INCOME: f32 = 0.4;
 /// A nest pays only if no older finished nest of its owner stands this
 /// close, in metres between centres.
 pub const NEST_SPACING_M: f32 = 150.0;

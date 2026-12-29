@@ -82,8 +82,8 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: economy
 
 - Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
-- A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.5 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one. The first draft gave 1.5 mass/s, which paid for a nest in under three minutes.
-- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.5 mass/s, and 3.5 at T2, against Bastion's 2, 6 and 18.
+- A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.4 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one. The first draft gave 1.5 mass/s, which paid for a nest in under three minutes.
+- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.5 mass/s, and 2.75 at T2, against Bastion's 2, 6 and 18.
 - Every Brood land combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m of its edge at 2 mass/s. Its owner gains half of what it takes. It never leaves its path to do so. Aircraft do not eat.
 
 ### Provisional rules: fusing
