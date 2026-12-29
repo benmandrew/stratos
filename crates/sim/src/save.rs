@@ -13,8 +13,8 @@
 //!
 //! The body holds the [`SaveInfo`], the state hash at the saved tick, and
 //! the state: seed, tick, map, entity counters, every storage, the economy,
-//! intel (grids run-length encoded), match state, events queued for the
-//! next tick, and the commands still to apply. Everything is
+//! intel (grids run-length encoded), match state, factions, events queued for
+//! the next tick, and the commands still to apply. Everything is
 //! little-endian at fixed width, with floats as their bit patterns.
 //!
 //! A generated map is stored as its [`MapSpec`] and generated again on
@@ -66,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 7;
+pub const SAVE_VERSION: u32 = 8;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -91,8 +91,8 @@ pub(crate) const HEADER_LEN: usize = 8 + 4 + 8 + 8;
 
 /// A fingerprint of the balance data the simulation reads: the unit and
 /// structure type tables, weapons and shields included, and the economy,
-/// wreck, fall, crash, defeat and intel constants. Saves and replays
-/// carry it, and a file written with other values is refused, since its
+/// wreck, fall, crash, defeat, intel and faction constants. Saves and
+/// replays carry it, and a file written with other values is refused, since its
 /// match would play out differently. Changes to the simulation's code
 /// are not covered.
 pub fn balance_fingerprint() -> u64 {
@@ -133,7 +133,12 @@ fn fingerprint_of(units: &[UnitType], structures: &[StructureType]) -> u64 {
         crate::defeat::DEFEAT_WINDOW_TICKS as usize,
         crate::falls::MAX_FALL_TICKS as usize,
     ];
-    let text = format!("{units:?}\n{structures:?}\n{constants:?}\n{counts:?}");
+    let factions = [
+        crate::bastion::BALANCE,
+        crate::brood::BALANCE,
+        crate::lattice::BALANCE,
+    ];
+    let text = format!("{units:?}\n{structures:?}\n{constants:?}\n{counts:?}\n{factions:?}");
     checksum(text.as_bytes())
 }
 
@@ -391,6 +396,10 @@ impl Sim {
         self.factory_groups.put(&mut w);
         self.intel.put(&mut w);
         self.match_state.put(&mut w);
+        self.factions.put(&mut w);
+        self.bastion.put(&mut w);
+        self.brood.put(&mut w);
+        self.lattice.put(&mut w);
         self.events.events.put(&mut w);
         // Commands still to apply; the past is not needed to go on.
         let log = self.log.as_slice();
@@ -464,6 +473,10 @@ impl Sim {
         sim.factory_groups = <FactoryGroups as Persist>::get(&mut r)?;
         sim.intel = Intel::get(&mut r)?;
         sim.match_state = MatchState::get(&mut r)?;
+        sim.factions = Persist::get(&mut r)?;
+        sim.bastion = Persist::get(&mut r)?;
+        sim.brood = Persist::get(&mut r)?;
+        sim.lattice = Persist::get(&mut r)?;
         sim.events = EventQueue {
             events: Vec::get(&mut r)?,
         };
@@ -481,6 +494,7 @@ impl Sim {
         sim.log = CommandLog { commands: pending };
 
         sim.validate().map_err(LoadError::Invalid)?;
+        sim.validate_factions().map_err(LoadError::Invalid)?;
         let footprints = sim.structures.footprint.clone();
         sim.nav = NavGrid::with_structures(&sim.heightmap, &footprints);
         sim.validate_routes().map_err(LoadError::Invalid)?;

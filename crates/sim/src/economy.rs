@@ -288,6 +288,9 @@ impl Sim {
             }
         }
 
+        crate::bastion::income(self, &mut mass_in, &mut energy_in);
+        crate::brood::income(self, &mut mass_in, &mut energy_in);
+        crate::lattice::income(self, &mut mass_in, &mut energy_in);
         for p in 0..n_players {
             let k = self.economy.multiplier[p];
             mass_in[p] *= k;

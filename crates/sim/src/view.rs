@@ -23,6 +23,7 @@ use crate::commands::Command;
 use crate::defeat::MatchState;
 use crate::economy::PlayerEconomy;
 use crate::engineers::{Active, Job};
+use crate::faction::Factions;
 use crate::factories::FactoryGroup;
 use crate::falls::Fall;
 use crate::groups::{Board, Group, NO_LOOP, Waypoint};
@@ -260,6 +261,11 @@ impl<'a> PlayerView<'a> {
     /// Every player's standing and the result, which all players know.
     pub fn match_state(&self) -> &'a MatchState {
         self.sim.match_state()
+    }
+
+    /// Every player's faction, which is public.
+    pub fn factions(&self) -> &'a Factions {
+        self.sim.factions()
     }
 
     /// The player's own economy.

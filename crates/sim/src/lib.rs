@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+mod bastion;
+mod brood;
 mod codec;
 pub mod combat;
 pub mod commands;
@@ -13,12 +15,14 @@ pub mod defeat;
 pub mod economy;
 pub mod engineers;
 pub mod events;
+pub mod faction;
 pub mod factories;
 pub mod falls;
 pub mod groups;
 pub mod hash;
 pub mod heightmap;
 pub mod intel;
+mod lattice;
 pub mod map;
 pub mod math;
 mod movement;
@@ -48,6 +52,7 @@ pub use defeat::{
 };
 pub use economy::{Economy, MAX_PLAYERS, PlayerEconomy, UNIT_CAP};
 pub use engineers::{Active, Job, Work};
+pub use faction::{Faction, Factions};
 pub use factories::{FactoryGroup, FactoryGroups};
 pub use falls::Fall;
 pub use groups::{Board, Group, Groups, Waypoint, WaypointKind};

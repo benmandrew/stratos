@@ -11,6 +11,7 @@ use crate::defeat::MatchState;
 use crate::economy::{Economy, MAX_PLAYERS, SITE_START_HEALTH};
 use crate::engineers::Job;
 use crate::events::{Event, EventKind, EventQueue};
+use crate::faction::Factions;
 use crate::factories::{FactoryGroups, MAX_QUEUE};
 use crate::falls::{Fall, MIN_FALL_M};
 use crate::groups::{Groups, Waypoint, WaypointKind, formation};
@@ -187,6 +188,12 @@ pub struct Sim {
     pub(crate) map_spec: Option<crate::save::MapSpec>,
     /// Commanders, defeats and the result.
     pub(crate) match_state: MatchState,
+    /// Each player's faction, fixed at match setup.
+    pub(crate) factions: Factions,
+    /// The state of each faction's mechanics.
+    pub(crate) bastion: crate::bastion::State,
+    pub(crate) brood: crate::brood::State,
+    pub(crate) lattice: crate::lattice::State,
     pub(crate) log: CommandLog,
     pub(crate) events: EventQueue,
     /// Scratch space for phase 6, kept to reuse its allocation.
@@ -262,6 +269,10 @@ impl Sim {
             map_info,
             map_spec: None,
             match_state: MatchState::default(),
+            factions: Factions::default(),
+            bastion: crate::bastion::State::default(),
+            brood: crate::brood::State::default(),
+            lattice: crate::lattice::State::default(),
             log: CommandLog::new(),
             events: EventQueue::new(),
             sorted_events: Vec::new(),
@@ -470,6 +481,9 @@ impl Sim {
         }
         timings.intel = lap();
         self.engineer_logic();
+        crate::bastion::unit_logic(self);
+        crate::brood::unit_logic(self);
+        crate::lattice::unit_logic(self);
         timings.engineers = lap();
         self.drop_lost_targets();
         self.advance_plans();
@@ -561,7 +575,7 @@ impl Sim {
                 let Some(t) = structure_type.get() else {
                     return;
                 };
-                if !t.buildable {
+                if !t.buildable || !self.faction(player).has_structure(*structure_type) {
                     return;
                 }
                 let Some(footprint) = self.check_site(player, *structure_type, *pos) else {
@@ -879,6 +893,9 @@ impl Sim {
         let Some(ut) = unit_type.get().filter(|t| t.buildable) else {
             return;
         };
+        if !self.faction(player).has_unit(unit_type) {
+            return;
+        }
         // Groups of the listed factories with a member that builds the
         // type's layer.
         let mut groups = self.own_groups(player, factories);
@@ -909,9 +926,13 @@ impl Sim {
     /// Starts an upgrade of a finished factory or extractor, or marks a
     /// busy factory to upgrade once its current unit is done.
     fn start_upgrade(&mut self, j: usize) {
+        let faction = self.faction(self.structures.owner[j]);
         let s = &mut self.structures;
         let t = s.stype[j].def();
-        if t.upgrade_to.is_none() || !s.is_complete(j) || s.upgrade[j].is_some() {
+        if !t.upgrade_to.is_some_and(|to| faction.has_structure(to))
+            || !s.is_complete(j)
+            || s.upgrade[j].is_some()
+        {
             return;
         }
         if t.kind.is_factory() && s.factory[j].current.is_some() {
@@ -1297,10 +1318,11 @@ impl Sim {
         self.sorted_events.clear();
         self.start_replies(answers);
         self.match_state.settle(self.tick);
-        let boarded = self.run_transports();
-        if boarded
-            || self.stats.died != died_before
-            || self.stats.structures_removed != removed_before
+        let mut left = crate::bastion::resolve(self);
+        left |= crate::brood::resolve(self);
+        left |= crate::lattice::resolve(self);
+        left |= self.run_transports();
+        if left || self.stats.died != died_before || self.stats.structures_removed != removed_before
         {
             self.forget_dead();
         }
@@ -1901,6 +1923,10 @@ impl Sim {
         self.factory_groups.hash_into(&mut h);
         self.intel.hash_into(&mut h);
         self.match_state.hash_into(&mut h);
+        self.factions.hash_into(&mut h);
+        self.bastion.hash_into(&mut h);
+        self.brood.hash_into(&mut h);
+        self.lattice.hash_into(&mut h);
         h.finish()
     }
 

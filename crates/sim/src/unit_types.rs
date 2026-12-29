@@ -22,6 +22,10 @@
 //! and gives its owner the base income and storage, so losing it loses
 //! the match and the income with it.
 
+mod brood;
+mod lattice;
+
+use crate::faction::Faction;
 use crate::sim::TICK_RATE_HZ;
 
 /// The movement layer a unit lives in. The layer set stays open so naval,
@@ -203,6 +207,8 @@ pub struct UnitType {
     /// Transport slots: how much land cargo the unit carries. Zero for
     /// every type but the transport. See [`UnitType::cargo_slots`].
     pub capacity: u8,
+    /// The faction that may build it, or none if every faction shares it.
+    pub faction: Option<Faction>,
 }
 
 /// Standard gravity, in metres per second squared, for sideways forces
@@ -609,6 +615,7 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         mass_storage: 0.0,
         energy_storage: 0.0,
         capacity: 0,
+        faction: Some(Faction::Bastion),
     }
 }
 
@@ -624,8 +631,9 @@ const COMMANDER_CANNON: Weapon = Weapon {
     ..weapon("commander cannon", WeaponKind::Direct, Targets::LAND)
 };
 
-/// The table, indexed by [`UnitTypeId`]: the roster, then the commander.
-pub const UNIT_TYPES: [UnitType; 23] = [
+/// Bastion's table: its roster, then the commander, which every faction
+/// shares.
+const BASTION: [UnitType; 23] = [
     // ---- T1 land ----
     // Builds and reclaims; unarmed.
     UnitType {
@@ -975,9 +983,27 @@ pub const UNIT_TYPES: [UnitType; 23] = [
         energy_income: 20.0,
         mass_storage: 500.0,
         energy_storage: 5_000.0,
+        faction: None,
         ..unit("commander", 1, Layer::Land)
     },
 ];
+
+/// Every unit type, by ID: Bastion's table, then Brood's, then Lattice's.
+pub const UNIT_TYPES: [UnitType; BASTION.len() + brood::TYPES.len() + lattice::TYPES.len()] = {
+    let mut all = [BASTION[0]; BASTION.len() + brood::TYPES.len() + lattice::TYPES.len()];
+    let tables: [&[UnitType]; 3] = [&BASTION, brood::TYPES, lattice::TYPES];
+    let (mut n, mut t) = (0, 0);
+    while t < tables.len() {
+        let mut k = 0;
+        while k < tables[t].len() {
+            all[n] = tables[t][k];
+            n += 1;
+            k += 1;
+        }
+        t += 1;
+    }
+    all
+};
 
 #[cfg(test)]
 mod tests {
@@ -1076,6 +1102,8 @@ mod tests {
 
     #[test]
     fn roster_follows_the_design() {
+        // The design of Bastion's roster.
+        use super::BASTION as UNIT_TYPES;
         let count = |tier, layer| {
             UNIT_TYPES
                 .iter()
@@ -1090,7 +1118,7 @@ mod tests {
             let gives = t.mass_income + t.energy_income + t.mass_storage + t.energy_storage;
             assert_eq!(gives > 0.0, !t.buildable, "{}", t.name);
         }
-        assert_eq!(UnitTypeId::roster().count(), 22);
+        assert_eq!(Faction::Bastion.units().count(), 22);
         let c = UnitTypeId::COMMANDER.def();
         assert_eq!(c.clearance, crate::nav::MAX_CLEARANCE);
         assert!(c.build_rate >= 10.0 * UnitTypeId::ENGINEER_T1.def().build_rate);

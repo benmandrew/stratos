@@ -111,9 +111,9 @@ pub enum CommandKind {
     /// jobs they hold if `queue` is set, otherwise instead of them.
     /// Extractors snap to the nearest deposit within
     /// [`DEPOSIT_SNAP_M`](crate::sim::DEPOSIT_SNAP_M). Refused if the type
-    /// is not buildable, the footprint is off the map, on blocked terrain,
-    /// over another structure or (for anything but an extractor) over a
-    /// deposit, or the player is at the structure cap. Engineers of a
+    /// is not buildable or is another faction's, the footprint is
+    /// off the map, on blocked terrain, over another structure or (for
+    /// anything but an extractor) over a deposit, or the player is at the structure cap. Engineers of a
     /// lower tier than the type are skipped. Engineers given the same
     /// build co-build it.
     Build {
@@ -154,7 +154,8 @@ pub enum CommandKind {
     /// each listed factory, spread over the groups: each item goes to the
     /// group with the fewest queued items whose factories can build the
     /// type's layer, ties to the lower group ID. Groups are capped at
-    /// [`MAX_QUEUE`](crate::factories::MAX_QUEUE) items.
+    /// [`MAX_QUEUE`](crate::factories::MAX_QUEUE) items. A type that is not
+    /// the player's faction's is ignored.
     QueueUnits {
         factories: Vec<StructureHandle>,
         unit_type: UnitTypeId,
@@ -188,7 +189,8 @@ pub enum CommandKind {
         pos: Vec2,
     },
     /// Upgrade the listed factories and extractors to their next tier. A
-    /// busy factory finishes its current unit first.
+    /// busy factory finishes its current unit first. An upgrade to a
+    /// type that is not the player's faction's is ignored.
     Upgrade { structures: Vec<StructureHandle> },
     /// For each listed structure: remove it if unfinished, else stop its
     /// upgrade, else drop the unit its factory is building. The resources

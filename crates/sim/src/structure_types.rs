@@ -24,6 +24,10 @@
 //! Structures do not count toward the unit cap. Each player may have up to
 //! [`STRUCTURE_CAP`] at once, including those under construction.
 
+mod brood;
+mod lattice;
+
+use crate::faction::Faction;
 use crate::unit_types::{Layer, Targets, Weapon, WeaponKind, weapon};
 
 /// Most structures one player may have at once.
@@ -142,6 +146,9 @@ pub struct StructureType {
     pub energy_upkeep: f32,
     /// The bubble of a shield generator.
     pub shield: Option<ShieldStats>,
+    /// The faction that may build it, or none if every faction shares
+    /// it.
+    pub faction: Option<Faction>,
 }
 
 impl StructureType {
@@ -330,11 +337,12 @@ const fn structure(name: &'static str, kind: StructureKind, tier: u8) -> Structu
         radar: 0.0,
         energy_upkeep: 0.0,
         shield: None,
+        faction: Some(Faction::Bastion),
     }
 }
 
-/// The roster, indexed by [`StructureTypeId`].
-pub const STRUCTURE_TYPES: [StructureType; 24] = [
+/// Bastion's table, after the debug block, which belongs to nobody.
+const BASTION: [StructureType; 24] = [
     // Debug obstacle; any size, from debug commands only.
     StructureType {
         tier: 0,
@@ -346,6 +354,7 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
         work: 0.0,
         buildable: false,
         vision: 0.0,
+        faction: None,
         ..structure("block", StructureKind::Block, 0)
     },
     // ---- Mass extractors: only on deposits, upgraded in place ----
@@ -645,6 +654,24 @@ pub const STRUCTURE_TYPES: [StructureType; 24] = [
     },
 ];
 
+/// Every structure type, by ID: Bastion's table, then Brood's, then Lattice's.
+pub const STRUCTURE_TYPES: [StructureType;
+    BASTION.len() + brood::TYPES.len() + lattice::TYPES.len()] = {
+    let mut all = [BASTION[0]; BASTION.len() + brood::TYPES.len() + lattice::TYPES.len()];
+    let tables: [&[StructureType]; 3] = [&BASTION, brood::TYPES, lattice::TYPES];
+    let (mut n, mut t) = (0, 0);
+    while t < tables.len() {
+        let mut k = 0;
+        while k < tables[t].len() {
+            all[n] = tables[t][k];
+            n += 1;
+            k += 1;
+        }
+        t += 1;
+    }
+    all
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,6 +728,8 @@ mod tests {
 
     #[test]
     fn roster_follows_the_design() {
+        // The design of Bastion's roster.
+        use super::BASTION as STRUCTURE_TYPES;
         let tiers = |kind| {
             let mut v: Vec<u8> = STRUCTURE_TYPES
                 .iter()
