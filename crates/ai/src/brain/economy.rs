@@ -169,7 +169,7 @@ const NEAR_CAP: u32 = 60;
 /// a third of it.
 const ASSEMBLY_HELPER_INCOME: f32 = 40.0;
 /// Below the cap, the site rests while either store is under this share.
-const ASSEMBLY_REST: f32 = 0.2;
+pub(super) const ASSEMBLY_REST: f32 = 0.2;
 /// Cells kept clear round a tier 4 site, so that the unit can walk off.
 const ASSEMBLY_LANE_CELLS: u32 = 5;
 /// Extractors are built on deposits this far from the base, from each

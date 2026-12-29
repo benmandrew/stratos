@@ -20,13 +20,13 @@
 //!   it towards the objective.
 
 use sim::{
-    CommandKind, Footprint, Job, Layer, OrderInfo, OwnStructureInfo, OwnUnitInfo, SITE_TRACK_M,
-    StructureKind, StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2, is_rail,
-    plan_track, track_fits,
+    Active, CommandKind, Footprint, Job, Layer, OrderInfo, OwnStructureInfo, OwnUnitInfo,
+    SITE_TRACK_M, StructureKind, StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2,
+    is_rail, plan_track, track_fits,
 };
 
 use super::army::{Role, role};
-use super::economy::{Upgrade, complete, scheduled};
+use super::economy::{ASSEMBLY_REST, Upgrade, complete, scheduled};
 use super::{Brain, LANE_CELLS, stream};
 
 /// What the land factories build, by tier: the factory at place `k` keeps
@@ -233,6 +233,8 @@ const GUN_HOME_M: f32 = 1_500.0;
 /// this, and gets a new order when that place moves this far.
 const GUN_KEEP_M: f32 = 1_200.0;
 const GUN_RETARGET_M: f32 = 200.0;
+/// A gun further than this from track cannot move, as in the simulation.
+const ON_TRACK_M: f32 = 20.0;
 
 /// The network as it will stand once every site and every order is done.
 struct Track {
@@ -316,6 +318,19 @@ impl Track {
             .map(|k| (self.at[k] - p).length())
             .fold(f32::INFINITY, f32::min)
     }
+
+    /// Whether a railway gun at `p` stands on linked track.
+    fn carries(&self, p: Vec2) -> bool {
+        (0..self.at.len()).filter(|&i| self.linked[i]).any(|i| {
+            let a = self.at[i];
+            (a - p).length() < ON_TRACK_M
+                || self.links[i].iter().any(|&j| {
+                    let along = self.at[j] - a;
+                    let t = (p - a).dot(along) / along.length_squared().max(1.0);
+                    (a + along * t.clamp(0.0, 1.0) - p).length() < ON_TRACK_M
+                })
+        })
+    }
 }
 
 pub(super) fn plan(b: &mut Brain) {
@@ -324,6 +339,7 @@ pub(super) fn plan(b: &mut Brain) {
     b.run_lines(saving);
     b.lay_track();
     b.guard_commander();
+    b.crew_guns();
     b.task_engineers(|b, tier, here, reach, id| b.next_rail_build(tier, here, reach, id));
     b.drive_guns();
     b.rally_forward();
@@ -497,8 +513,8 @@ impl Brain<'_> {
     }
 
     /// Sends an engineer to lay the track that is missing: first to join
-    /// a cut-off extractor or hub to the network again, then to close a
-    /// loop.
+    /// a stranded railway gun or a cut-off extractor or hub to the network
+    /// again, then to close a loop.
     fn lay_track(&mut self) {
         let engineers = (self.s.units.iter())
             .filter(|u| u.info.unit_type.def().is_engineer())
@@ -523,13 +539,25 @@ impl Brain<'_> {
         // Start with another one each time, so that one that cannot be
         // reached does not hold up the rest.
         let turn = (self.tick / crate::THINK_PERIOD) as usize;
+        let stranded: Vec<Vec2> = (self.s.units.iter())
+            .filter(|u| u.info.unit_type.def().rail_bound)
+            .map(|u| u.info.pos.xy())
+            .filter(|&p| !net.carries(p) && !self.contested(p))
+            .collect();
+        if !stranded.is_empty()
+            && turn.is_multiple_of(2)
+            && let Some(at) = self.junction_under(stranded[turn / 2 % stranded.len()])
+        {
+            self.join(at, &main, true);
+            return;
+        }
         let cut: Vec<usize> = (0..n)
             .filter(|&k| !net.linked[k] && net.kind[k] != StructureKind::RailJunction)
             .filter(|&k| !self.contested(net.at[k]))
             .collect();
         if !cut.is_empty() {
             let from = net.at[cut[turn % cut.len()]];
-            self.join(from, &main);
+            self.join(from, &main, false);
             return;
         }
         let period = LOOP_TICKS / crate::THINK_PERIOD;
@@ -537,12 +565,27 @@ impl Brain<'_> {
             return;
         }
         if let Some((a, b)) = self.loop_to_close(&net, turn / period as usize) {
-            self.join(a, &[b]);
+            self.join(a, &[b], false);
         }
     }
 
-    /// Orders the junctions between a point and the nearest of `targets`.
-    fn join(&mut self, from: Vec2, targets: &[Vec2]) {
+    /// Where a junction can stand so that the gun at `p` is on its track.
+    fn junction_under(&self, p: Vec2) -> Option<Vec2> {
+        const STEP: f32 = 10.0;
+        let mut spots: Vec<Vec2> = (0..9)
+            .map(|k| p + Vec2::new((k % 3) as f32 - 1.0, (k / 3) as f32 - 1.0) * STEP)
+            .filter_map(|at| self.s.map.site(S::LATTICE_JUNCTION, at))
+            .filter(|fp| self.clear(fp))
+            .map(|fp| fp.centre())
+            .filter(|&at| (at - p).length() < ON_TRACK_M - 2.0)
+            .collect();
+        spots.sort_by(|a, b| (*a - p).length().total_cmp(&(*b - p).length()));
+        spots.first().copied()
+    }
+
+    /// Orders the junctions between a point and the nearest of `targets`,
+    /// and one at the point itself if there is to be a `new` one.
+    fn join(&mut self, from: Vec2, targets: &[Vec2], new: bool) {
         let map = &self.s.map;
         let site = |p: Vec2| map.site(S::LATTICE_JUNCTION, p).filter(|fp| self.clear(fp));
         let Some(route) = plan_track(map.terrain(), |p| site(p).is_some(), from, targets) else {
@@ -554,8 +597,8 @@ impl Brain<'_> {
         else {
             return;
         };
-        let mut route: Vec<(Vec2, Footprint)> = route
-            .into_iter()
+        let mut route: Vec<(Vec2, Footprint)> = (new.then_some(from).into_iter())
+            .chain(route)
             .filter_map(|p| Some((p, site(p)?)))
             .collect();
         if let (Some(a), Some(b)) = (route.first(), route.last())
@@ -1100,6 +1143,70 @@ impl Brain<'_> {
             .find_map(|at| self.beside(t, at, gap, SITE_TRACK_M - 5.0, 0))
     }
 
+    /// With mass to spare, every T3 engineer drops its other work to build
+    /// the next railway gun, and stays on it until the stores run low.
+    fn crew_guns(&mut self) {
+        let e = self.s.economy;
+        let spare = e.mass >= GUN_STORE * e.mass_capacity;
+        let low = |have: f32, cap: f32| have < ASSEMBLY_REST * cap;
+        if low(e.mass, e.mass_capacity) || low(e.energy, e.energy_capacity) {
+            return;
+        }
+        let site = (self.structures().iter())
+            .find(|s| s.info.stype.def().assembles.is_some() && !complete(s))
+            .map(|s| s.info.handle);
+        let hands: Vec<_> = self
+            .free_units()
+            .filter(|u| {
+                let def = u.info.unit_type.def();
+                def.is_engineer() && def.tier >= 3
+            })
+            .map(|u| {
+                (
+                    u.info.handle,
+                    u.info.pos.xy(),
+                    u.active,
+                    u.jobs.first().copied(),
+                )
+            })
+            .collect();
+        let Some(site) = site else {
+            let near = (hands.iter()).min_by(|a, b| {
+                let d = |p: Vec2| (p - self.base).length_squared();
+                d(a.1).total_cmp(&d(b.1)).then(a.0.cmp(&b.0))
+            });
+            if spare
+                && let Some(&(unit, ..)) = near
+                && let Some((structure_type, pos, fp)) = self.gun_site(3)
+            {
+                self.plan(structure_type, fp);
+                self.push(CommandKind::Build {
+                    units: vec![unit],
+                    structure_type,
+                    pos,
+                    queue: false,
+                });
+                self.mark_busy(&[unit]);
+            }
+            return;
+        };
+        let target = Target::Structure(site);
+        for (unit, _, active, job) in hands {
+            let there = matches!(active, Active::Build(h) if h == site)
+                || matches!(job, Some(Job::Repair(t)) if t == target);
+            if !there && spare {
+                self.push(CommandKind::Repair {
+                    units: vec![unit],
+                    target,
+                    queue: false,
+                });
+            }
+            if there || spare {
+                self.mark_busy(&[unit]);
+            }
+        }
+    }
+
     /// Railway guns follow the track to its nearest point to the
     /// objective, and fire on what they meet.
     fn drive_guns(&mut self) {
@@ -1261,6 +1368,40 @@ mod tests {
         )));
     }
 
+    /// A railway gun whose track is gone is joined to the network again;
+    /// one on its track is left to it.
+    #[test]
+    fn a_stranded_gun_gets_its_track_back() {
+        let at_gun = |cut: bool| {
+            let mut all = track(cut);
+            // The rest of the track, but not the hub, went with the gap.
+            all.retain(|(_, k)| match k {
+                CommandKind::DebugStructure { pos, .. } => !cut || pos.x < 2_000.0,
+                _ => true,
+            });
+            let x = if cut { 2_160.0 } else { 1_760.0 };
+            let gun = Vec2::new(x, 1_000.0);
+            all.push((0, unit(U::LATTICE_RAILWAY_GUN, gun)));
+            all.push((0, unit(U::LATTICE_ENGINEER_T1, gun - Vec2::new(0.0, 60.0))));
+            let mut s = view(all);
+            let turns = 2 * crate::THINK_PERIOD;
+            s.tick = s.tick.next_multiple_of(turns);
+            // Where a gun stands once its track has been shot from under it.
+            let u = (s.units.iter_mut())
+                .find(|u| u.info.unit_type == U::LATTICE_RAILWAY_GUN)
+                .unwrap();
+            (u.info.pos.x, u.info.pos.y) = (gun.x, gun.y);
+            let mut b = Brain::new(&s).unwrap();
+            b.lay_track();
+            (b.out.iter()).any(|c| {
+                matches!(c, CommandKind::Build { structure_type, pos, .. }
+                    if is_junction(*structure_type) && (*pos - gun).length() < ON_TRACK_M)
+            })
+        };
+        assert!(at_gun(true));
+        assert!(!at_gun(false));
+    }
+
     /// Heavy carriers guard the commander, more of them the more strike
     /// aircraft are in sight, and the guards join no wave.
     #[test]
@@ -1345,6 +1486,7 @@ mod tests {
             CommandKind::Move { target, .. } if *target == post
         )));
     }
+
     /// A commander that cannot reach its post is not sent there again on
     /// every think, and one that stands near enough is left alone.
     #[test]
@@ -1366,5 +1508,50 @@ mod tests {
         };
         assert_eq!(orders(None), 1);
         assert_eq!(orders(Some(HOME - Vec2::new(250.0, 0.0))), 0);
+    }
+
+    /// With mass to spare every T3 engineer builds the next railway gun,
+    /// whatever else it was at; with little mass none is sent.
+    #[test]
+    fn spare_mass_goes_into_railway_guns() {
+        let mut all = track(false);
+        for k in 0..3 {
+            let at = HOME + Vec2::new(300.0, 300.0 + 30.0 * k as f32);
+            all.push((0, unit(U::LATTICE_ENGINEER_T3, at)));
+        }
+        let post = HOME - Vec2::new(300.0, 300.0);
+        all.push((0, structure(S::LATTICE_ANTI_AIR_T1, post)));
+        let mut s = view(all);
+        s.tick = GUN_FROM;
+        (s.economy.mass_income, s.economy.energy_income) = GUN_INCOME;
+        s.economy.energy = s.economy.energy_capacity;
+        s.economy.mass = s.economy.mass_capacity;
+        let far = Job::Repair(Target::Structure(s.structures[0].info.handle));
+        for u in &mut s.units {
+            u.jobs = vec![far];
+        }
+        let sent = |s: &Snapshot| {
+            let mut b = Brain::new(s).unwrap();
+            b.crew_guns();
+            b.out
+        };
+        let builds = |c: &CommandKind| matches!(c, CommandKind::Build { structure_type, .. } if *structure_type == S::LATTICE_RAILWAY_GUN_SITE);
+        let first = sent(&s);
+        assert!(first.len() == 1 && builds(&first[0]), "{first:?}");
+
+        // Stand the site in for the turret.
+        let site = (s.structures.iter_mut())
+            .find(|x| x.info.stype == S::LATTICE_ANTI_AIR_T1)
+            .unwrap();
+        site.info.stype = S::LATTICE_RAILWAY_GUN_SITE;
+        site.info.build = 0.5;
+        let target = Target::Structure(site.info.handle);
+        let help =
+            |c: &CommandKind| matches!(c, CommandKind::Repair { target: t, .. } if *t == target);
+        let helpers = sent(&s);
+        assert!(helpers.len() == 3 && helpers.iter().all(help));
+
+        s.economy.mass = 0.5 * s.economy.mass_capacity;
+        assert!(sent(&s).is_empty());
     }
 }
