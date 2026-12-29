@@ -1,0 +1,106 @@
+diff --git i/crates/ai/src/balance/mod.rs w/crates/ai/src/balance/mod.rs
+index 102e2e7..c1813cc 100644
+--- i/crates/ai/src/balance/mod.rs
++++ w/crates/ai/src/balance/mod.rs
+@@ -288,6 +288,9 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome>
+     sim.set_factions(players, &spec.factions);
+     let mut tracker = Tracker::new(&sim);
+     let end = spec.minutes * MINUTE;
++    let mut ns = [0u128; 15];
++    let mut counts = [0u64; 11];
++    let mut thought = 0u128;
+     let stop = loop {
+         if let Some(r) = sim.match_state().result() {
+             break Stop::Result {
+@@ -298,12 +301,33 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome>
+         if sim.current_tick() >= end {
+             break Stop::Time;
+         }
++        let t0 = std::time::Instant::now();
+         driver.before_tick(&mut sim);
++        ns[13] += t0.elapsed().as_nanos();
+         sim.tick_unhashed();
++        for (n, d) in ns.iter_mut().zip(sim.timings().as_array()) {
++            *n += d.as_nanos();
++        }
++        if sim.current_tick() % 100 == 50 {
++            for (c, x) in counts.iter_mut().zip(sim.probe()) {
++                *c += u64::from(x);
++            }
++        }
+         tracker.observe(&sim);
+         if !sim.current_tick().is_multiple_of(MINUTE) {
+             continue;
+         }
++        {
++            let think: u128 = driver.stats().map(|(_, s)| s.total.as_nanos()).sum();
++            ns[14] = think - thought;
++            thought = think;
++            let mut line = format!("PROBE,{:?},{},{}", spec.factions, spec.seed, sim.current_tick() / MINUTE).replace(", ", "+");
++            for n in ns { line += &format!(",{}", n / 1000); }
++            for c in counts { line += &format!(",{:.1}", c as f64 / 6.0); }
++            line.push('\n'); eprint!("{line}");
++            ns = [0; 15];
++            counts = [0; 11];
++        }
+         if cancel.load(Ordering::Relaxed) {
+             return None;
+         }
+diff --git i/crates/sim/src/sim.rs w/crates/sim/src/sim.rs
+index e42b514..24e7e0b 100644
+--- i/crates/sim/src/sim.rs
++++ w/crates/sim/src/sim.rs
+@@ -442,6 +442,53 @@ impl Sim {
+         self.timings
+     }
+ 
++    /// Counts for the match-speed probe: units, structures, projectiles,
++    /// wrecks, groups' land units still, still and holding no target,
++    /// marching with no target, with a target; the units with no enemy
++    /// unit or structure within 1 km, and those of them that are still;
++    /// air units; engineers.
++    pub fn probe(&self) -> [u32; 11] {
++        const C: f32 = 250.0;
++        let u = &self.units;
++        let s = &self.structures;
++        let mut cells: std::collections::HashMap<(i32, i32), u8> = Default::default();
++        let key = |x: f32, y: f32| ((x / C) as i32, (y / C) as i32);
++        for i in 0..u.len() {
++            *cells.entry(key(u.pos[i].x, u.pos[i].y)).or_default() |= 1 << u.owner[i];
++        }
++        for j in 0..s.len() {
++            let p = s.footprint[j].centre();
++            *cells.entry(key(p.x, p.y)).or_default() |= 1 << s.owners()[j];
++        }
++        let mut far: std::collections::HashMap<((i32, i32), u8), bool> = Default::default();
++        let mut c = [0u32; 11];
++        c[0] = u.len() as u32;
++        c[1] = s.len() as u32;
++        c[2] = self.projectiles.len() as u32;
++        c[3] = self.wrecks.len() as u32;
++        for i in 0..u.len() {
++            let still = u.pos[i] == u.prev_pos[i];
++            let armed = u.combat[i].weapons.iter().any(|w| w.target.is_some());
++            let k = key(u.pos[i].x, u.pos[i].y);
++            let o = u.owner[i];
++            let far = *far.entry((k, o)).or_insert_with(|| {
++                !(-4..=4).any(|dx| {
++                    (-4..=4).any(|dy| {
++                        cells.get(&(k.0 + dx, k.1 + dy)).is_some_and(|m| m & !(1 << o) != 0)
++                    })
++                })
++            });
++            c[4] += u32::from(still);
++            c[5] += u32::from(still && !armed);
++            c[6] += u32::from(!still && !armed);
++            c[7] += u32::from(armed);
++            c[8] += u32::from(far);
++            c[9] += u32::from(far && still);
++            c[10] += u32::from(u.unit_type[i].def().layer == crate::Layer::Air);
++        }
++        c
++    }
++
+     /// Flow fields in the cache, for statistics.
+     pub fn cached_flow_fields(&self) -> usize {
+         self.flow_cache.len()
