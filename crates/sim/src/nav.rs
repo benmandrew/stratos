@@ -27,6 +27,7 @@ use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
@@ -249,11 +250,57 @@ struct SectorClass {
     /// Shortest distances between nodes within the sector, `n × n`, or
     /// [`INF`].
     dist: Vec<u32>,
+    fields: NodeFields,
+}
+
+/// The distance from every cell of a sector to each of its nodes, or
+/// [`FAR`], each worked out the first time a route asks for it. Routes start
+/// and end in few of the sectors, but many times in each.
+#[derive(Clone, Debug, Default)]
+struct NodeFields(Vec<OnceLock<Box<[u16; SECTOR_LEN]>>>);
+
+/// No path, in [`NodeFields`]. The longest path in a sector costs less.
+const FAR: u16 = u16::MAX;
+const _: () = assert!(SECTOR_LEN * (DIAG as usize) < FAR as usize);
+
+/// Which fields are filled in makes no difference to any result.
+impl PartialEq for NodeFields {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+    }
 }
 
 impl SectorClass {
     fn region(&self, local: usize) -> u8 {
         if self.full { 0 } else { self.regions[local] }
+    }
+
+    /// The shortest distance within the sector from the passable cell `from`
+    /// to each node, or [`INF`]. `mask` gives the cells this was built from.
+    fn to_nodes(&self, mask: impl Fn() -> CellSet, from: usize) -> Vec<u32> {
+        let nodes = self.node_cell.iter().map(|&c| usize::from(c));
+        if self.full {
+            return nodes.map(|c| local_octile(from, c)).collect();
+        }
+        let region = self.region(from);
+        nodes
+            .zip(&self.fields.0)
+            .map(|(c, field)| {
+                if self.region(c) != region {
+                    return INF;
+                }
+                let field = field.get_or_init(|| {
+                    let mut cost = [INF; SECTOR_LEN];
+                    let everywhere = [0; SECTOR_ROWS];
+                    dijkstra(&mask(), &[(c as u16, 0)], &everywhere, &mut cost);
+                    Box::new(cost.map(|c| u16::try_from(c).unwrap_or(FAR)))
+                });
+                match field[from] {
+                    FAR => INF,
+                    d => u32::from(d),
+                }
+            })
+            .collect()
     }
 
     /// Shortest distances within the sector from the passable cell `from`
@@ -275,8 +322,7 @@ impl SectorClass {
                     search = true;
                     return UNKNOWN;
                 }
-                let (x0, y0) = (from as u32 % SECTOR, from as u32 / SECTOR);
-                octile(x0, y0, t as u32 % SECTOR, t as u32 / SECTOR)
+                local_octile(from, t)
             })
             .collect();
         if search {
@@ -904,6 +950,9 @@ impl NavGrid {
             }
         }
         let n = sc.nodes.len();
+        if !sc.full {
+            sc.fields.0.resize(n, OnceLock::new());
+        }
         sc.dist = vec![INF; n * n];
         for i in 0..n {
             sc.dist[i * n + i] = 0;
@@ -1131,18 +1180,12 @@ impl NavGrid {
         let g_local = self.local(gc);
         let (gx, gy) = (gc % self.cols, gc / self.cols);
 
-        // Distances from the start to its sector's portals, then from the
-        // goal to its own's, each with the goal cell last.
-        let ends = |sector: u32, from: usize| {
-            let sd = &self.sectors[sector as usize][ci];
-            let mut to = sd.node_cell.clone();
-            if sector == t_sec {
-                to.push(g_local as u16);
-            }
-            sd.distances(&self.mask(sector, class), from, &to)
-        };
-        let start_cost = ends(s_sec, self.local(sc));
-        let goal_cost = ends(t_sec, g_local);
+        // Distances from the start to its sector's portals, and from the
+        // goal to its own's.
+        let (s_local, s_data) = (self.local(sc), &self.sectors[s_sec as usize][ci]);
+        let start_cost = s_data.to_nodes(|| self.mask(s_sec, class), s_local);
+        let goal_cost =
+            self.sectors[t_sec as usize][ci].to_nodes(|| self.mask(t_sec, class), g_local);
 
         let h = |node: u32| {
             if node == GOAL {
@@ -1151,11 +1194,9 @@ impl NavGrid {
             let (x, y) = self.node_xy(node, class);
             octile(x, y, gx, gy)
         };
-        // Node → (cost so far, parent, sector crossed from the parent,
-        // closed).
-        let mut seen: FastMap<u32, (u32, u32, u32, bool)> = FastMap::default();
+        let mut seen: FastMap<u32, Seen> = FastMap::default();
         let mut open = BinaryHeap::new();
-        let relax = |seen: &mut FastMap<u32, (u32, u32, u32, bool)>,
+        let relax = |seen: &mut FastMap<u32, Seen>,
                      open: &mut BinaryHeap<Reverse<(u32, u32)>>,
                      node: u32,
                      g: u32,
@@ -1163,41 +1204,51 @@ impl NavGrid {
                      via: u32| {
             match seen.entry(node) {
                 Entry::Occupied(mut o) => {
-                    let (og, _, _, closed) = *o.get();
-                    if closed || g >= og {
+                    let old = o.get_mut();
+                    if old.closed || g >= old.g {
                         return;
                     }
-                    *o.get_mut() = (g, parent, via, false);
+                    (old.g, old.parent, old.via) = (g, parent, via);
+                    open.push(Reverse((g.saturating_add(old.h), node)));
                 }
                 Entry::Vacant(v) => {
-                    v.insert((g, parent, via, false));
+                    let h = h(node);
+                    v.insert(Seen {
+                        g,
+                        h,
+                        parent,
+                        via,
+                        closed: false,
+                    });
+                    open.push(Reverse((g.saturating_add(h), node)));
                 }
             }
-            open.push(Reverse((g.saturating_add(h(node)), node)));
         };
 
-        let s_data = &self.sectors[s_sec as usize][ci];
         for (&node, &c) in s_data.nodes.iter().zip(&start_cost) {
             if c != INF {
                 relax(&mut seen, &mut open, node, c, START, s_sec);
             }
         }
-        let across = start_cost.get(s_data.nodes.len()).copied();
-        if let Some(c) = across.filter(|&c| c != INF) {
-            relax(&mut seen, &mut open, GOAL, c, START, s_sec);
+        if s_sec == t_sec {
+            let c = s_data.distances(&self.mask(s_sec, class), s_local, &[g_local as u16])[0];
+            if c != INF {
+                relax(&mut seen, &mut open, GOAL, c, START, s_sec);
+            }
         }
 
         let mut found = false;
         while let Some(Reverse((f, node))) = open.pop() {
-            let (g, _, _, closed) = seen[&node];
-            if closed || f != g.saturating_add(h(node)) {
+            let at = seen.get_mut(&node).expect("seen");
+            let g = at.g;
+            if at.closed || f != g.saturating_add(at.h) {
                 continue;
             }
             if node == GOAL {
                 found = true;
                 break;
             }
-            seen.get_mut(&node).expect("seen").3 = true;
+            at.closed = true;
             let edge = self.edge(node / PORTAL_SLOTS);
             for via in [edge.a, edge.b] {
                 let sd = &self.sectors[via as usize][ci];
@@ -1226,7 +1277,7 @@ impl NavGrid {
         let mut steps = Vec::new();
         let mut cur = GOAL;
         while cur != START {
-            let (_, parent, via, _) = seen[&cur];
+            let Seen { parent, via, .. } = seen[&cur];
             let target = if cur == GOAL {
                 FlowTarget::Cell(g_local as u16)
             } else {
@@ -1398,6 +1449,18 @@ fn step_local(mask: &CellSet, x: i32, y: i32, dx: i32, dy: i32) -> Option<usize>
         return None;
     }
     Some((ny * s + nx) as usize)
+}
+
+/// A node that the search for a route has reached.
+struct Seen {
+    /// Cost from the start so far.
+    g: u32,
+    /// Lower bound on the cost to the goal.
+    h: u32,
+    parent: u32,
+    /// The sector crossed from the parent.
+    via: u32,
+    closed: bool,
 }
 
 /// Every cell of a sector of this size.
@@ -1579,6 +1642,12 @@ fn dijkstra(mask: &CellSet, seeds: &[(u16, u32)], want: &CellSet, cost: &mut [u3
     }
 }
 
+/// [`octile`] between two cells of one sector.
+fn local_octile(a: usize, b: usize) -> u32 {
+    let (a, b) = (a as u32, b as u32);
+    octile(a % SECTOR, a / SECTOR, b % SECTOR, b / SECTOR)
+}
+
 /// Octile distance in path-cost units.
 fn octile(x0: u32, y0: u32, x1: u32, y1: u32) -> u32 {
     let dx = x0.abs_diff(x1);
@@ -1673,7 +1742,8 @@ mod tests {
     }
 
     /// Regions and distances between cells, found with rows of bits, direct
-    /// paths and searches that stop early, against the full search.
+    /// paths, searches that stop early and kept fields, against the full
+    /// search.
     #[test]
     fn sector_distances_match_the_heap() {
         for case in 0..600u64 {
@@ -1714,6 +1784,12 @@ mod tests {
                     want,
                     "case {case}"
                 );
+                sc.fields = NodeFields(vec![OnceLock::new(); to.len()]);
+                sc.node_cell.clone_from(&to);
+                // The second time, the fields are there already.
+                for _ in 0..2 {
+                    assert_eq!(sc.to_nodes(|| mask, usize::from(from)), want);
+                }
             }
         }
     }

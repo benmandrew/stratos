@@ -21,7 +21,7 @@ use rayon::prelude::*;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
-use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, SNAP_RADIUS};
+use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, Path, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
@@ -77,6 +77,8 @@ const STUCK_GIVE_UP: u16 = 150 * STUCK_UP;
 /// holds more than [`FLOW_CACHE_SOFT_CAP`].
 const FLOW_CACHE_KEEP_TICKS: u32 = 300;
 const FLOW_CACHE_SOFT_CAP: usize = 4_096;
+/// The route cache starts afresh once it holds this many routes.
+const ROUTE_CACHE_CAP: usize = 4_096;
 
 /// Rows per `rayon` task in per-unit passes.
 const MIN_LEN: usize = 256;
@@ -108,6 +110,25 @@ impl FlowCache {
             self.map
                 .retain(|_, (_, used)| used.saturating_add(FLOW_CACHE_KEEP_TICKS) > tick);
         }
+    }
+}
+
+/// The routes planned since the navigation grid last changed. Units stuck in
+/// a crowd ask for the same route again and again.
+///
+/// Derived data, as [`FlowCache`] is: a route is a pure function of its key
+/// and the grid.
+#[derive(Clone, Debug, Default)]
+pub struct RouteCache {
+    map: BTreeMap<RouteKey, Option<Path>>,
+}
+
+/// Clearance class, start cell, and the bits of the goal's coordinates.
+type RouteKey = (u8, u32, [u32; 2]);
+
+impl RouteCache {
+    pub fn clear(&mut self) {
+        self.map.clear();
     }
 }
 
@@ -198,25 +219,42 @@ impl Sim {
                     .map(|k| k as u16)
             })
             .collect();
-        let planned: Vec<Option<Route>> = uniq
-            .par_iter()
-            .zip(&existing)
+        let wanted: Vec<Option<RouteKey>> = (uniq.iter().zip(&existing))
             .map(|(&(r, row), have)| {
                 if have.is_some() {
                     return None;
                 }
-                let g = self.groups.get(r.group)?;
-                let start = u.pos[row as usize].xy();
-                Some(Route {
-                    class: r.class,
-                    sector: r.sector,
-                    region: r.region,
-                    path: nav.find_path(start, g.goal, r.class),
-                })
+                let goal = self.groups.get(r.group)?.goal;
+                let start = nav.cell_at(u.pos[row as usize].xy());
+                Some((r.class, start, [goal.x.to_bits(), goal.y.to_bits()]))
             })
             .collect();
+        let cache = &mut self.route_cache.map;
+        if cache.len() > ROUTE_CACHE_CAP {
+            cache.clear();
+        }
+        let mut missing: Vec<RouteKey> = (wanted.iter().flatten())
+            .filter(|k| !cache.contains_key(k))
+            .copied()
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        let planned: Vec<Option<Path>> = missing
+            .par_iter()
+            .map(|&(class, start, [x, y])| {
+                let goal = Vec2::new(f32::from_bits(x), f32::from_bits(y));
+                nav.find_path(nav.cell_centre(start), goal, class)
+            })
+            .collect();
+        cache.extend(missing.into_iter().zip(planned));
         let mut index = Vec::with_capacity(uniq.len());
-        for ((r, _), (have, route)) in uniq.iter().zip(existing.into_iter().zip(planned)) {
+        for ((r, _), (have, key)) in uniq.iter().zip(existing.into_iter().zip(wanted)) {
+            let route = key.map(|k| Route {
+                class: r.class,
+                sector: r.sector,
+                region: r.region,
+                path: self.route_cache.map[&k].clone(),
+            });
             let k = match (have, route, self.groups.get_mut(r.group)) {
                 (Some(k), _, _) => k,
                 (None, Some(route), Some(g)) => {

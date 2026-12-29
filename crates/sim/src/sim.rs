@@ -20,7 +20,7 @@ use crate::heightmap::{Heightmap, METRES_PER_UNIT};
 use crate::intel::{INTEL_PERIOD, Intel};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
-use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, Scratch};
+use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, RouteCache, Scratch};
 use crate::nav::{CELL_M, NavGrid, SNAP_RADIUS};
 use crate::projectiles::{Projectiles, lifetime_ticks};
 use crate::spatial::{SpatialGrid, StructureGrid};
@@ -220,6 +220,7 @@ pub struct Sim {
     /// Wrecks by area, for reclaim searches.
     pub(crate) wreck_grid: WreckGrid,
     pub(crate) flow_cache: FlowCache,
+    pub(crate) route_cache: RouteCache,
     pub(crate) scratch: Scratch,
     /// Rows of projectiles that finished in phase 5, sorted.
     pub(crate) finished_projectiles: Vec<u32>,
@@ -292,6 +293,7 @@ impl Sim {
             shield_grid,
             wreck_grid,
             flow_cache: FlowCache::default(),
+            route_cache: RouteCache::default(),
             scratch: Scratch::default(),
             finished_projectiles: Vec::new(),
             prev_heading: Vec::new(),
@@ -1409,6 +1411,7 @@ impl Sim {
             touched.sort_unstable();
             touched.dedup();
             self.nav.rebuild_sectors(&touched);
+            self.route_cache.clear();
             self.nav_changed(&touched);
         }
         if self.stats.structures_removed != removed_before
