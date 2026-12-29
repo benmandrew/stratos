@@ -47,7 +47,7 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | Shift | Queue move, attack-move and patrol waypoints after the current ones, queue engineer jobs, and keep placing a structure |
 | Escape | Disarm Q, P, G, R, T, U or E; stop placing; hide the key help |
 | H | Stop the selected units, which ends their waypoints, patrol and guard. Selected finished structures halt their upgrade, or drop the unit their factory is building |
-| Delete, Backspace | Cancel the selected unfinished sites, with a refund |
+| Delete, Backspace | Cancel the selected unfinished sites, with a refund; also a finished siege walker site that waits for a unit slot |
 
 The selected units' waypoints still to come show as a path coloured by order: green for a move, amber for an attack-move and violet for a patrol, whose loop is closed. Guards show a blue line to what they guard. Selected transports show their jobs: a lime ring where they load, a yellow ring where they unload, and a pink line for a ferry route, with a double ring at the drop-off. The selection panel counts the passengers aboard. A factory whose rally point is within 50 m of a ferry's pick-up point sends the units it builds to that ferry.
 

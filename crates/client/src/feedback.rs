@@ -300,7 +300,9 @@ impl Tracker {
                 notices.push((NoticeKind::UpgradeDone(s.stype), s.at));
                 continue;
             }
-            if !before.complete && s.complete {
+            // A finished tier 4 site gives way to its unit, which has a
+            // notice of its own.
+            if !before.complete && s.complete && s.stype.def().assembles.is_none() {
                 notices.push((NoticeKind::StructureFinished(s.stype), s.at));
             }
             let kind = if s.stype.def().kind == StructureKind::MassExtractor {
@@ -547,6 +549,21 @@ mod tests {
             ],
         );
         assert!(n.is_empty() && a.is_empty());
+    }
+
+    /// A tier 4 site gives way to its unit, so only the unit is news.
+    #[test]
+    fn a_finished_tier_4_site_is_not_news() {
+        const SITE: StructureTypeId = StructureTypeId::SIEGE_WALKER_SITE;
+        let mut t = Tracker::default();
+        let commander = unit(5, UnitTypeId::COMMANDER, 1000.0);
+        t.update(0, &[structure(1, SITE, false, 10.0)], &[commander]);
+        let (n, a) = t.update(1, &[structure(1, SITE, true, 20_000.0)], &[commander]);
+        assert!(n.is_empty() && a.is_empty());
+        let walker = unit(7, UnitTypeId::SIEGE_WALKER, 1.0);
+        let (n, a) = t.update(2, &[], &[commander, walker]);
+        assert_eq!(n[0].0, NoticeKind::UnitReady(UnitTypeId::SIEGE_WALKER));
+        assert!(n.len() == 1 && a.is_empty());
     }
 
     #[test]

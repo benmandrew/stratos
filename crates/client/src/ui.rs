@@ -726,8 +726,8 @@ impl TipType {
     /// such as `light-tank` or `t1-land-factory`.
     pub fn parse(slug: &str) -> Option<Self> {
         let matches = |name: &str| name.replace(' ', "-").eq_ignore_ascii_case(slug);
-        UnitTypeId::roster()
-            .chain([UnitTypeId::COMMANDER])
+        (0..UNIT_TYPES.len())
+            .map(|k| UnitTypeId(k as u8))
             .find(|t| matches(t.def().name))
             .map(Self::Unit)
             .or_else(|| {
@@ -801,6 +801,13 @@ pub fn unit_stat_lines(t: UnitTypeId) -> String {
         "\nhealth {:.0}   speed {:.0} m/s   vision {:.0} m",
         d.health, d.max_speed, d.vision
     );
+    if let Some(sh) = d.shield {
+        let _ = write!(
+            s,
+            "\npersonal shield {:.0} health, {:.0}/s regeneration",
+            sh.health, sh.regen
+        );
+    }
     if d.radar > 0.0 {
         let _ = write!(s, "   radar {:.0} m", d.radar);
     }
@@ -816,11 +823,15 @@ pub fn unit_stat_lines(t: UnitTypeId) -> String {
         );
     }
     if d.buildable {
-        let _ = write!(
-            s,
-            "\ncost {:.0} mass, {:.0} energy\nbuild time {:.0} s at a T{} factory",
-            d.mass, d.energy, d.build_time, d.tier
-        );
+        let _ = write!(s, "\ncost {:.0} mass, {:.0} energy", d.mass, d.energy);
+        let _ = match t.assembly_site() {
+            Some(site) => write!(s, "\nbuilt in the open by T{} engineers", site.def().tier),
+            None => write!(
+                s,
+                "\nbuild time {:.0} s at a T{} factory",
+                d.build_time, d.tier
+            ),
+        };
     }
     s
 }
@@ -829,6 +840,16 @@ pub fn unit_stat_lines(t: UnitTypeId) -> String {
 /// produces or stores, weapons, shield, sight and upkeep.
 pub fn structure_stats(t: StructureTypeId) -> String {
     let d = t.def();
+    if let Some(unit) = d.assembles {
+        // The unit it becomes, not the site, is what the player buys.
+        let mut s = unit_stats(unit);
+        let _ = write!(
+            s,
+            "\nbuild time {:.0} s for one T1 engineer\nsite health {:.0}",
+            d.work, d.health
+        );
+        return s;
+    }
     let mut s = format!("{} (T{})", capitalised(d.name), d.tier);
     let _ = write!(
         s,
@@ -1392,6 +1413,8 @@ fn update_selection_panel(
     let build = structures.build_progress()[j];
     if build < 1.0 {
         let _ = writeln!(s, "under construction: {:.0}%", build * 100.0);
+    } else if def.assembles.is_some() {
+        s.push_str("finished: waits for a free unit slot\n");
     }
     if let Some(u) = structures.upgrades()[j] {
         let _ = writeln!(s, "upgrading: {:.0}%", u * 100.0);
@@ -1879,6 +1902,12 @@ mod tests {
             assert!(s.contains(&part), "{part:?} missing from {s:?}");
         }
         assert!(s.starts_with(|c: char| c.is_uppercase()));
+        // A tier 4 unit is bought as a site, which shows the unit's stats.
+        let s = structure_stats(StructureTypeId::SIEGE_WALKER_SITE);
+        assert!(s.starts_with("Siege walker (T4)"), "{s}");
+        assert!(s.contains("personal shield"), "{s}");
+        assert!(s.contains("built in the open by T3 engineers"), "{s}");
+        assert!(!s.contains("factory"), "{s}");
         // Anti-air says so.
         assert!(unit_stats(UnitTypeId::MOBILE_AA).contains("air only"));
         // The commander has no cost or build time.

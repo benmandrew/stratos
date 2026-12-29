@@ -4,7 +4,8 @@
 //!
 //! - H stops the selected units; with structures selected it halts their
 //!   upgrades and the units their factories are building. Delete or
-//!   Backspace cancels selected sites that are not finished.
+//!   Backspace cancels selected sites that are not finished, or that wait
+//!   for a unit slot.
 //! - Ctrl (or Cmd) with a digit sets a control group from the selection,
 //!   Shift with a digit adds to it, and the digit alone selects it; a
 //!   second press within [`DOUBLE_TAP_SECS`] also centres the camera on
@@ -274,7 +275,8 @@ fn look_at(rts: &mut RtsCamera, game: &Game, p: sim::Vec2) {
 
 /// H stops the selected units, by owner, and halts the selected finished
 /// structures' upgrades and factory units. Delete or Backspace cancels
-/// the selected unfinished sites.
+/// the selected unfinished sites, and tier 4 sites that wait for a unit
+/// slot.
 fn order_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut selection: ResMut<Selection>,
@@ -304,7 +306,10 @@ fn order_keys(
     let mut by_owner: BTreeMap<u8, Vec<_>> = Default::default();
     for j in selection.structure_rows(&game) {
         let busy = s.upgrades()[j].is_some() || s.factories()[j].current.is_some();
-        let pick = if s.is_complete(j) {
+        // A finished tier 4 site is waiting for a unit slot, and can still
+        // be cancelled.
+        let waits = s.types()[j].def().assembles.is_some();
+        let pick = if s.is_complete(j) && !waits {
             halt && busy
         } else {
             cancel
