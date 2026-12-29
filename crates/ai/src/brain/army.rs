@@ -94,7 +94,7 @@ fn experimental(t: U) -> bool {
 }
 
 /// Minimum units waiting at the rally point for a land wave to leave.
-fn wave_min(tick: u32) -> usize {
+pub(super) fn wave_min(tick: u32) -> usize {
     (8 + tick / 600).min(40) as usize
 }
 
@@ -125,7 +125,7 @@ impl Brain<'_> {
 
     fn air_rally(&self) -> Vec2 {
         let side = Vec2::new(-self.forward.y, self.forward.x);
-        self.clamp(self.rally + side * 150.0)
+        self.clamp(self.home_rally + side * 150.0)
     }
 
     /// Whether `owner` is an enemy still in the match.
@@ -393,6 +393,9 @@ impl Brain<'_> {
     /// gone on long enough.
     fn launch_assault(&mut self, objective: Vec2, stage: Vec2) {
         let base = self.base;
+        // Units that wait at a rally point far from home are not on their
+        // way yet. Only Lattice's is ever that far.
+        let far_rally = (self.rally - base).length() > FIELD_RADIUS_M;
         // Units on their way there by rail are in the field too.
         let mut out = (self.s.riders.iter())
             .filter(|r| role(r.unit.unit_type) == Role::Land)
@@ -410,6 +413,9 @@ impl Brain<'_> {
             if !staged && (u.info.pos.xy() - base).length() < FIELD_RADIUS_M {
                 continue;
             }
+            if !staged && far_rally && self.waiting(u) {
+                continue;
+            }
             out += 1;
             if staged {
                 if experimental(u.info.unit_type) {
@@ -422,7 +428,7 @@ impl Brain<'_> {
             }
         }
         let n = fast.len() + slow.len() + giants.len();
-        let gathered = n >= wave_min(self.tick) && n as f32 >= STAGE_SHARE * out as f32;
+        let gathered = n >= self.wave && n as f32 >= STAGE_SHARE * out as f32;
         if n == 0 || !(gathered || self.window(STAGE_PERIOD)) {
             return;
         }
@@ -468,7 +474,7 @@ impl Brain<'_> {
             .free_units()
             .filter(|u| role(u.info.unit_type) == Role::Land && self.waiting(u))
             .collect();
-        if reserve.len() < wave_min(self.tick) {
+        if reserve.len() < self.wave {
             return;
         }
         // One group per speed class, so that each moves at its slowest

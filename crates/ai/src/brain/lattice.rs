@@ -12,14 +12,18 @@
 //!   but far apart by rail, and a chain of hubs towards the enemy.
 //! - Turrets stand at the forward hubs, and at the junctions where most
 //!   track meets.
+//! - The army gathers at the furthest hub that its side holds, and leaves
+//!   from there in large waves.
 //! - Late in the match, a railway gun is built by the track, and follows
 //!   it towards the objective.
 
 use sim::{
-    CommandKind, Footprint, Job, Layer, OwnStructureInfo, OwnUnitInfo, SITE_TRACK_M, StructureKind,
-    StructureTypeId as S, UNIT_CAP, UnitTypeId as U, Vec2, is_rail, plan_track, track_fits,
+    CommandKind, Footprint, Job, Layer, OrderInfo, OwnStructureInfo, OwnUnitInfo, SITE_TRACK_M,
+    StructureKind, StructureTypeId as S, UNIT_CAP, UnitTypeId as U, Vec2, is_rail, plan_track,
+    track_fits,
 };
 
+use super::army::{Role, role};
 use super::economy::{Upgrade, complete, scheduled};
 use super::{Brain, LANE_CELLS, stream};
 
@@ -153,6 +157,19 @@ const HUB_FROM: u32 = 3_000;
 const HUB_TICKS: u32 = 2_400;
 /// No hub is planned nearer to the enemy start than this.
 const HUB_STOP_M: f32 = 2_000.0;
+/// The army does not gather nearer to the enemy start than this.
+const RALLY_STOP_M: f32 = 2_800.0;
+/// Units this close to a hub, or bound for a point this close to it,
+/// belong to the crowd that waits there, and those sent on from it gather
+/// this widely round the next.
+const CROWD_M: f32 = 500.0;
+const RALLY_SPREAD_M: f32 = 200.0;
+/// A wave from a forward hub holds at least one land unit in this many,
+/// or this many units if that is fewer.
+const WAVE_SHARE: usize = 5;
+const FULL_WAVE: usize = 120;
+/// Enemies this close to a place contest it.
+const CONTEST_M: f32 = 500.0;
 /// A hub this close to a wanted place does for it.
 const HUB_NEAR_M: f32 = 350.0;
 /// Turrets wanted at each forward hub from each tick on, of either kind,
@@ -192,7 +209,7 @@ struct Track {
     at: Vec<Vec2>,
     kind: Vec<StructureKind>,
     links: Vec<Vec<usize>>,
-    /// Whether a hub is in reach.
+    /// Whether track joins it to the hub nearest home.
     linked: Vec<bool>,
 }
 
@@ -219,7 +236,15 @@ impl Track {
                 }
             }
         }
-        let mut linked: Vec<bool> = kind.iter().map(|k| *k == StructureKind::RailHub).collect();
+        // The main network is the one round the hub nearest home: a hub
+        // further on that is cut off from it is of no use to the army.
+        let home = (0..n)
+            .filter(|&k| kind[k] == StructureKind::RailHub)
+            .min_by(|&i, &j| {
+                let d = |k: usize| (at[k] - b.base).length_squared();
+                d(i).total_cmp(&d(j)).then(i.cmp(&j))
+            });
+        let mut linked: Vec<bool> = (0..n).map(|k| Some(k) == home).collect();
         let mut open: Vec<usize> = (0..n).filter(|&i| linked[i]).collect();
         while let Some(i) = open.pop() {
             for &j in &links[i] {
@@ -270,6 +295,7 @@ pub(super) fn plan(b: &mut Brain) {
     b.lay_track();
     b.task_engineers(|b, tier, here, reach, id| b.next_rail_build(tier, here, reach, id));
     b.drive_guns();
+    b.rally_forward();
     b.army();
 }
 
@@ -459,7 +485,7 @@ impl Brain<'_> {
         let turn = (self.tick / crate::THINK_PERIOD) as usize;
         let cut: Vec<usize> = (0..n)
             .filter(|&k| !net.linked[k] && net.kind[k] != StructureKind::RailJunction)
-            .filter(|&k| !self.threatened(net.at[k]))
+            .filter(|&k| !self.contested(net.at[k]))
             .collect();
         if !cut.is_empty() {
             let from = net.at[cut[turn % cut.len()]];
@@ -528,6 +554,108 @@ impl Brain<'_> {
             .map(|(_, k)| (a, net.at[k]))
     }
 
+    /// Whether the enemy contests the ground at a point: one of its turrets
+    /// stands near, or armed land units over half as many as our own there.
+    /// Passing aircraft do not stop the chain of hubs, and nor do a few
+    /// raiders where our own army stands.
+    fn contested(&self, p: Vec2) -> bool {
+        self.held_by_enemy(p, 2)
+    }
+
+    /// Whether the enemy has a turret near a point, or its armed land
+    /// units near it, counted `weight` times each, outnumber our own.
+    fn held_by_enemy(&self, p: Vec2, weight: usize) -> bool {
+        let near = |at: Vec2| (at - p).length() < CONTEST_M;
+        let armed = |t: U| t.def().layer == Layer::Land && !t.def().weapons.is_empty();
+        let foes = (self.s.enemy_units.iter())
+            .filter(|u| armed(u.unit_type) && near(u.pos.xy()))
+            .count();
+        let own = (self.s.units.iter())
+            .filter(|u| armed(u.info.unit_type) && near(u.info.pos.xy()))
+            .count();
+        weight * foes > own
+            || (self.s.enemy_structures.iter())
+                .any(|s| !s.stype.def().weapons.is_empty() && near(s.footprint.centre()))
+    }
+
+    /// Moves the rally point to the furthest hub on the way to the enemy
+    /// that track joins to home and our own side holds. New units ride
+    /// there, and a wave sets out from there together, instead of
+    /// stringing out on a march from home. If the hub falls, the rally
+    /// point falls back to the one before.
+    fn rally_forward(&mut self) {
+        let rail = &self.s.rail;
+        let near_home = |k: &usize| (rail.nodes[*k].pos - self.base).length_squared();
+        let hubs = || (0..rail.nodes.len()).filter(|&k| rail.nodes[k].hub);
+        let Some(home) = hubs().min_by(|a, b| near_home(a).total_cmp(&near_home(b))) else {
+            return;
+        };
+        let mut links = vec![Vec::new(); rail.nodes.len()];
+        for &(a, b) in &rail.links {
+            links[a as usize].push(b as usize);
+            links[b as usize].push(a as usize);
+        }
+        let mut joined = vec![false; rail.nodes.len()];
+        joined[home] = true;
+        let mut open = vec![home];
+        while let Some(i) = open.pop() {
+            for &j in &links[i] {
+                if !joined[j] {
+                    joined[j] = true;
+                    open.push(j);
+                }
+            }
+        }
+        let along = |p: Vec2| (p - self.base).dot(self.forward);
+        let front = hubs()
+            .filter(|&k| joined[k])
+            .map(|k| rail.nodes[k].pos)
+            .filter(|&p| along(p) > along(self.rally) + HUB_NEAR_M)
+            .filter(|&p| (p - self.enemy_base).length() >= RALLY_STOP_M)
+            .filter(|&p| !self.held_by_enemy(p, 1))
+            .max_by(|&a, &b| along(a).total_cmp(&along(b)));
+        let Some(front) = front else {
+            return;
+        };
+        let home = std::mem::replace(&mut self.rally, front);
+        // Those that wait, or are on their way to wait, further back come
+        // too, one order for each crowd.
+        let mut back: Vec<Vec2> = vec![home];
+        back.extend(hubs().filter(|&k| joined[k]).map(|k| rail.nodes[k].pos));
+        back.retain(|&p| along(p) + HUB_NEAR_M < along(front));
+        let mut army = 0;
+        let mut late = vec![Vec::new(); back.len()];
+        for u in &self.s.units {
+            if role(u.info.unit_type) != Role::Land {
+                continue;
+            }
+            army += 1;
+            let to = match u.move_target {
+                None => u.info.pos.xy(),
+                Some(t) if u.order == OrderInfo::Move => t,
+                Some(_) => continue,
+            };
+            let crowd = back.iter().position(|&p| (p - to).length() < CROWD_M);
+            if !u.engaged
+                && !self.is_busy(u.info.handle)
+                && let Some(k) = crowd
+            {
+                late[k].push(u.info.handle);
+            }
+        }
+        self.wave = self.wave.max((army / WAVE_SHARE).min(FULL_WAVE));
+        for (k, units) in late.into_iter().enumerate() {
+            if !units.is_empty() {
+                self.mark_busy(&units);
+                let spread = self.disc(k as u64, stream::RALLY) * RALLY_SPREAD_M;
+                self.push(CommandKind::Move {
+                    units,
+                    target: self.clamp(front + spread),
+                });
+            }
+        }
+    }
+
     /// The first place on the way to the enemy that is due a hub and has
     /// none.
     fn hub_site(&self) -> Option<(S, Vec2, Footprint)> {
@@ -542,7 +670,7 @@ impl Brain<'_> {
         for k in 0..=due {
             let far = first + k as f32 * HUB_STEP_M;
             let at = self.base + self.forward * far;
-            if (at - self.enemy_base).length() < HUB_STOP_M || self.threatened(at) {
+            if (at - self.enemy_base).length() < HUB_STOP_M || self.contested(at) {
                 return None;
             }
             if hubs.iter().any(|&h| (h - at).length() < HUB_NEAR_M) {
@@ -844,5 +972,137 @@ impl Brain<'_> {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sim::{Command, Faction, Heightmap, MapInfo, Sim};
+
+    use super::*;
+    use crate::snapshot::{MapData, Snapshot};
+
+    const HOME: Vec2 = Vec2::new(1_000.0, 1_000.0);
+    const ENEMY: Vec2 = Vec2::new(9_000.0, 1_000.0);
+    /// A hub on the way to the enemy.
+    const FRONT: Vec2 = Vec2::new(4_000.0, 1_000.0);
+
+    fn unit(unit_type: U, pos: Vec2) -> CommandKind {
+        CommandKind::DebugSpawn { pos, unit_type }
+    }
+
+    fn structure(structure_type: S, pos: Vec2) -> CommandKind {
+        CommandKind::DebugStructure {
+            structure_type,
+            pos,
+        }
+    }
+
+    /// Track from the free hub at home to the front, with a gap from
+    /// 2,000 to 3,000 m if it is cut.
+    fn track(cut: bool) -> Vec<(u8, CommandKind)> {
+        (0..=17)
+            .map(|k| 1_120.0 + 160.0 * k as f32)
+            .filter(|&x| !cut || !(2_000.0..3_000.0).contains(&x))
+            .map(|x| structure(S::LATTICE_JUNCTION, Vec2::new(x, 1_000.0)))
+            .chain([structure(S::LATTICE_HUB, FRONT)])
+            .map(|k| (0, k))
+            .collect()
+    }
+
+    /// Player 0's view of a flat map with both commanders and `extra`.
+    fn view(extra: Vec<(u8, CommandKind)>) -> Snapshot {
+        let info = MapInfo {
+            starts: vec![HOME, ENEMY],
+            deposits: Vec::new(),
+        };
+        let map = Arc::new(Heightmap::flat(1_001, 1_001));
+        let mut sim = Sim::with_map(1, map, Arc::new(info));
+        sim.set_faction(0, Faction::Lattice);
+        let commanders = [
+            (0, unit(U::COMMANDER, HOME)),
+            (1, unit(U::COMMANDER, ENEMY)),
+        ];
+        for (seq, (player, kind)) in commanders.into_iter().chain(extra).enumerate() {
+            sim.insert_command(Command {
+                tick: 0,
+                player,
+                seq: seq as u32,
+                kind,
+            })
+            .unwrap();
+        }
+        for _ in 0..6 {
+            sim.tick();
+        }
+        let view = sim.view_for(0);
+        Snapshot::capture(&view, Arc::new(MapData::from_view(&view)))
+    }
+
+    fn rally(s: &Snapshot) -> Vec2 {
+        let mut b = Brain::new(s).unwrap();
+        b.rally_forward();
+        b.rally
+    }
+
+    fn near(a: Vec2, b: Vec2) -> bool {
+        (a - b).length() < 50.0
+    }
+
+    /// The army gathers at the furthest hub joined to home, and falls back
+    /// when the track is cut or the enemy holds the ground there.
+    #[test]
+    fn the_army_gathers_at_the_front_hub() {
+        let s = view(track(false));
+        assert!(near(rally(&s), FRONT), "{:?}", rally(&s));
+        let home = Brain::new(&s).unwrap().rally;
+        assert!(near(rally(&view(track(true))), home));
+
+        let mut lost = track(false);
+        let spot = |k: usize| FRONT + Vec2::new(100.0, 20.0 * k as f32);
+        lost.extend((0..4).map(|k| (1, unit(U::LIGHT_TANK, spot(k)))));
+        // Something to see them with.
+        lost.push((0, unit(U::LATTICE_OUTRIDER, FRONT - Vec2::new(60.0, 60.0))));
+        let s = view(lost);
+        assert_eq!(s.enemy_units.len(), 4);
+        assert!(near(rally(&s), home));
+    }
+
+    /// Units that wait at home are sent on to the front hub.
+    #[test]
+    fn units_at_home_go_on_to_the_front() {
+        let mut all = track(false);
+        let tank = Vec2::new(1_900.0, 1_100.0);
+        all.push((0, unit(U::LATTICE_HEAVY_TANK, tank)));
+        let s = view(all);
+        let tank = (s.units.iter())
+            .find(|u| u.info.unit_type == U::LATTICE_HEAVY_TANK)
+            .unwrap();
+        let mut b = Brain::new(&s).unwrap();
+        b.rally_forward();
+        assert!(b.out.iter().any(|c| matches!(
+            c,
+            CommandKind::Move { units, target }
+                if units.contains(&tank.info.handle)
+                    && (*target - FRONT).length() <= RALLY_SPREAD_M + 50.0
+        )));
+    }
+
+    /// A hub cut off from home is joined up again, although it is a hub
+    /// itself.
+    #[test]
+    fn a_cut_off_hub_is_joined_up_again() {
+        let mut all = track(true);
+        let by_hub = FRONT + Vec2::new(-60.0, 40.0);
+        all.push((0, unit(U::LATTICE_ENGINEER_T1, by_hub)));
+        let s = view(all);
+        let mut b = Brain::new(&s).unwrap();
+        b.lay_track();
+        assert!(b.out.iter().any(|c| matches!(
+            c,
+            CommandKind::Build { structure_type, .. } if is_junction(*structure_type)
+        )));
     }
 }

@@ -133,6 +133,10 @@ pub(crate) struct Brain<'a> {
     forward: Vec2,
     /// Where new combat units gather.
     rally: Vec2,
+    /// The rally point near the base, where aircraft gather.
+    home_rally: Vec2,
+    /// The fewest units a land wave leaves with.
+    wave: usize,
     extent: Vec2,
     /// Own units named in pending commands, sorted.
     busy: Vec<UnitHandle>,
@@ -269,6 +273,8 @@ impl<'a> Brain<'a> {
             enemy_base,
             forward,
             rally,
+            home_rally: rally,
+            wave: army::wave_min(s.tick),
             extent: s.map.extent(),
             busy,
             planned,
