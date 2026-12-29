@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use sim::{
     Blip, Command, Factions, FactoryGroup, Footprint, Ghost, Heightmap, MapInfo, MatchState,
-    NavGrid, OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, StructureInfo,
+    NavGrid, OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, PowerGrid, StructureInfo,
     StructureTypeId, UnitInfo, Vec2, WreckInfo, site_footprint,
 };
 
@@ -99,6 +99,8 @@ pub struct Snapshot {
     pub seed: u64,
     pub economy: PlayerEconomy,
     pub income_multiplier: f32,
+    /// The own power grid, if the player is Bastion.
+    pub power_grid: Option<PowerGrid>,
     /// Own units and structures, by ID.
     pub units: Vec<OwnUnitInfo>,
     pub structures: Vec<OwnStructureInfo>,
@@ -139,6 +141,7 @@ impl Snapshot {
             seed: view.seed(),
             economy: view.economy().copied().unwrap_or(PlayerEconomy::START),
             income_multiplier: view.income_multiplier(),
+            power_grid: view.power_grid().copied(),
             units,
             structures,
             groups: view.own_factory_groups().cloned().collect(),
