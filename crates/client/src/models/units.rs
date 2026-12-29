@@ -1514,6 +1514,11 @@ fn strategic_bomber(r: f32) -> Model {
 pub fn unit_model(t: U) -> Model {
     let def = t.def();
     let r = def.radius;
+    match t {
+        U::LATTICE_LINE_TANK => return super::lattice::tank(r),
+        U::LATTICE_RAILWAY_GUN => return super::lattice::railway_gun(r),
+        _ => {}
+    }
     match crate::icons::stand_in(t) {
         U::ENGINEER_T1 => engineer(r, 1),
         U::ENGINEER_T2 => engineer(r, 2),
@@ -1619,18 +1624,19 @@ mod tests {
 
     #[test]
     fn only_tier_4_units_are_larger_than_the_commander() {
-        let height = |t: U| {
+        // The railway gun lies along its track: its size is its length.
+        let size = |t: U, long: bool| {
             let (lo, hi) = unit_model(t).bounds();
-            hi.y - lo.y
+            if long { hi.x - lo.x } else { hi.y - lo.y }
         };
-        let c = height(U::COMMANDER);
         for t in all().filter(|&t| t != U::COMMANDER && t.def().layer == Layer::Land) {
+            let long = t.def().rail_bound;
+            let (h, c) = (size(t, long), size(U::COMMANDER, long));
             assert_eq!(
-                height(t) > c,
+                h > c,
                 t.def().tier == sim::EXPERIMENTAL_TIER,
-                "{} is {} high, the commander {c}",
-                t.def().name,
-                height(t)
+                "{} is {h} high or long, the commander {c}",
+                t.def().name
             );
         }
     }

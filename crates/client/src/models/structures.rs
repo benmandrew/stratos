@@ -8,7 +8,7 @@
 //! and the long-range gun has a long barrel on a turntable.
 
 use bevy::prelude::*;
-use sim::{StructureKind, StructureTypeId as S};
+use sim::{Faction, StructureKind, StructureTypeId as S};
 
 use super::mesh::{MeshBuilder, Paint, z_to_y};
 use super::{Model, fin, plate, post, v2, v3};
@@ -579,6 +579,11 @@ pub fn structure_model(t: S) -> Model {
         // A placeholder for tier 4 sites: the mass store at their size.
         StructureKind::MassStorage | StructureKind::Assembly => storage(s, h, false),
         StructureKind::EnergyStorage => storage(s, h, true),
+        StructureKind::LandFactory if def.faction == Some(Faction::Lattice) => {
+            let mut m = super::lattice::factory(s * 0.5);
+            plinth(&mut m.body, s, 0.0);
+            m
+        }
         StructureKind::LandFactory => land_factory(s, h, tier),
         StructureKind::AirFactory => air_factory(s, h, tier),
         StructureKind::Turret => {
@@ -613,7 +618,14 @@ mod tests {
             let (lo, hi) = m.bounds();
             let s = def.size_m();
             let n = m.vertex_count();
-            assert!(n > 0 && n <= VERTEX_BUDGET, "{}: {n} vertices", def.name);
+            // Few factories of the new factions are on screen at once.
+            let new = matches!(def.faction, Some(Faction::Brood | Faction::Lattice));
+            let budget = if new && def.kind.is_factory() {
+                6_000
+            } else {
+                VERTEX_BUDGET
+            };
+            assert!(n > 0 && n <= budget, "{}: {n} vertices", def.name);
             assert!(
                 lo.z >= -s * 0.55 && hi.z <= s * 0.55,
                 "{} is {} wide",

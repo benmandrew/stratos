@@ -1,16 +1,16 @@
 //! Sample models for the look of the three factions, for
-//! `--gallery factions` and `--export-samples`. Only Bastion's light tank
-//! is a unit type of the simulation yet.
+//! `--gallery factions` and `--export-samples`. Bastion's and
+//! Lattice's are types of the simulation; Brood's are not yet.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
-use sim::UnitTypeId;
+use sim::{StructureTypeId, UnitTypeId};
 
 use super::mesh::{ATTRIBUTE_RIG, MeshBuilder};
-use super::{Model, brood, far_parts, lattice, texture, units};
+use super::{Model, brood, far_parts, structures, texture, units};
 
 /// A model, and how it moves in the gallery.
 pub struct Sample {
@@ -25,10 +25,10 @@ pub struct Sample {
 
 /// Every sample, in the order the gallery shows them.
 pub fn samples() -> Vec<Sample> {
-    let bastion = |t: UnitTypeId| {
+    let unit = |faction, t: UnitTypeId| {
         let def = t.def();
         Sample {
-            faction: "Bastion",
+            faction,
             name: def.name,
             radius: def.radius,
             speed: def.max_speed,
@@ -42,15 +42,23 @@ pub fn samples() -> Vec<Sample> {
         speed,
         model: model(radius),
     };
+    let works = StructureTypeId::LATTICE_LAND_FACTORY_T1;
+    let lattice_factory = Sample {
+        faction: "Lattice",
+        name: works.def().name,
+        radius: works.def().size_m() * 0.5,
+        speed: 0.0,
+        model: structures::structure_model(works),
+    };
     vec![
-        bastion(UnitTypeId::LIGHT_TANK),
+        unit("Bastion", UnitTypeId::LIGHT_TANK),
         new("Brood", "Raider", 4.0, 16.0, brood::raider),
-        new("Lattice", "Tank", 4.5, 12.0, lattice::tank),
-        bastion(UnitTypeId::SIEGE_WALKER),
+        unit("Lattice", UnitTypeId::LATTICE_LINE_TANK),
+        unit("Bastion", UnitTypeId::SIEGE_WALKER),
         new("Brood", "Colossus", 18.0, 6.0, brood::colossus),
-        new("Lattice", "Railway gun", 16.0, 15.0, lattice::railway_gun),
+        unit("Lattice", UnitTypeId::LATTICE_RAILWAY_GUN),
         new("Brood", "Nest", 24.0, 0.0, brood::nest),
-        new("Lattice", "Factory", 30.0, 0.0, lattice::factory),
+        lattice_factory,
     ]
 }
 
