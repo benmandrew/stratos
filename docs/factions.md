@@ -21,6 +21,8 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
 - **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
 
+First measurement of Lattice against Bastion, over seeds 1 to 8 on a 10 km map with each in turn as player 1: Bastion won 10 of the 13 matches that ended, and Lattice 3. With Lattice as player 2, it had the larger army on every seed from 30 to 50 minutes, but lost most matches after that. Tuning is left to M18.
+
 ## Common rules
 
 - Each player has one faction for the whole match, chosen at the start. Every player can see every other player's faction.
