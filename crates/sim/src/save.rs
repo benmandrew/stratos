@@ -56,7 +56,7 @@ use crate::structures::{Factory, Footprint, ShieldState, StructureHandle, Struct
 use crate::transports::{CarryJob, Passenger, Transport, Transports};
 use crate::unit_types::{Layer, UNIT_TYPES, UnitType, UnitTypeId};
 use crate::units::{
-    Combat, EntityId, MoveState, NO_ROUTE, Order, Target, UnitHandle, Units, WeaponState,
+    Combat, EntityId, Fight, MoveState, NO_ROUTE, Order, Target, UnitHandle, Units, WeaponState,
     move_flags,
 };
 use crate::view::BlipKey;
@@ -66,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 12;
+pub const SAVE_VERSION: u32 = 13;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -998,6 +998,7 @@ persist_struct!(WeaponState {
     beam
 });
 persist_struct!(Combat { weapons, engaged });
+persist_struct!(Fight { target, from });
 persist_enum!(Job {
     0 => Build { stype: a, footprint: b },
     1 => Repair { 0: a },
@@ -1033,6 +1034,7 @@ persist_struct!(Units {
     health,
     order,
     combat,
+    fight,
     work,
     shield,
     slots,
@@ -1813,6 +1815,28 @@ mod tests {
         assert!(!refused(&|s| {
             let i = fighter(s);
             s.units.mv[i].flags |= move_flags::EXTEND;
+        }));
+        let fight = |x: f32| {
+            Some(Fight {
+                target: None,
+                from: Vec2::new(x, 100.0),
+            })
+        };
+        assert!(!refused(&|s| {
+            let i = fighter(s);
+            s.units.fight[i] = fight(100.0);
+        }));
+        for x in [f32::NAN, -1.0, 1e10] {
+            let i = fighter(&a);
+            assert!(refused(&|s| s.units.fight[i] = fight(x)), "{x}");
+        }
+        // The transport is unarmed.
+        assert!(refused(&|s| {
+            let i = fighter(s);
+            s.units.unit_type[i] = UnitTypeId::TRANSPORT;
+            s.units.vel[i] = Vec3::ZERO;
+            s.units.yaw_rate[i] = 0.0;
+            s.units.fight[i] = fight(100.0);
         }));
     }
 

@@ -1250,6 +1250,11 @@ impl Sim {
             }
             u.target[i] = Some(goal);
             u.dest[i] = slot;
+            // A guard whose post follows what it guards keeps its fight;
+            // any other order ends it.
+            if u.order[i] != order || !matches!(order, Order::Guard(_)) {
+                u.fight[i] = None;
+            }
             u.order[i] = order;
             u.mv[i] = MoveState {
                 group,
@@ -2106,6 +2111,11 @@ impl Sim {
                 }
             }
             let t = u.unit_type[i].def();
+            if let Some(f) = u.fight[i]
+                && (t.layer != Layer::Air || t.weapons.is_empty() || !in_map(f.from))
+            {
+                return Err(format!("row {i} ({}) has {f:?}", t.name));
+            }
             let ground = self.heightmap.sample(p.xy());
             match t.layer {
                 Layer::Land => {

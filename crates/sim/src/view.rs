@@ -316,7 +316,8 @@ impl<'a> PlayerView<'a> {
                     info: self.unit(i),
                     move_target: gun.map_or(u.target[i], |g| g.plan.first().map(|w| w.pos)),
                     order: self.order_info(u.order[i]),
-                    engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some()),
+                    engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some())
+                        || u.fight[i].is_some_and(|f| f.target.is_some()),
                     jobs: u.work[i].jobs.clone(),
                     active: u.work[i].active,
                     plan,

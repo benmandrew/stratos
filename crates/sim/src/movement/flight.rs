@@ -26,7 +26,7 @@ use crate::math::{Vec2, Vec3};
 use crate::sim::TICK_SECONDS;
 use crate::transports::HOVER_M;
 use crate::unit_types::{G, STALL_SHARE, UnitType, WeaponKind};
-use crate::units::{Target, move_flags};
+use crate::units::{Order, Target, move_flags};
 
 /// Fastest climb or descent of an aircraft, in metres per second.
 pub(crate) const CLIMB_RATE: f32 = 25.0;
@@ -106,7 +106,7 @@ const BRAKE_SHARE: f32 = 0.8;
 const SETTLE_M: f32 = 20.0;
 const SNAP_M: f32 = 0.5;
 
-/// What an armed aircraft closes on: its first weapon's target.
+/// What an armed aircraft closes on.
 #[derive(Clone, Copy)]
 struct Chase {
     pos: Vec2,
@@ -126,18 +126,20 @@ impl MoveCtx<'_> {
     }
 
     /// Where an armed aircraft heads to engage, if anywhere: the target
-    /// of its attack order, else its first weapon's target, unless it is
-    /// on a plain move order. The order's target counts even out of
-    /// weapon range, so a bomber running out to turn keeps its target.
+    /// of its attack order; on an attack-move, a patrol or guarding, what
+    /// it fights on the way; idle, its first weapon's target; and nothing
+    /// on a plain move. The first two count even out of weapon range, so
+    /// an aircraft flying on to turn back keeps its target.
     fn chase(&self, i: usize, row: &Row) -> Option<Chase> {
         let armed = !self.types[i].def().weapons.is_empty();
-        let ordered = match *row.order {
-            crate::units::Order::Move if row.target.is_some() => return None,
-            crate::units::Order::Attack(t) if armed => Some(t),
-            _ => None,
-        };
         let weapon = || self.combat[i].weapons.iter().find_map(|w| w.target);
-        match ordered.or_else(weapon)? {
+        let target = match *row.order {
+            Order::Move if row.target.is_some() => None,
+            Order::Attack(t) if armed => Some(t),
+            Order::Move | Order::Attack(_) => weapon(),
+            Order::AttackMove | Order::Guard(_) => self.fight[i].and_then(|f| f.target),
+        };
+        match target? {
             Target::Unit(h) => {
                 let j = self.slots.resolve(h.index, h.generation)?;
                 let def = self.types[j].def();

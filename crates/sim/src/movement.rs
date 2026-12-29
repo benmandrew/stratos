@@ -27,7 +27,7 @@ use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
 use crate::structures::Structures;
 use crate::unit_types::{Layer, UnitType, UnitTypeId};
-use crate::units::{Combat, MoveState, NO_GROUP, NO_ROUTE, Order, Units, move_flags};
+use crate::units::{Combat, Fight, MoveState, NO_GROUP, NO_ROUTE, Order, Units, move_flags};
 
 /// Gap between neighbouring formation slots, beyond the footprints.
 pub const LAND_GAP_M: f32 = 4.0;
@@ -369,6 +369,7 @@ impl Sim {
             mv,
             order,
             combat,
+            fight,
             slots,
             ..
         } = &mut self.units;
@@ -397,6 +398,7 @@ impl Sim {
             types: unit_type,
             dest,
             combat,
+            fight,
             slots,
             structures: &self.structures,
         };
@@ -526,6 +528,7 @@ struct MoveCtx<'a> {
     types: &'a [UnitTypeId],
     dest: &'a [Vec2],
     combat: &'a [Combat],
+    fight: &'a [Option<Fight>],
     slots: &'a SlotTable,
     structures: &'a Structures,
 }

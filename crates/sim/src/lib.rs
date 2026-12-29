@@ -86,7 +86,7 @@ pub use unit_types::{
     EXPERIMENTAL_TIER, Flight, Layer, STALL_SHARE, Targets, UNIT_TYPES, UnitType, UnitTypeId,
     Weapon, WeaponKind,
 };
-pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
+pub use units::{Combat, EntityId, Fight, Order, Target, UnitHandle, Units, WeaponState};
 pub use view::{
     Blip, BlipKey, IntelMap, OrderInfo, OwnStructureInfo, OwnUnitInfo, PlayerView, StructureInfo,
     UnitInfo, WreckInfo,

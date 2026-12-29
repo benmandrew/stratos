@@ -39,6 +39,7 @@ use crate::events::{Event, EventKind, NewProjectile, ShotFrom};
 use crate::heightmap::Heightmap;
 use crate::intel::{Intel, RADAR_SPREAD, flags};
 use crate::math::{Vec2, Vec3};
+use crate::orders::GUARD_LEASH_M;
 use crate::projectiles::{WeaponRef, WeaponSource};
 use crate::rng::{rand_u64, stream, unit_f32};
 use crate::sim::{Sim, TICK_SECONDS};
@@ -47,7 +48,7 @@ use crate::spatial::{SpatialGrid, StructureGrid, max_step};
 use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, ShieldState, StructureHandle, Structures};
 use crate::unit_types::{GRAVITY, Layer, Targets, UnitType, UnitTypeId, Weapon, WeaponKind};
-use crate::units::{Combat, EntityId, Order, Target, UnitHandle, Units, move_flags};
+use crate::units::{Combat, EntityId, Fight, Order, Target, UnitHandle, Units, move_flags};
 
 /// Each shooter looks for new targets once in this many ticks, on the tick
 /// where `(tick + entity ID) % SCAN_PERIOD == 0`.
@@ -69,6 +70,13 @@ const LINE_STEP_M: f32 = crate::heightmap::SAMPLE_SPACING_M;
 /// of the nearest candidates, and gives up until the next search if all
 /// are blocked.
 pub const LINE_CANDIDATES: usize = 8;
+
+/// On an attack-move or a patrol, an aircraft fights a target no further
+/// from where it left its route than it flies in this many seconds at its
+/// top speed: 1.2 to 2.1 km for fixed-wing types, 600 to 750 m for
+/// gunships. A bomber that a fighter meets head on is 1.5 to 2 km on by the
+/// time the fighter has passed it, turned, and caught it up again.
+pub const FIGHT_LEASH_S: f32 = 15.0;
 
 /// Homing missiles aimed at ground targets leave the launcher this steeply:
 /// the vertical part of their initial direction, before normalising.
@@ -322,6 +330,14 @@ impl World<'_> {
         match r {
             Row::Unit(j) => Target::Unit(handle_of_row(self.slot, self.slots, j)),
             Row::Structure(j) => Target::Structure(self.st.handle(j)),
+        }
+    }
+
+    /// Where a target stands: a structure's centre.
+    fn at(&self, r: Row) -> Vec2 {
+        match r {
+            Row::Unit(j) => self.pos[j].xy(),
+            Row::Structure(j) => self.st.footprint[j].centre(),
         }
     }
 
@@ -836,6 +852,10 @@ impl Sim {
     /// ordered target aim only at it; a unit whose line to it is blocked
     /// is not engaged, so it moves on until it has one. Units first, then
     /// turrets.
+    ///
+    /// An aircraft on an attack-move, a patrol or guarding also picks what
+    /// it fights on the way, which its weapons prefer while they can hit
+    /// it; see [`fight_on_the_way`].
     pub(crate) fn acquire_targets(&mut self) {
         let tick = u64::from(self.tick);
         self.prev_heading.clone_from(&self.units.heading);
@@ -848,6 +868,8 @@ impl Sim {
             unit_type,
             order,
             combat,
+            fight,
+            dest,
             mv,
             slots,
             shield,
@@ -868,31 +890,41 @@ impl Sim {
             st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
-        let (order, mv) = (&*order, &*mv);
+        let (order, mv, dest) = (&*order, &*mv, &*dest);
         combat
             .par_iter_mut()
+            .zip(fight.par_iter_mut())
             .enumerate()
             .with_min_len(MIN_LEN)
-            .for_each(|(i, c)| {
+            .for_each(|(i, (c, f))| {
                 let t = world.types[i].def();
                 if t.weapons.is_empty() {
                     return;
                 }
                 if mv[i].has(move_flags::FUSING) {
                     c.hold();
+                    *f = None;
                     return;
                 }
+                let scan = |w: &Weapon| (tick + world.id[i].0).is_multiple_of(w.scan_period());
+                *f = if t.layer == Layer::Air {
+                    fight_on_the_way(&world, i, order[i], dest[i], scan(&t.weapons[0]), *f)
+                } else {
+                    None
+                };
+                let resolve = |h| world.resolve_target(h).map(|r| (h, r));
                 let forced = match order[i] {
-                    Order::Attack(h) => world.resolve_target(h).map(|r| (h, r)),
+                    Order::Attack(h) => resolve(h),
                     _ => None,
                 };
-                let scan = |w: &Weapon| (tick + world.id[i].0).is_multiple_of(w.scan_period());
+                let prefer = f.and_then(|f| f.target).and_then(resolve);
                 acquire(
                     &world,
                     world.centre(i),
                     world.owner[i],
                     t.weapons,
                     forced,
+                    prefer,
                     scan,
                     c,
                 );
@@ -926,7 +958,16 @@ impl Sim {
                 }
                 let scan = |w: &Weapon| (tick + world.st.id[j].0).is_multiple_of(w.scan_period());
                 let me = turret_guns(&world.st, j);
-                acquire(&world, me, world.st.owner[j], t.weapons, None, scan, c);
+                acquire(
+                    &world,
+                    me,
+                    world.st.owner[j],
+                    t.weapons,
+                    None,
+                    None,
+                    scan,
+                    c,
+                );
             });
     }
 
@@ -1043,13 +1084,67 @@ fn turret_guns(st: &StructView, j: usize) -> Vec3 {
     c.extend(st.z[j] + st.stype[j].def().gun_height())
 }
 
-/// Checks and refreshes one shooter's weapon targets.
+/// What aircraft `i` fights on its way to `dest`, given what it fought
+/// last tick. It starts on a target in its sight that its first weapon can
+/// hit, and keeps it, out of range and sight too, until it dies, its owner loses it, or it goes
+/// further than the leash from where the aircraft left its route, or from
+/// what the aircraft guards. The aircraft then takes the next target
+/// within the leash of the same point, or flies on. It has left its route
+/// until it is as near to `dest` again as where it left.
+fn fight_on_the_way(
+    world: &World,
+    i: usize,
+    order: Order,
+    dest: Vec2,
+    scan: bool,
+    was: Option<Fight>,
+) -> Option<Fight> {
+    let t = world.types[i].def();
+    let w = &t.weapons[0];
+    let (mine, p) = (world.owner[i], world.pos[i].xy());
+    let from = was.map_or(p, |f| f.from);
+    let (centre, leash) = match order {
+        Order::AttackMove => (from, FIGHT_LEASH_S * t.max_speed),
+        Order::Guard(h) => (world.at(world.resolve_target(h)?), GUARD_LEASH_M),
+        Order::Move | Order::Attack(_) => return None,
+    };
+    let near = |r: Row| (world.at(r) - centre).length_squared() <= leash * leash;
+    let known = |r: Row| {
+        world.detection(r, mine) != 0
+            || matches!(r, Row::Structure(j) if world.intel.remembers(mine, world.st.id[j]))
+    };
+    let kept = was.and_then(|f| f.target).filter(|&h| {
+        world.resolve_target(h).is_some_and(|r| {
+            world.row_owner(r) != mine && w.targets.hits(world.row_layer(r)) && near(r) && known(r)
+        })
+    });
+    let me = world.centre(i);
+    // Until a flying target is in range, the pick follows what comes into
+    // sight, or a group would all go for the first enemy it saw.
+    let settled = kept
+        .and_then(|h| world.resolve_target(h))
+        .is_some_and(|r| world.row_layer(r) != Layer::Air || in_band(w, world.dist2(r, me)));
+    let mut target = kept;
+    if scan && !settled {
+        // As far as it sees: a fast aircraft that waits until a target is
+        // in weapon range has flown past before it can turn.
+        let reach = t.vision.max(w.range);
+        target = shared_target(world, w, me, mine, reach, world.id[i], near).or(kept);
+    }
+    let away = was.is_some() && (p - dest).length_squared() > (from - dest).length_squared();
+    (target.is_some() || away).then_some(Fight { target, from })
+}
+
+/// Checks and refreshes one shooter's weapon targets. A weapon aims at
+/// `prefer` while it may hit it, else as usual.
+#[allow(clippy::too_many_arguments)]
 fn acquire(
     world: &World,
     me: Vec3,
     mine: u8,
     weapons: &[Weapon],
     forced: Option<(Target, Row)>,
+    prefer: Option<(Target, Row)>,
     scan: impl Fn(&Weapon) -> bool,
     c: &mut Combat,
 ) {
@@ -1072,6 +1167,15 @@ fn acquire(
             let held = ws.target == Some(h) && !scan(w);
             ws.target = (valid(w, r) && (held || clear(w, r))).then_some(h);
             engaged |= ws.target.is_some();
+            continue;
+        }
+        // As for a forced target, but others will do.
+        if let Some((h, r)) = prefer
+            && valid(w, r)
+            && ((ws.target == Some(h) && !scan(w)) || clear(w, r))
+        {
+            ws.target = Some(h);
+            engaged = true;
             continue;
         }
         // A weapon that puts structures first looks again on scan ticks
@@ -1155,24 +1259,21 @@ impl Nearest {
     }
 }
 
-/// The best target `w` can hit from `me` for player `mine`: the nearest
-/// enemy unit or armed structure it may engage, by distance and then
-/// entity ID; if there is none in range, the nearest other enemy
-/// structure. A weapon that puts structures first takes the nearest
-/// enemy structure, armed or not, and searches units only if it finds
-/// none. A weapon that needs a line of fire takes the first of the
-/// [`LINE_CANDIDATES`] nearest candidates it has one to, or none.
-fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Target> {
-    let line = w.needs_line_of_fire();
-    let cap = if line { LINE_CANDIDATES } else { 1 };
-    let grid = world.grid;
-    let r2 = w.range * w.range;
-    let min2 = w.min_range * w.min_range;
-    // Armed structures compete with units; unarmed ones only win when
-    // nothing armed is in range, unless the weapon puts structures first.
+/// The enemy structures nearest `me` that `w` may engage, no further than
+/// `reach` and at most `cap`: armed ones first, unless the weapon puts all
+/// structures first.
+fn near_structures(
+    world: &World,
+    w: &Weapon,
+    me: Vec3,
+    mine: u8,
+    reach: f32,
+    cap: usize,
+) -> Nearest {
+    let (r2, min2) = (reach * reach, w.min_range * w.min_range);
     let mut structures = Nearest::new(cap);
     if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
-        world.st.grid.for_each_near_by_row(me.xy(), w.range, |j| {
+        world.st.grid.for_each_near_by_row(me.xy(), reach, |j| {
             if world.st.owner[j] == mine {
                 return;
             }
@@ -1187,21 +1288,21 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
             structures.offer((u8::from(last), d2, world.st.id[j]), Row::Structure(j));
         });
     }
-    if w.structures_first {
-        for &(_, row) in structures.as_slice() {
-            if !line || world.line_of_fire(me, row) {
-                return Some(world.row_target(row));
-            }
-        }
-        structures = Nearest::new(cap);
-    }
+    structures
+}
+
+/// The enemy units nearest `me` that `w` may engage, no further than
+/// `reach` and at most `cap`.
+fn near_units(world: &World, w: &Weapon, me: Vec3, mine: u8, reach: f32, cap: usize) -> Nearest {
+    let grid = world.grid;
+    let (r2, min2) = (reach * reach, w.min_range * w.min_range);
     let mut units = Nearest::new(cap);
     for layer in [Layer::Land, Layer::Air] {
         if !w.targets.hits(layer) {
             continue;
         }
         let g = grid.layer(layer);
-        grid.for_each_ring_other(layer, me.xy(), w.range, mine, |e| {
+        grid.for_each_ring_other(layer, me.xy(), reach, mine, |e| {
             if g.owner[e] == mine {
                 return units.bound(r2);
             }
@@ -1223,6 +1324,61 @@ fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Targe
             units.bound(r2)
         });
     }
+    units
+}
+
+/// The target aircraft `id` starts a fight with: one of the up to
+/// [`LINE_CANDIDATES`] nearest within `reach` of `me` that `w` can hit and
+/// `near` accepts, picked by the ID, so that a group shares its targets
+/// out.
+/// Unarmed structures count only if there is nothing else.
+#[allow(clippy::too_many_arguments)]
+fn shared_target(
+    world: &World,
+    w: &Weapon,
+    me: Vec3,
+    mine: u8,
+    reach: f32,
+    id: EntityId,
+    near: impl Fn(Row) -> bool,
+) -> Option<Target> {
+    let units = near_units(world, w, me, mine, reach, LINE_CANDIDATES);
+    let mut all = near_structures(world, w, me, mine, reach, LINE_CANDIDATES);
+    for &(key, row) in units.as_slice() {
+        all.offer(key, row);
+    }
+    let all = all.as_slice();
+    let class = all.first()?.0.0;
+    let n = all.partition_point(|c| c.0.0 == class);
+    let first = (id.0 % n as u64) as usize;
+    (0..n)
+        .map(|k| all[(first + k) % n].1)
+        .find(|&r| near(r) && (!w.needs_line_of_fire() || world.line_of_fire(me, r)))
+        .map(|r| world.row_target(r))
+}
+
+/// The best target `w` can hit from `me` for player `mine`: the nearest
+/// enemy unit or armed structure it may engage, by distance and then
+/// entity ID; if there is none in range, the nearest other enemy
+/// structure. A weapon that puts structures first takes the nearest
+/// enemy structure, armed or not, and searches units only if it finds
+/// none. A weapon that needs a line of fire takes the first of the
+/// [`LINE_CANDIDATES`] nearest candidates it has one to, or none.
+fn nearest_target(world: &World, w: &Weapon, me: Vec3, mine: u8) -> Option<Target> {
+    let line = w.needs_line_of_fire();
+    let cap = if line { LINE_CANDIDATES } else { 1 };
+    // Armed structures compete with units; unarmed ones only win when
+    // nothing armed is in range, unless the weapon puts structures first.
+    let mut structures = near_structures(world, w, me, mine, w.range, cap);
+    if w.structures_first {
+        for &(_, row) in structures.as_slice() {
+            if !line || world.line_of_fire(me, row) {
+                return Some(world.row_target(row));
+            }
+        }
+        structures = Nearest::new(cap);
+    }
+    let units = near_units(world, w, me, mine, w.range, cap);
     // Merge the two lists in key order and take the first candidate with
     // a line of fire, testing at most `cap`.
     let (mut a, mut b) = (units.as_slice(), structures.as_slice());

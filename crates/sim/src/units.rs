@@ -119,6 +119,15 @@ pub enum Order {
     Guard(Target),
 }
 
+/// An aircraft's fight on an attack-move, a patrol or while it guards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fight {
+    /// What it fights, or `None` while it flies back to its route.
+    pub target: Option<Target>,
+    /// Where it left its route.
+    pub from: Vec2,
+}
+
 /// One weapon's state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WeaponState {
@@ -208,6 +217,8 @@ pub struct Units {
     pub(crate) health: Vec<f32>,
     pub(crate) order: Vec<Order>,
     pub(crate) combat: Vec<Combat>,
+    /// Armed aircraft's fights on the way; `None` for other units.
+    pub(crate) fight: Vec<Option<Fight>>,
     /// Engineers' jobs; empty for other types.
     pub(crate) work: Vec<Work>,
     /// Personal shields; the default for types without one.
@@ -310,6 +321,11 @@ impl Units {
         &self.combat
     }
 
+    /// Aircraft's fights on an attack-move, a patrol or while they guard.
+    pub fn fights(&self) -> &[Option<Fight>] {
+        &self.fight
+    }
+
     /// Personal shields; the default for types without one.
     pub fn shields(&self) -> &[ShieldState] {
         &self.shield
@@ -353,6 +369,7 @@ impl Units {
         self.health.push(u.unit_type.def().health);
         self.order.push(Order::Move);
         self.combat.push(Combat::default());
+        self.fight.push(None);
         self.work.push(Work::default());
         // A personal shield starts up and full.
         self.shield.push(ShieldState {
@@ -418,6 +435,7 @@ impl Units {
         self.order[i] = Order::Move;
         self.dest[i] = self.pos[i].xy();
         self.combat[i].engaged = false;
+        self.fight[i] = None;
     }
 
     /// Removes a unit by swap-remove. Returns `false` if the handle does not
@@ -448,6 +466,7 @@ impl Units {
         self.health.swap_remove(i);
         self.order.swap_remove(i);
         self.combat.swap_remove(i);
+        self.fight.swap_remove(i);
         self.work.swap_remove(i);
         self.shield.swap_remove(i);
         if i < self.len() {
@@ -491,6 +510,14 @@ impl Units {
             }
         });
         h.write_column(&self.combat, write_combat);
+        h.write_column(&self.fight, |h, f| match f {
+            None => h.write_u64(u64::MAX),
+            Some(f) => {
+                h.write_u8(1);
+                write_target(h, f.target);
+                h.write_f32x2(f.from.x, f.from.y);
+            }
+        });
         h.write_column(&self.work, |h, w| w.hash_into(h));
         h.write_column(&self.shield, |h, s| {
             h.write_u32x2(s.hp.to_bits(), u32::from(s.down));
@@ -516,6 +543,7 @@ impl Units {
             self.health.len(),
             self.order.len(),
             self.combat.len(),
+            self.fight.len(),
             self.work.len(),
             self.shield.len(),
         ];
