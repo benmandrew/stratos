@@ -248,6 +248,9 @@ impl Stop {
 pub struct Outcome {
     pub stop: Stop,
     pub samples: Vec<Sample>,
+    /// The final state's hash, which tells whether a change to the code
+    /// changed the match.
+    pub hash: u64,
 }
 
 /// Sets up an AI match on a generated skirmish map of `km` kilometres.
@@ -317,6 +320,7 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> 
     Some(Outcome {
         stop,
         samples: tracker.samples,
+        hash: sim.state_hash(),
     })
 }
 
