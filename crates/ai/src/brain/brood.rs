@@ -71,7 +71,7 @@ const NEST_REACH: i32 = 14;
 /// count sets how hard the first strikes hit, and with them the result of
 /// the match-up; see `docs/factions.md`.
 const FRONT_NEST_TICK: u32 = 1_500;
-pub(super) const HOME_NESTS: usize = 3;
+pub(super) const HOME_NESTS: usize = 2;
 const FRONT_NEST_BACK_M: f32 = 200.0;
 /// Nests this close to the base are at home.
 const NEST_HOME_M: f32 = 1_500.0;
