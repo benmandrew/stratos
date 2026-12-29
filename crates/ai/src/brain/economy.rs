@@ -132,6 +132,20 @@ const DEFENCES: [(S, usize, u32); 10] = [
     (S::ARTILLERY_T3, 1, 9_600),
     (S::ARTILLERY_T3, 2, 13_200),
 ];
+/// Anti-air turrets wanted round the commander from each tick on. Without
+/// them a raid on it ends most matches that Bastion loses.
+const AIR_GUARD: [(usize, u32); 5] = [
+    (3, 9_000),
+    (6, 13_000),
+    (10, 18_000),
+    (14, 24_000),
+    (18, 32_000),
+];
+/// Turrets this close to the base cover the commander, and new ones stand
+/// a little nearer, on a grid of this step.
+const AIR_GUARD_M: f32 = 350.0;
+const AIR_GUARD_SITE_M: f32 = 330.0;
+const AIR_GUARD_GRID_M: f32 = 50.0;
 /// Turrets wanted early against an enemy that plays Brood, whose crowds of
 /// T1 units come long before the other defences are due.
 const TURRETS_AGAINST_BROOD: [(S, usize, u32); 10] = [
@@ -280,6 +294,28 @@ impl Brain<'_> {
     fn against_brood(&self) -> bool {
         let brood = |p| p != self.me && self.s.factions.get(p) == Faction::Brood;
         self.s.match_state.standing().any(brood)
+    }
+
+    /// The next turret of the commander's guard against aircraft, on the
+    /// free spot nearest the base. `each` of them count as one of
+    /// [`AIR_GUARD`].
+    pub(super) fn air_guard(&self, t: S, each: usize, tier: u8) -> Option<(S, Vec2, Footprint)> {
+        let want = each * scheduled(&AIR_GUARD, self.tick);
+        let near = |fp: &Footprint, m: f32| (fp.centre() - self.base).length() < m;
+        let have = (self.structures().iter())
+            .map(|s| (s.info.stype, s.info.footprint))
+            .chain(self.planned.iter().copied())
+            .filter(|(x, fp)| *x == t && near(fp, AIR_GUARD_M))
+            .count();
+        if have >= want || t.def().tier > tier {
+            return None;
+        }
+        self.offsets(6).into_iter().find_map(|o| {
+            let pos = self.base + o * AIR_GUARD_GRID_M;
+            let fp = self.s.map.site(t, pos)?;
+            (near(&fp, AIR_GUARD_SITE_M) && self.roomy(&fp, self.lane.min(2)))
+                .then_some((t, pos, fp))
+        })
     }
 
     fn army_size(&self) -> usize {
@@ -1119,6 +1155,9 @@ impl Brain<'_> {
         {
             return Some(b);
         }
+        if let Some(b) = self.air_guard(S::ANTI_AIR_T2, 1, tier) {
+            return Some(b);
+        }
         if self.against_brood() {
             for &(t, n, after) in &TURRETS_AGAINST_BROOD {
                 if tick >= after
@@ -1172,5 +1211,33 @@ impl Brain<'_> {
             return Some(b);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::scene::{HOME, Order, structure, view};
+    use super::*;
+
+    /// The guard grows with time, turret by turret, all of them near the
+    /// commander, and needs an engineer that can build them.
+    #[test]
+    fn anti_air_guards_the_commander() {
+        let next = |tick: u32, extra: &[Order], tier: u8| {
+            let s = view(tick, extra.to_vec());
+            let b = Brain::new(&s).unwrap();
+            b.air_guard(S::ANTI_AIR_T2, 1, tier).map(|b| b.1)
+        };
+        let (first, from) = AIR_GUARD[0];
+        assert!(next(from - 1, &[], 2).is_none());
+        assert!(next(from, &[], 1).is_none());
+        let mut built = Vec::new();
+        while let Some(at) = next(from, &built, 2) {
+            assert!((at - HOME).length() < AIR_GUARD_M, "{at:?}");
+            built.push(structure(0, S::ANTI_AIR_T2, at));
+            assert!(built.len() <= first);
+        }
+        assert_eq!(built.len(), first);
+        assert!(next(AIR_GUARD[1].1, &built, 2).is_some());
     }
 }
