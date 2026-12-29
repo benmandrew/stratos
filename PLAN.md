@@ -26,8 +26,8 @@ The code is written, reviewed, and unit tested, and the maps are done. The march
 
 ## Faction balance
 
-- [x] Sweep the three mixed pairings after the march tuning. Two are in the band. The results are at the start of `docs/factions.md`.
-- [ ] Lattice won 44% against Bastion on seeds 2001 to 2256, one point under the band. Raise it by 1 to 3 points on tuning seeds, and check on seeds from 3001 on, since 2001 to 2256 have now been seen.
+- [x] Sweep the three mixed pairings after the march tuning, and level them. The results are at the start of `docs/factions.md`.
+- **Margin.** Lattice won 47% against Bastion and Brood 46% against Lattice on seeds 3001 to 3256, each with a standard error of 2 to 3 points, so either could be just outside the band. Check any further change on seeds from 4001 on.
 - [ ] Play longer and larger matches with the bomber raids: every tuning match had 2 players on a 10 km map. Results after 90 minutes are not measured.
 - **Sample size.** Play at least 256 matches a pairing: one setting won 46% of decided matches on seeds 1 to 16 and 36% on seeds 17 to 128.
 - **Brood's nests.** The number of nests that Brood's AI keeps at home moved its result against Lattice by 25 to 30 points a nest on the old maps, so any change to its opening needs a new sweep.
