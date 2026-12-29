@@ -152,7 +152,7 @@ pub struct ModelMeshes {
 pub struct ModelAssets {
     pub units: Vec<ModelMeshes>,
     pub structures: Vec<ModelMeshes>,
-    /// Faction models without a type in the simulation yet, as
+    /// The sample models of the three factions, as
     /// [`samples::samples`] lists them.
     pub samples: Vec<ModelMeshes>,
     /// A unit block hanging below the origin, from y = -1 to 0, for

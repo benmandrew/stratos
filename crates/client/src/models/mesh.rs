@@ -174,13 +174,13 @@ const COARSE_RINGS: usize = 4;
 const COARSE_SIDES: usize = 6;
 
 impl Part {
-    /// Half the box's surface area, by which parts are ranked.
     /// How much the part shows from afar: its surface, with lights, which
-    /// tell whose it is, counted for more.
+    /// tell whose it is, counted for more. Parts are ranked by it.
     fn weight(&self) -> f32 {
         self.area() * if self.paint.glow > 0.0 { 4.0 } else { 1.0 }
     }
 
+    /// Half the box's surface area.
     fn area(&self) -> f32 {
         let s = self.size * self.xf.scale;
         s.x * s.y + s.y * s.z + s.z * s.x

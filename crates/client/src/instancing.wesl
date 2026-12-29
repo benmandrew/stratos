@@ -37,7 +37,8 @@ struct BatchParams {
     px: f32,
     // 0 for a mesh without a rig, 1 for wheels and tracks, 2 for legs.
     rig: u32,
-    pad: u32,
+    // The gait's dips in a cycle.
+    dips: f32,
     // The gait's stride, duty, lift and bob.
     gait: vec4<f32>,
     // See models/rig.rs.
@@ -167,7 +168,7 @@ fn turn_between(a: vec3<f32>, b: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 
 // How far the body stands above its rest height: see Gait::bob_at.
 fn bob_at(phase: f32, amp: f32) -> f32 {
-    return -params.gait.w * amp * cos(2.0 * TAU * phase);
+    return -params.gait.w * amp * cos(params.dips * TAU * phase);
 }
 
 // The vertex as its joint moves it. As Rig::pose.

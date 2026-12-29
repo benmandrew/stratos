@@ -261,7 +261,7 @@ pub fn nest(r: f32) -> Model {
     Model::body(b)
 }
 
-/// The colossus: twelve T3 bodies fused into one, sixteen cores along its
+/// The colossus: twelve T3 bodies fused into one, a core for each along its
 /// ridged back, on eight legs, with a pair of claws that swing as it
 /// walks.
 pub fn colossus(r: f32) -> Model {
@@ -318,18 +318,18 @@ pub fn colossus(r: f32) -> Model {
             seam(&mut b, r, stations[0], 0.035, 16);
         }
     }
-    // Sixteen cores: four rows across the four large shells.
+    // Twelve cores, one for each body: three across each large shell.
     for (x, y, half) in [
         (-0.62, 1.37, 0.27),
         (-0.18, 1.47, 0.32),
         (0.28, 1.52, 0.32),
         (0.72, 1.27, 0.23),
     ] {
-        for (z, drop) in [(-1.0, 0.16), (-0.36, 0.0), (0.36, 0.0), (1.0, 0.16)] {
+        for (z, drop) in [(-0.85, 0.11), (0.0, -0.01), (0.85, 0.11)] {
             core(
                 &mut b,
                 v3(x, y - drop * half / 0.32, z * half) * r,
-                0.05 * r,
+                0.06 * r,
             );
         }
     }
@@ -378,6 +378,7 @@ pub fn colossus(r: f32) -> Model {
         duty: 0.62,
         lift: 0.26 * r,
         bob: 0.02 * r,
+        dips: 2.0,
     });
     Model::body(b)
 }
@@ -610,6 +611,7 @@ pub fn raider(r: f32) -> Model {
         duty: 0.55,
         lift: 0.32 * r,
         bob: 0.025 * r,
+        dips: 2.0,
     });
     Model::body(b)
 }

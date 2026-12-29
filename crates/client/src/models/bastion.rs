@@ -155,6 +155,7 @@ pub fn siege_walker(r: f32) -> Model {
         duty: 0.76,
         lift: 0.16 * r,
         bob: 0.018 * r,
+        dips: 4.0,
     });
     // The turret, with the shield projector behind it.
     let mut t = cast_turret(0.86 * r, 0.66 * r, 0.3 * r, Paint::STRIPE.scaled(0.12));

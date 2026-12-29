@@ -478,7 +478,8 @@ struct BatchParams {
     px: f32,
     /// 0 for a mesh without a rig, 1 for wheels and tracks, 2 for legs.
     rig: u32,
-    _pad: u32,
+    /// The gait's dips in a cycle.
+    dips: f32,
     /// The gait's stride, duty, lift and bob.
     gait: Vec4,
     joints: [Joint; JOINTS],
@@ -498,6 +499,7 @@ impl BatchParams {
             p.rig = 1;
             if let Some(g) = rig.gait {
                 p.rig = 2;
+                p.dips = g.dips;
                 p.gait = Vec4::new(g.stride, g.duty, g.lift, g.bob);
             }
             for (to, from) in p.joints.iter_mut().zip(&rig.joints) {

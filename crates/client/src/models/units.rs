@@ -947,6 +947,7 @@ fn legs(b: &mut MeshBuilder, hip: f32, half: f32, thick: f32) {
         duty: 0.62,
         lift: 0.18 * hip,
         bob: 0.03 * hip,
+        dips: 2.0,
     });
 }
 

@@ -1,6 +1,6 @@
 //! Sample models for the look of the three factions, for
-//! `--gallery factions` and `--export-samples`. Brood and Lattice samples
-//! have no type in the simulation yet; Bastion's are its real units.
+//! `--gallery factions` and `--export-samples`. Only Bastion's light tank
+//! is a unit type of the simulation yet.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -101,8 +101,8 @@ pub fn export(dir: &Path) -> std::io::Result<()> {
         let rig = s.model.body.rig.clone();
         let gait = rig.gait.map_or("null".to_string(), |g| {
             format!(
-                "{{\"stride\":{},\"duty\":{},\"lift\":{},\"bob\":{}}}",
-                g.stride, g.duty, g.lift, g.bob
+                "{{\"stride\":{},\"duty\":{},\"lift\":{},\"bob\":{},\"dips\":{}}}",
+                g.stride, g.duty, g.lift, g.bob, g.dips
             )
         });
         let joints: Vec<String> = rig
@@ -141,7 +141,7 @@ pub fn export(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::rig::JOINTS;
+    use crate::models::rig::{JOINTS, Motion, Part};
 
     #[test]
     fn samples_fit_their_footprints_and_budget() {
@@ -156,5 +156,37 @@ mod tests {
             assert!(lo.y > -0.3 * s.radius, "{} sinks to {}", s.name, lo.y);
             assert!(s.model.body.rig.joints.len() <= JOINTS, "{}", s.name);
         }
+    }
+
+    /// A leg too short for its stride would leave its foot behind.
+    #[test]
+    fn every_leg_reaches_its_foot() {
+        let units = (0..sim::UNIT_TYPES.len()).map(|k| {
+            let t = UnitTypeId(k as u8);
+            (t.def().name, units::unit_model(t))
+        });
+        let mut legs = 0;
+        for (name, model) in units.chain(samples().into_iter().map(|s| (s.name, s.model))) {
+            let rig = model.body.rig;
+            assert!(rig.joints.len() <= JOINTS, "{name}");
+            if rig.gait.is_none() {
+                continue;
+            }
+            // Walking on, walking back, and turning on the spot.
+            for (left, right) in [(1.0, 1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+                for k in 0..40 {
+                    let phase = k as f32 / 40.0;
+                    let m = Motion { left, right, phase };
+                    for (j, joint) in rig.joints.iter().enumerate() {
+                        let foot = joint.c.truncate();
+                        let shin = rig.pose(foot, j, Part::Shin, m);
+                        let gap = shin.distance(rig.pose(foot, j, Part::Foot, m));
+                        assert!(gap < 0.02, "{name}: leg {j} at {phase} misses by {gap} m");
+                        legs += 1;
+                    }
+                }
+            }
+        }
+        assert!(legs > 0);
     }
 }

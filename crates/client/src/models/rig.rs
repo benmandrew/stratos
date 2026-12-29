@@ -88,8 +88,10 @@ pub struct Gait {
     pub duty: f32,
     /// Metres a foot lifts as it swings.
     pub lift: f32,
-    /// Metres the body dips and rises, twice a cycle.
+    /// Metres the body dips and rises.
     pub bob: f32,
+    /// Dips in a cycle, one as each foot, or set of feet, lands.
+    pub dips: f32,
 }
 
 impl Gait {
@@ -101,7 +103,7 @@ impl Gait {
     /// How far the body stands above its rest height, `phase` cycles in,
     /// stepping at `amp` of the full stride.
     pub fn bob_at(&self, phase: f32, amp: f32) -> f32 {
-        -self.bob * amp * (2.0 * std::f32::consts::TAU * phase).cos()
+        -self.bob * amp * (self.dips * std::f32::consts::TAU * phase).cos()
     }
 }
 
@@ -280,6 +282,7 @@ mod tests {
                 duty: 0.6,
                 lift: 0.5,
                 bob: 0.1,
+                dips: 2.0,
             }),
         }
     }

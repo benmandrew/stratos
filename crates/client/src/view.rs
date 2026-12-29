@@ -553,18 +553,22 @@ fn fill_unit_batches(
             let def = units.types[i].def();
             let (vel, heading) = (units.vel[i], units.headings[i]);
             let now = attitude(def, vel, units.yaw_rates[i], heading, seen, dt);
-            let motion = models.units[usize::from(units.types[i].0)]
+            // One step for each tick since the last fill, of which the last
+            // is the one drawn, as the body is.
+            let (motion_prev, motion) = models.units[usize::from(units.types[i].0)]
                 .rig
                 .as_ref()
-                .map_or(was.motion, |rig| {
+                .map_or((was.motion, was.motion), |rig| {
                     let forward = vel.x * heading.cos() + vel.y * heading.sin();
                     let turned = turn_from(units.prev_headings[i], heading);
-                    was.motion.step(rig, forward * dt, turned)
+                    let step = |m: Motion| m.step(rig, forward * TICK_S, turned);
+                    let before = (1..ticks).fold(was.motion, |m, _| step(m));
+                    (before, step(before))
                 });
             views.by_id.insert(
                 units.ids[i],
                 UnitDrawn {
-                    motion_prev: was.motion,
+                    motion_prev,
                     motion,
                     turret_prev: was.turret,
                     turret: turn(was.turret, want, step),
