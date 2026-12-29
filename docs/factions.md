@@ -105,7 +105,8 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
-- On seeds 1 to 8 (10 km, 90 minutes) with Brood as player 1, Brood wins 2, Bastion 1, and 5 stall. With Bastion as player 1, Brood wins 4, Bastion none, and 4 stall. Decided matches last 28 to 78 minutes. M18 tunes this.
+- On seeds 1 to 16 (10 km, 90 minutes) with Brood as player 1, Brood wins 5, Bastion 8, and 3 stall. With Bastion as player 1, Brood wins 8, Bastion 1, and 7 stall. On most seeds Brood has the larger army until 40 to 50 minutes. It wins between 23 and 52 minutes. Bastion's T3 extractors then give it 3 to 6 times Brood's income, and it wins between 61 and 82 minutes. M18 tunes this.
+- Colossi are rare. In 8 of those matches, played to a result, one Brood AI fused a colossus: seed 13 as player 2, at 42 minutes. It lived for 18 minutes. The AI holds back T3 units for one only above 60 mass/s of income and with no enemy land unit near its base.
 
 ## Lattice
 
