@@ -834,3 +834,70 @@ fn builds_up_and_carries_units() -> String {
     assert_eq!(run(Threads::Workers(3), 8), trail);
     summary
 }
+
+/// Units can walk out of a built-up Lattice base. In a match of Lattice
+/// against itself, at 30, 35 and 40 minutes, every place where a finished
+/// works puts new units down, and every side of a finished rail hub, where
+/// trains set theirs down, is joined to the enemy's start for units of
+/// clearance 2, the most that a works builds. Without lanes between the
+/// structures, exits of both kinds are shut from 35 minutes on this seed.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn lattice_units_can_leave_their_base() {
+    test_cache::once("lattice_units_can_leave_their_base", || {
+        in_pool(1, || {
+            let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
+            let (mut sim, mut driver) = new_match(2, 10, 2, &ais, Threads::Inline);
+            sim.set_factions(2, &[Faction::Lattice]);
+            let mut most = 0;
+            for minute in [30, 35, 40] {
+                play(&mut sim, &mut driver, minute * MINUTE, |_| {});
+                let (exits, shut) = shut_in(&sim);
+                assert!(shut.is_empty(), "shut at {minute} minutes: {shut:?}");
+                most = most.max(exits);
+            }
+            assert!(most >= 100, "only {most} exits, not a built-up base");
+            format!("{most} exits open")
+        })
+    });
+}
+
+/// How many exits of finished land factories and rail hubs there are, and
+/// those that a unit of clearance 2 cannot leave for the other start.
+fn shut_in(sim: &Sim) -> (usize, Vec<(u8, StructureKind, Vec2)>) {
+    const CLASS: u8 = 2;
+    let nav = sim.nav();
+    let part = |p: Vec2| {
+        let cell = nav.nearest_passable(nav.cell_at(p), CLASS, 3)?;
+        nav.component(cell, CLASS)
+    };
+    let s = sim.structures();
+    let (mut exits, mut shut) = (0, Vec::new());
+    for j in 0..s.len() {
+        let kind = s.types()[j].def().kind;
+        if !matches!(kind, StructureKind::LandFactory | StructureKind::RailHub) || !s.is_complete(j)
+        {
+            continue;
+        }
+        let (lo, hi) = s.footprints()[j].bounds();
+        let (mid, size) = ((lo + hi) * 0.5, hi - lo);
+        let places: Vec<Vec2> = if kind == StructureKind::LandFactory {
+            // Where the simulation puts new units down.
+            (-2..=2)
+                .map(|k| Vec2::new(mid.x + k as f32 * 0.2 * size.x, lo.y - 10.0))
+                .collect()
+        } else {
+            [(0.0, -1.0), (0.0, 1.0), (1.0, 0.0), (-1.0, 0.0)]
+                .map(|(x, y)| mid + Vec2::new(x, y) * (0.5 * size.x + 15.0))
+                .to_vec()
+        };
+        let other = part(start(sim, 1 - s.owners()[j]));
+        for p in places {
+            exits += 1;
+            if part(p).is_none() || part(p) != other {
+                shut.push((s.owners()[j], kind, p));
+            }
+        }
+    }
+    (exits, shut)
+}

@@ -375,6 +375,8 @@ impl Brain<'_> {
             return Some((d, fp));
         }
         let forward = self.forward;
+        // The lanes between the structures behind the base.
+        let gap = 20.0_f32.max(self.lane as f32 * def.size_m() / def.cells as f32);
         let (anchor, spacing) = match def.kind {
             StructureKind::LandFactory | StructureKind::AirFactory => {
                 (self.base + forward * 110.0, 110.0)
@@ -385,33 +387,28 @@ impl Brain<'_> {
             StructureKind::Artillery => (self.base - forward * 320.0, 90.0),
             // In front of the turrets, on the way to the enemy.
             StructureKind::Assembly => (self.base + forward * 600.0, 100.0),
-            _ => (self.base - forward * 150.0, (def.size_m() + 20.0).max(30.0)),
+            _ => (self.base - forward * 150.0, (def.size_m() + gap).max(30.0)),
         };
         const REACH: i32 = 8;
-        self.offsets(REACH).into_iter().find_map(|offset| {
-            let pos = anchor + offset * spacing;
-            let fp = map.site(t, pos)?;
-            let free = match def.assembles {
-                Some(unit) => self.can_leave(unit, &fp),
-                None => self.clear(&fp),
-            };
-            free.then_some((pos, fp))
-        })
+        let find = |lane: u32| {
+            self.offsets(REACH).into_iter().find_map(|offset| {
+                let pos = anchor + offset * spacing;
+                let fp = map.site(t, pos)?;
+                let free = match def.assembles {
+                    Some(unit) => self.can_leave(unit, &fp),
+                    None => self.roomy(&fp, lane),
+                };
+                free.then_some((pos, fp))
+            })
+        };
+        find(self.lane).or_else(|| (self.lane > 0).then(|| find(0)).flatten())
     }
 
     /// Whether a tier 4 unit built on `fp` can walk to the enemy base: the
     /// ground round the site is clear of structures, and the terrain has a
     /// way through for its size.
     fn can_leave(&self, unit: U, fp: &Footprint) -> bool {
-        let lane = ASSEMBLY_LANE_CELLS;
-        let (x0, y0) = (fp.x0.saturating_sub(lane), fp.y0.saturating_sub(lane));
-        let wide = Footprint {
-            x0,
-            y0,
-            w: fp.x0 + fp.w + lane - x0,
-            h: fp.y0 + fp.h + lane - y0,
-        };
-        if !self.clear(&wide) {
+        if !self.roomy(fp, ASSEMBLY_LANE_CELLS) {
             return false;
         }
         let class = unit.def().clearance;

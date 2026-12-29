@@ -166,6 +166,11 @@ const GUARDED_JUNCTIONS: usize = 8;
 /// A turret this close to a hub or junction guards it.
 const GUARD_M: f32 = 90.0;
 
+/// Navigation cells kept free round each structure of the base and each
+/// turret at a hub: the width a unit of clearance 2 needs, such as a heavy
+/// tank. Without them up to a quarter of the army stood walled in.
+const LANE_CELLS: u32 = 3;
+
 /// The most engineers sent to lay track at once, as a share of them all.
 const TRACK_CREW: usize = 4;
 /// Loops are planned from this tick on, once in this many ticks, for two
@@ -264,6 +269,7 @@ impl Track {
 }
 
 pub(super) fn plan(b: &mut Brain) {
+    b.lane = LANE_CELLS;
     let saving = b.start_upgrades(&UPGRADES);
     b.run_lines(saving);
     b.lay_track();
@@ -574,8 +580,15 @@ impl Brain<'_> {
     }
 
     /// A free spot for a structure round a point, `gap` metres from it or
-    /// a little further.
-    fn beside(&self, t: S, at: Vec2, gap: f32, reach: f32) -> Option<(S, Vec2, Footprint)> {
+    /// a little further, with `lane` navigation cells kept free round it.
+    fn beside(
+        &self,
+        t: S,
+        at: Vec2,
+        gap: f32,
+        reach: f32,
+        lane: u32,
+    ) -> Option<(S, Vec2, Footprint)> {
         const BEARINGS: usize = 12;
         let toward = libm::atan2f(self.forward.y, self.forward.x);
         [gap, gap + 15.0, gap + 30.0].into_iter().find_map(|r| {
@@ -586,7 +599,7 @@ impl Brain<'_> {
                 let pos = at + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * r;
                 let fp = self.s.map.site(t, pos)?;
                 let near = (fp.centre() - at).length() <= reach;
-                (near && self.clear(&fp)).then_some((t, pos, fp))
+                (near && self.roomy(&fp, lane)).then_some((t, pos, fp))
             })
         })
     }
@@ -617,7 +630,9 @@ impl Brain<'_> {
                 (false, true) => S::LATTICE_POINT_DEFENCE_T2,
                 (false, false) => S::LATTICE_POINT_DEFENCE_T1,
             };
-            self.beside(t, at, 40.0, GUARD_M - 5.0)
+            // Units set down at a hub must be able to walk away from it, so
+            // it goes without a turret that has no room.
+            self.beside(t, at, 40.0, GUARD_M - 5.0, LANE_CELLS)
         };
         let rail = &self.s.rail;
         let at_hubs = scheduled(&HUB_TURRETS, self.tick);
@@ -804,7 +819,7 @@ impl Brain<'_> {
         let gap = t.def().size_m() / 2.0 + 15.0;
         nodes
             .into_iter()
-            .find_map(|at| self.beside(t, at, gap, SITE_TRACK_M - 5.0))
+            .find_map(|at| self.beside(t, at, gap, SITE_TRACK_M - 5.0, 0))
     }
 
     /// Railway guns follow the track to its nearest point to the

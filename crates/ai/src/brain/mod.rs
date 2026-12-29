@@ -135,6 +135,9 @@ pub(crate) struct Brain<'a> {
     /// Structures engineers are on their way to build, or ordered to.
     planned: Vec<(S, Footprint)>,
     occupied: Occupancy,
+    /// Navigation cells kept free round each new structure, where there is
+    /// room.
+    lane: u32,
     out: Vec<CommandKind>,
 }
 
@@ -266,6 +269,7 @@ impl<'a> Brain<'a> {
             busy,
             planned,
             occupied,
+            lane: 0,
             out: Vec::new(),
         })
     }
@@ -344,5 +348,16 @@ impl<'a> Brain<'a> {
     /// of, built or planned.
     fn clear(&self, fp: &Footprint) -> bool {
         !self.occupied.overlaps(fp)
+    }
+
+    /// Whether a site and the `lane` cells round it are clear.
+    fn roomy(&self, fp: &Footprint, lane: u32) -> bool {
+        let (x0, y0) = (fp.x0.saturating_sub(lane), fp.y0.saturating_sub(lane));
+        self.clear(&Footprint {
+            x0,
+            y0,
+            w: fp.x0 + fp.w + lane - x0,
+            h: fp.y0 + fp.h + lane - y0,
+        })
     }
 }
