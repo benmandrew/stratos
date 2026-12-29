@@ -16,6 +16,7 @@
 
 use super::{Scratch, heading_vec, slide, step_for, wrap_angle};
 use crate::groups::{Group, Groups, Route, WaypointKind};
+use crate::heightmap::Heightmap;
 use crate::math::Vec2;
 use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
@@ -117,14 +118,15 @@ impl March {
     }
 
     /// The station of a member of group `g` whose slot at the goal is
-    /// `dest`, with its offset to the side scaled by `squeeze`.
-    fn station(&self, g: &Group, dest: Vec2, squeeze: f32) -> Vec2 {
+    /// `dest`, with its offset to the side scaled by `squeeze`. It is on
+    /// the map, so that a block can march along the edge.
+    fn station(&self, map: &Heightmap, g: &Group, dest: Vec2, squeeze: f32) -> Vec2 {
         let from = heading_vec(g.heading);
         let to = heading_vec(self.heading);
         let off = dest - g.goal;
         let along = off.dot(from);
         let side = off.dot(Vec2::new(-from.y, from.x)) * squeeze;
-        self.anchor + to * along + Vec2::new(-to.y, to.x) * side
+        map.clamp(self.anchor + to * along + Vec2::new(-to.y, to.x) * side)
     }
 }
 
@@ -204,6 +206,23 @@ pub(crate) fn block(
     slots
 }
 
+/// Moves a block as a whole so that it lies on the map, where its slots
+/// would otherwise be pushed onto the edge one by one, on top of each other.
+pub(crate) fn keep_on_map(slots: &mut [Vec2], extent: Vec2) {
+    let shift = |axis: fn(&Vec2) -> f32, end: f32| {
+        let lo = slots.iter().map(axis).fold(f32::INFINITY, f32::min);
+        let hi = slots.iter().map(axis).fold(f32::NEG_INFINITY, f32::max);
+        (end - hi).min(0.0).max(-lo)
+    };
+    if slots.is_empty() {
+        return;
+    }
+    let by = Vec2::new(shift(|p| p.x, extent.x), shift(|p| p.y, extent.y));
+    for p in slots {
+        *p += by;
+    }
+}
+
 /// The middle value, which a few far-off members do not move.
 fn median(mut v: Vec<f32>) -> f32 {
     v.sort_by(f32::total_cmp);
@@ -215,6 +234,7 @@ fn median(mut v: Vec<f32>) -> f32 {
 #[expect(clippy::too_many_arguments, reason = "one unit's columns")]
 pub(super) fn member_step(
     nav: &NavGrid,
+    map: &Heightmap,
     groups: &Groups,
     g: &Group,
     march: &March,
@@ -229,7 +249,7 @@ pub(super) fn member_step(
     let mut speed = catch_up;
     if !m.has(move_flags::NEED_ROUTE) && !march.contact {
         for (k, squeeze) in SQUEEZE.into_iter().enumerate() {
-            let mut to = march.station(g, dest, squeeze) - p;
+            let mut to = march.station(map, g, dest, squeeze) - p;
             let along = to.dot(fwd);
             if along < 0.0 {
                 // Ahead of its station: it lets the block come up.
@@ -370,6 +390,8 @@ impl Sim {
             march.lead = MoveState {
                 group: g.id,
                 route: k as u16,
+                // Kept, so that an anchor that no route helps gives up.
+                stuck: march.lead.stuck,
                 ..MoveState::IDLE
             };
         }
@@ -453,6 +475,10 @@ impl Sim {
                         continue;
                     }
                     Some(FlowSample::Unreachable) | None => {
+                        lead.stuck = lead.stuck.saturating_add(1);
+                        if lead.stuck >= ANCHOR_GIVE_UP {
+                            ended.push(g.id);
+                        }
                         lead.flags = move_flags::NEED_ROUTE;
                         continue;
                     }
@@ -513,7 +539,7 @@ impl Sim {
             let fights = u.combat[i].engaged;
             // Long guns that open fire do not make the front break ranks.
             c.fighting += u32::from(fights && rank(u.unit_type[i].def()) == 0);
-            let off = march.station(g, u.dest[i], 1.0) - u.pos[i].xy();
+            let off = march.station(&self.heightmap, g, u.dest[i], 1.0) - u.pos[i].xy();
             if off.length_squared() > STRAGGLER_M * STRAGGLER_M {
                 continue;
             }

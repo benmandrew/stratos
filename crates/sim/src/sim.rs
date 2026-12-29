@@ -20,7 +20,7 @@ use crate::heightmap::{Heightmap, METRES_PER_UNIT};
 use crate::intel::{INTEL_PERIOD, Intel};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
-use crate::movement::march::block;
+use crate::movement::march::{block, keep_on_map};
 use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, Scratch};
 use crate::nav::{CELL_M, NavGrid, SNAP_RADIUS};
 use crate::projectiles::{Projectiles, lifetime_ticks};
@@ -1219,7 +1219,9 @@ impl Sim {
                     .iter()
                     .map(|&i| (u.pos[i].xy(), u.id[i].0, u.unit_type[i].def()))
                     .collect();
-                return block(at, heading, spacing, &members);
+                let mut slots = block(at, heading, spacing, &members);
+                keep_on_map(&mut slots, self.heightmap.extent());
+                return slots;
             }
             let members: Vec<(Vec2, u64)> =
                 rows.iter().map(|&i| (u.pos[i].xy(), u.id[i].0)).collect();

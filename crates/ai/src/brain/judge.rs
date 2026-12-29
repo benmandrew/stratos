@@ -26,8 +26,8 @@ const FRIENDS_M: f32 = 500.0;
 const FOES_M: f32 = 600.0;
 /// Units leave a fight against a force this many times their strength.
 const LEAVE_AT: f32 = 1.6;
-/// Units nearer the staging point than this fall back past it, to the
-/// rally point.
+/// Units nearer the staging point than this, or short of it, fall back to
+/// the rally point.
 const FALL_BACK_M: f32 = 700.0;
 
 /// The health and the damage per second against land units of a force.
@@ -187,7 +187,8 @@ impl Brain<'_> {
             if self.foes(at, FOES_M).strength() <= LEAVE_AT * own {
                 continue;
             }
-            let target = if (stage - at).length() > FALL_BACK_M {
+            let behind = (stage - self.rally).length() < (at - self.rally).length();
+            let target = if behind && (stage - at).length() > FALL_BACK_M {
                 stage
             } else {
                 self.rally
@@ -252,9 +253,12 @@ mod tests {
     /// From the staging point they go on to the rally point.
     #[test]
     fn units_at_the_staging_point_fall_back_to_the_rally_point() {
-        let out = leave(fight(4, 12), FIELD);
-        assert_eq!(out.len(), 1);
-        assert!((out[0].1 - HOME).length() < 1_000.0);
+        // So do units that have not reached it yet: it lies past the enemy.
+        for stage in [FIELD, FIELD + Vec2::new(2_500.0, 0.0)] {
+            let out = leave(fight(4, 12), stage);
+            assert_eq!(out.len(), 1);
+            assert!((out[0].1 - HOME).length() < 1_000.0);
+        }
     }
 
     #[test]

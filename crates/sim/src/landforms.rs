@@ -420,9 +420,18 @@ pub fn generate(
     // Half the relief, whatever the number of players.
     let level = 0.5 * relief * (1.0 - (players as f32).sqrt());
 
-    let mut heights = vec![0u16; samples as usize * samples as usize];
-    heights
-        .par_chunks_mut(samples as usize)
+    // A half turn, or a quarter turn if every fourth player's share is one,
+    // puts samples on samples, so only the rest of the turns need working
+    // out: the others are copies.
+    let n = samples as usize;
+    let half = n.div_ceil(2);
+    let (rows, cols) = match players {
+        p if p.is_multiple_of(4) => (half, half),
+        p if p.is_multiple_of(2) => (half, n),
+        _ => (n, n),
+    };
+    let mut part = vec![0u16; rows * cols];
+    part.par_chunks_mut(cols)
         .enumerate()
         .for_each(|(row, out)| {
             let y = row as f32 * SAMPLE_SPACING_M - centre.y;
@@ -446,6 +455,23 @@ pub fn generate(
                     as u16;
             }
         });
+    if (rows, cols) == (n, n) {
+        return Heightmap::from_raw(samples, samples, part);
+    }
+    let mut heights = vec![0u16; n * n];
+    heights.par_chunks_mut(n).enumerate().for_each(|(y, out)| {
+        for (x, h) in out.iter_mut().enumerate() {
+            let (mut x, mut y) = (x, y);
+            while x >= cols || y >= rows {
+                (x, y) = if cols < n {
+                    (n - 1 - y, x)
+                } else {
+                    (n - 1 - x, n - 1 - y)
+                };
+            }
+            *h = part[y * cols + x];
+        }
+    });
     Heightmap::from_raw(samples, samples, heights)
 }
 
@@ -460,10 +486,10 @@ mod tests {
     /// it a little.
     #[test]
     fn the_ground_is_the_same_for_every_player() {
-        for players in [2, 4] {
+        for players in [2, 4, 8] {
             let (map, _) = generate_skirmish_map(5, 601, players);
             let mid = map.extent() * 0.5;
-            let turn = Turn::nth(1, players);
+            let turn = Turn::nth(if players == 8 { 2 } else { 1 }, players);
             for row in (0..=600).step_by(20) {
                 for col in (0..=600).step_by(20) {
                     let d = Vec2::new(col as f32, row as f32) * SAMPLE_SPACING_M - mid;

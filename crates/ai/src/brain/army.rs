@@ -333,6 +333,7 @@ impl Brain<'_> {
         let cols = (self.extent.x / BATCH_CELL_M) as u32 + 1;
         let staged = (stage - objective).length();
         let shelling = self.bombarding(objective);
+        let mut in_line = Vec::new();
         let mut batches: BTreeMap<(Errand, u32, bool), Vec<UnitHandle>> = BTreeMap::new();
         for u in self.free_units() {
             if role(u.info.unit_type) != Role::Land || !idle(u) {
@@ -341,7 +342,14 @@ impl Brain<'_> {
             let here = u.info.pos.xy();
             let to_objective = (here - objective).length();
             let giant = experimental(u.info.unit_type);
-            let errand = if (here - stage).length() < STAGE_RADIUS_M {
+            let on_line = self.on_line(here, objective, stage);
+            let errand = if shelling && on_line {
+                if !self.line_goes() {
+                    continue;
+                }
+                in_line.push(u.info.handle);
+                continue;
+            } else if (here - stage).length() < STAGE_RADIUS_M && !on_line {
                 continue;
             } else if giant && (here - self.base).length() < BASE_RADIUS_M {
                 Errand::Stage
@@ -349,11 +357,9 @@ impl Brain<'_> {
                 continue;
             } else if (here - self.base).length() < BASE_RADIUS_M {
                 Errand::Rally
-            } else if shelling && self.holds_line(here, objective) {
-                continue;
             } else if to_objective < SEARCH_RADIUS_M * 0.5 {
                 Errand::Search
-            } else if to_objective + STAGE_RADIUS_M < staged {
+            } else if on_line || to_objective + STAGE_RADIUS_M < staged {
                 Errand::Push
             } else {
                 Errand::Stage
@@ -364,6 +370,11 @@ impl Brain<'_> {
                 .entry((errand, cell, giant))
                 .or_default()
                 .push(u.info.handle);
+        }
+        // The whole line goes in together.
+        for units in self.by_pace(in_line) {
+            let target = self.clamp(objective + self.disc(2, stream::PUSH) * 150.0);
+            self.push(CommandKind::AttackMove { units, target });
         }
         for ((errand, cell, giant), units) in batches {
             let errand = if giant || units.len() >= GROUP_MIN {

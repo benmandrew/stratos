@@ -228,3 +228,19 @@ fn a_march_survives_new_structures_and_a_save() {
     f.run_until(5_000, Field::idle);
     assert!((mean(&f.of(TANK)) - Vec2::new(3400.0, 2000.0)).length() < 40.0);
 }
+
+/// A block that marches along the edge of the map keeps the pace of one in
+/// the open: no station lies off the map.
+#[test]
+fn a_block_marches_along_the_map_edge() {
+    let ticks = |y: f32| {
+        let mut f = Field::new();
+        let units = f.column(&[(TANK, 40)], Vec2::new(800.0, y), 12.0);
+        f.attack_move(units, Vec2::new(3_000.0, y));
+        assert!(f.march().is_some());
+        f.run_until(4_000, |f| f.march().is_none());
+        f.sim.current_tick()
+    };
+    let (edge, open) = (ticks(15.0), ticks(2_000.0));
+    assert!(edge as f32 <= 1.1 * open as f32, "{edge} against {open}");
+}

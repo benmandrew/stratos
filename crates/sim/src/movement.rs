@@ -181,21 +181,37 @@ struct RouteReq {
 pub(crate) struct Crowds {
     /// Units by (player, edge), sorted.
     load: Vec<((u8, u32), u32)>,
+    /// Units by (group, edge), sorted: each group's part of `load`.
+    part: Vec<((u32, u32), u32)>,
     /// Each group's members, sorted by group ID.
     members: Vec<(u32, u32)>,
+}
+
+/// Sorts entries by key and adds up those that share one.
+fn sum_by_key<K: Ord>(list: &mut Vec<(K, u32)>) {
+    list.sort_unstable();
+    list.dedup_by(|b, a| {
+        let same = a.0 == b.0;
+        if same {
+            a.1 += b.1;
+        }
+        same
+    });
 }
 
 impl Crowds {
     /// The units that group `g` would queue with at each edge, its own
     /// members included.
     pub(crate) fn on_way(&self, g: &Group) -> impl Fn(u32) -> u32 + '_ {
-        let owner = g.owner;
+        let (owner, id) = (g.owner, g.id);
         let own =
             (self.members.binary_search_by_key(&g.id, |m| m.0)).map_or(0, |k| self.members[k].1);
         move |edge| {
-            let others = (self.load.binary_search_by_key(&(owner, edge), |l| l.0))
+            let all = (self.load.binary_search_by_key(&(owner, edge), |l| l.0))
                 .map_or(0, |k| self.load[k].1);
-            own + others
+            let part = (self.part.binary_search_by_key(&(id, edge), |l| l.0))
+                .map_or(0, |k| self.part[k].1);
+            own + all - part
         }
     }
 }
@@ -337,6 +353,7 @@ impl Sim {
             }
         }
         let mut load: Vec<((u8, u32), u32)> = Vec::new();
+        let mut part: Vec<((u32, u32), u32)> = Vec::new();
         for (g, on) in list.iter().zip(&on) {
             for (r, &(units, step)) in g.routes.iter().zip(on) {
                 let Some(path) = r.path.as_ref().filter(|_| units > 0) else {
@@ -345,20 +362,19 @@ impl Sim {
                 for s in path.steps.iter().skip(usize::from(step)) {
                     if let FlowTarget::Span { edge, .. } = s.target {
                         load.push(((g.owner, edge), units));
+                        part.push(((g.id, edge), units));
                     }
                 }
             }
         }
-        load.sort_unstable();
-        load.dedup_by(|b, a| {
-            let same = a.0 == b.0;
-            if same {
-                a.1 += b.1;
-            }
-            same
-        });
+        sum_by_key(&mut load);
+        sum_by_key(&mut part);
         let members = list.iter().zip(members).map(|(g, n)| (g.id, n)).collect();
-        Crowds { load, members }
+        Crowds {
+            load,
+            part,
+            members,
+        }
     }
 
     /// Phase 2: finds each land unit's route step and the flow field it
@@ -367,6 +383,7 @@ impl Sim {
         self.march_flow();
         let nav = &self.nav;
         let groups = &self.groups;
+        let map = &self.heightmap;
         let u = &mut self.units;
         let (pos, target, dest, types) = (&u.pos, &u.target, &u.dest, &u.unit_type);
         let (order, combat) = (&u.order, &u.combat);
@@ -386,7 +403,7 @@ impl Sim {
                     if holds(&combat[i], &target[i], &order[i]) {
                         return (None, None);
                     }
-                    let (key, s) = march::member_step(nav, groups, g, march, p, dest[i], t, m);
+                    let (key, s) = march::member_step(nav, map, groups, g, march, p, dest[i], t, m);
                     return (key, Some(s));
                 }
                 (step_for(nav, groups, p, dest[i], t.clearance, m), None)
@@ -1106,6 +1123,38 @@ mod tests {
     fn assert_cache_fresh(sim: &Sim) {
         for (key, (field, _)) in &sim.flow_cache.map {
             assert!(**field == sim.nav.flow_field(*key), "stale field {key:?}");
+        }
+    }
+
+    /// A lone group queues with nobody but itself.
+    #[test]
+    fn a_group_counts_itself_once_in_a_crowd() {
+        let mut sim = Sim::new(3, Arc::new(Heightmap::flat(129, 129)));
+        let cmd = |sim: &mut Sim, seq, kind| {
+            let tick = sim.current_tick();
+            sim.insert_command(Command {
+                tick,
+                player: 0,
+                seq,
+                kind,
+            })
+            .unwrap();
+        };
+        for i in 0..6 {
+            let pos = Vec2::new(60.0 + 20.0 * i as f32, 100.0);
+            let unit_type = UnitTypeId::LIGHT_TANK;
+            cmd(&mut sim, i, CommandKind::DebugSpawn { pos, unit_type });
+        }
+        sim.tick();
+        let units = (0..6).map(|i| sim.units.handle_at(i)).collect();
+        let target = Vec2::new(1100.0, 1100.0);
+        cmd(&mut sim, 0, CommandKind::Move { units, target });
+        sim.tick();
+        let crowds = sim.crowds();
+        assert!(!crowds.load.is_empty());
+        let on_way = crowds.on_way(&sim.groups.list[0]);
+        for &((_, edge), units) in &crowds.load {
+            assert_eq!((units, on_way(edge)), (6, 6));
         }
     }
 

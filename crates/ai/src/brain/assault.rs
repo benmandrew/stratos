@@ -65,6 +65,12 @@ fn gun(t: U) -> bool {
             .any(|w| w.fires_on_radar() && w.targets.hits(Layer::Land) && w.range >= GUN_RANGE_M)
 }
 
+/// Whether there is room for a line between the staging point and the
+/// objective. A target near the rally point is attacked without one.
+fn has_line(objective: Vec2, stage: Vec2) -> bool {
+    (stage - objective).length() >= LINE_M + STAGE_RADIUS_M
+}
+
 impl Brain<'_> {
     /// Where waves gather before they attack: short of the objective, on
     /// the side of the rally point, so that they go in together rather
@@ -79,8 +85,9 @@ impl Brain<'_> {
     /// fighting or on its way to a point near it. Units fighting there
     /// count: a staging point in contested ground would otherwise never
     /// fill, and the armies would grind there for the rest of the match.
-    fn staged(&self, u: &OwnUnitInfo, stage: Vec2) -> bool {
-        let near = |p: Vec2| (p - stage).length() < STAGE_RADIUS_M;
+    fn staged(&self, u: &OwnUnitInfo, objective: Vec2, stage: Vec2) -> bool {
+        let near =
+            |p: Vec2| (p - stage).length() < STAGE_RADIUS_M && !self.on_line(p, objective, stage);
         near(u.info.pos.xy()) && u.move_target.is_none_or(near)
     }
 
@@ -107,7 +114,7 @@ impl Brain<'_> {
                 continue;
             }
             // A staging point near home still counts its units.
-            let staged = self.staged(u, stage);
+            let staged = self.staged(u, objective, stage);
             if !staged && (u.info.pos.xy() - base).length() < FIELD_RADIUS_M {
                 continue;
             }
@@ -132,6 +139,7 @@ impl Brain<'_> {
         }
         let bombard = guns.len() >= GUNS
             && n >= GUN_FORCE
+            && has_line(objective, stage)
             && (self.known_structures()).any(|x| (x.at - objective).length() < MARK_M);
         let spotted = bombard && self.spot(objective);
 
@@ -240,14 +248,14 @@ impl Brain<'_> {
             if role(t) != Role::Scout {
                 continue;
             }
-            let from = SPOT_AT * sight(t);
-            if (sees && u.move_target.is_none())
-                || (u.move_target).is_some_and(|m| (to(m) - from).abs() < 100.0)
-            {
+            // From the edge of the map it may look from elsewhere.
+            let look =
+                self.clamp(objective + super::normalised(here - objective) * (SPOT_AT * sight(t)));
+            let goes = |m: Vec2| to(m) < sight(t) || (m - look).length() < 100.0;
+            if (sees && u.move_target.is_none()) || u.move_target.is_some_and(goes) {
                 stay.push(u.info.handle);
             } else if nearest.is_none_or(|n| to(here) < n.0) {
-                let at = objective + super::normalised(here - objective) * from;
-                nearest = Some((to(here), u.info.handle, at));
+                nearest = Some((to(here), u.info.handle, look));
             }
         }
         self.mark_busy(&stay);
@@ -256,10 +264,9 @@ impl Brain<'_> {
             && let Some((_, h, at)) = nearest
         {
             self.mark_busy(&[h]);
-            let target = self.clamp(at);
             self.push(CommandKind::Move {
                 units: vec![h],
-                target,
+                target: at,
             });
         }
         spotted
@@ -278,10 +285,15 @@ impl Brain<'_> {
         self.s.units.iter().filter(at_it).count() >= GUNS
     }
 
-    /// Whether an idle unit at a place waits for the artillery to do its
-    /// work.
-    pub(super) fn holds_line(&self, here: Vec2, objective: Vec2) -> bool {
-        ((here - objective).length() - LINE_M).abs() < LINE_DEPTH_M && !self.window(LINE_PERIOD)
+    /// Whether a place is on the line, where units wait for the artillery
+    /// to do its work.
+    pub(super) fn on_line(&self, p: Vec2, objective: Vec2, stage: Vec2) -> bool {
+        has_line(objective, stage) && ((p - objective).length() - LINE_M).abs() < LINE_DEPTH_M
+    }
+
+    /// Whether the units on the line go in.
+    pub(super) fn line_goes(&self) -> bool {
+        self.window(LINE_PERIOD)
     }
 }
 
@@ -406,7 +418,8 @@ mod tests {
     /// next window, and then all go in.
     #[test]
     fn the_line_goes_in_together() {
-        let line = MARK - Vec2::new(LINE_M + 60.0, 40.0);
+        // The rear ranks stand past 700 m.
+        let line = MARK - Vec2::new(LINE_M + 150.0, 40.0);
         let sent_in = |tick: u32, guns: usize| {
             let mut all = block(0, U::LIGHT_TANK, 24, line);
             all.extend(block(
@@ -428,6 +441,52 @@ mod tests {
         assert_eq!(sent_in(QUIET, 8), 0);
         assert_eq!(sent_in(9_000, 8), 24);
         assert_eq!(sent_in(QUIET, 0), 24);
+    }
+
+    /// Units on the line, or on their way to it, are no longer at the
+    /// staging point, so the next think does not send them on.
+    #[test]
+    fn units_sent_to_the_line_are_left_alone() {
+        let mut all = army(30);
+        all.extend(block(
+            0,
+            U::LIGHT_ARTILLERY,
+            8,
+            STAGE + Vec2::new(0.0, 150.0),
+        ));
+        all.push(structure(1, S::ENERGY_GENERATOR_T1, MARK));
+        all.push(unit(0, U::SCOUT, MARK - Vec2::new(400.0, 0.0)));
+        let mut s = view(QUIET, all);
+        for u in &mut s.units {
+            let to = match u.info.unit_type {
+                U::LIGHT_TANK => MARK - Vec2::new(LINE_M + 120.0, 0.0),
+                U::LIGHT_ARTILLERY => MARK,
+                _ => continue,
+            };
+            u.move_target = Some(to);
+        }
+        let mut b = Brain::new(&s).unwrap();
+        b.launch_assault(MARK, STAGE);
+        b.handle_idle(MARK, STAGE);
+        assert!(b.out.is_empty(), "{:?}", b.out);
+    }
+
+    /// With no room for a line, the whole army goes in at once.
+    #[test]
+    fn a_target_near_the_rally_point_gets_no_line() {
+        let stage = MARK - Vec2::new(400.0, 0.0);
+        let mut all = block(0, U::LIGHT_TANK, 30, stage);
+        all.extend(block(
+            0,
+            U::LIGHT_ARTILLERY,
+            8,
+            stage + Vec2::new(0.0, 150.0),
+        ));
+        all.push(structure(1, S::ENERGY_GENERATOR_T1, MARK));
+        let s = view(QUIET, all);
+        let mut b = Brain::new(&s).unwrap();
+        b.launch_assault(MARK, stage);
+        assert_eq!(sent(&b.out, MARK, 100.0), 38);
     }
 
     /// A scout that sees nothing of the target goes to look at it.
