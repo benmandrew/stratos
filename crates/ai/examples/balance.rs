@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p ai --example balance -- sweep [--seeds LIST]
 //! [--km K] [--minutes M] [--difficulty LIST] [--factions LIST] [--jobs N]
-//! [--no-stop] [--forecast] [--out DIR]`
+//! [--no-stop] [--forecast] [--both] [--verdict] [--out DIR]`
 //!
 //! - `--seeds LIST`: seeds to run, as numbers and inclusive ranges,
 //!   comma-separated, such as `1-12` or `10,14,24-26` (default 1-12).
@@ -14,7 +14,12 @@
 //! - `--factions LIST`: one of bastion, brood or lattice per player,
 //!   comma-separated; the last repeats (default bastion). The sweep ends
 //!   with the wins of each faction. A faction may do better from one
-//!   start than the other, so run a mixed pairing both ways round.
+//!   start than the other, so run a mixed pairing with `--both`.
+//! - `--both`: run each seed twice, the second time with the list of
+//!   factions reversed, one after the other in a single queue.
+//! - `--verdict`: for two factions, stop the sweep once the results show
+//!   that the pairing is outside 45 to 55% wins (`ai::balance::Verdict`).
+//!   A pairing close to even runs every seed.
 //! - `--jobs N`: matches at once, each on one thread (default: the
 //!   available cores).
 //! - `--no-stop`: run stalled matches on to their last minute. By
@@ -27,7 +32,9 @@
 //!   minute) and `results.csv` (how each match stopped) to DIR.
 //!
 //! Each match runs on one thread with its AI inline and no state hash, so
-//! a sweep keeps every core busy. Results do not depend on `--jobs`.
+//! a sweep keeps every core busy. Results do not depend on `--jobs`:
+//! `--verdict` reads them in the order of the queue, and drops the matches
+//! after the one that settled it.
 //!
 //! `cargo run --release -p ai --example balance -- scenarios [NAME...]`
 //! runs the standard set-piece fights of `ai::balance::scenario`, or the
@@ -38,10 +45,10 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ai::balance::{MINUTE, MatchSpec, Outcome, Stop, play_out};
+use ai::balance::{MINUTE, MatchSpec, Outcome, Stop, Verdict, play_out_until};
 use ai::{AiPlayer, Difficulty};
 use sim::Faction;
 
@@ -55,6 +62,8 @@ struct Sweep {
     jobs: usize,
     stop: bool,
     forecast: bool,
+    both: bool,
+    verdict: bool,
     out: Option<PathBuf>,
 }
 
@@ -68,6 +77,8 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
         jobs: std::thread::available_parallelism().map_or(4, |n| n.get()),
         stop: true,
         forecast: false,
+        both: false,
+        verdict: false,
         out: None,
     };
     while let Some(k) = it.next() {
@@ -98,6 +109,8 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
             }
             "--no-stop" => a.stop = false,
             "--forecast" => a.forecast = true,
+            "--both" => a.both = true,
+            "--verdict" => a.verdict = true,
             "--out" => a.out = Some(v()?.into()),
             _ => return Err(format!("unknown argument {k}")),
         }
@@ -114,6 +127,9 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
     a.factions = (0..a.difficulty.len())
         .map(|p| Faction::of_list(&a.factions, p))
         .collect();
+    if a.verdict && (a.factions.len() != 2 || a.factions[0] == a.factions[1]) {
+        return Err("--verdict needs two players of different factions".into());
+    }
     Ok(a)
 }
 
@@ -130,82 +146,160 @@ fn main() {
     }
 }
 
+/// One match of a sweep.
+struct Run {
+    seed: u64,
+    ais: Vec<AiPlayer>,
+    factions: Vec<Faction>,
+}
+
+/// A match that ran to its stop.
+struct Done {
+    /// Its place in the queue.
+    k: usize,
+    seed: u64,
+    factions: Vec<Faction>,
+    outcome: Outcome,
+    wall: Duration,
+}
+
+/// The matches of a sweep, in order. With `--both`, each seed is followed
+/// by the same seed with the players' places reversed.
+fn queue(a: &Sweep) -> Vec<Run> {
+    let run = |seed, swap: bool| {
+        let (mut difficulty, mut factions) = (a.difficulty.clone(), a.factions.clone());
+        if swap {
+            difficulty.reverse();
+            factions.reverse();
+        }
+        let ais = (0u8..)
+            .zip(difficulty)
+            .map(|(player, difficulty)| AiPlayer { player, difficulty })
+            .collect();
+        Run {
+            seed,
+            ais,
+            factions,
+        }
+    };
+    let orders: &[bool] = if a.both { &[false, true] } else { &[false] };
+    (a.seeds.iter())
+        .flat_map(|&seed| orders.iter().map(move |&swap| run(seed, swap)))
+        .collect()
+}
+
+/// The first match of the queue after which the results settle that
+/// `first` wins too many or too few, reading only the matches that every
+/// earlier match has joined, and what they settle. `done` is in order.
+fn settled(done: &[Done], first: Faction) -> Option<(usize, Verdict)> {
+    let (mut won, mut decided) = (0, 0);
+    for (k, d) in done.iter().enumerate() {
+        if d.k != k {
+            return None;
+        }
+        if let Stop::Result {
+            winner: Some(w), ..
+        } = d.outcome.stop
+        {
+            decided += 1;
+            won += u32::from(d.factions[usize::from(w)] == first);
+            let v = Verdict::of(won, decided);
+            if v != Verdict::Open {
+                return Some((k, v));
+            }
+        }
+    }
+    None
+}
+
 fn sweep(a: &Sweep) {
-    let ais: Vec<AiPlayer> = a
-        .difficulty
-        .iter()
-        .enumerate()
-        .map(|(p, &difficulty)| AiPlayer {
-            player: p as u8,
-            difficulty,
-        })
-        .collect();
     let names: Vec<_> = a
         .difficulty
         .iter()
         .zip(&a.factions)
         .map(|(d, f)| format!("{} {}", d.name(), f.name()))
         .collect();
+    let runs = queue(a);
+    let jobs = a.jobs.min(runs.len());
     println!(
-        "{} on a {} km map, {} seeds, up to {} minutes, {} at once",
+        "{} on a {} km map, {} seeds{}, up to {} minutes, {jobs} at once",
         names.join(" against "),
         a.km,
         a.seeds.len(),
+        if a.both { " in both orders" } else { "" },
         a.minutes,
-        a.jobs.min(a.seeds.len())
     );
     let next = AtomicUsize::new(0);
-    let done: Mutex<Vec<(u64, Outcome, Duration)>> = Mutex::new(Vec::new());
+    let cancel = AtomicBool::new(false);
+    let done: Mutex<Vec<Done>> = Mutex::new(Vec::new());
     let start = Instant::now();
     std::thread::scope(|scope| {
-        for _ in 0..a.jobs.min(a.seeds.len()) {
+        for _ in 0..jobs {
             scope.spawn(|| {
                 let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(1)
                     .build()
                     .expect("thread pool");
-                loop {
+                while !cancel.load(Ordering::Relaxed) {
                     let k = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(&seed) = a.seeds.get(k) else {
+                    let Some(run) = runs.get(k) else {
                         break;
                     };
                     let spec = MatchSpec {
-                        seed,
+                        seed: run.seed,
                         km: a.km,
-                        ais: ais.clone(),
-                        factions: a.factions.clone(),
+                        ais: run.ais.clone(),
+                        factions: run.factions.clone(),
                         minutes: a.minutes,
                         stop_stalls: a.stop,
                         forecast: a.forecast,
                     };
                     let t = Instant::now();
-                    let outcome = pool.install(|| play_out(&spec));
-                    let wall = t.elapsed();
-                    println!("  seed {seed:3}: {} in {wall:.1?}", describe(&outcome.stop));
-                    done.lock().expect("results").push((seed, outcome, wall));
+                    let Some(outcome) = pool.install(|| play_out_until(&spec, &cancel)) else {
+                        break;
+                    };
+                    let d = Done {
+                        k,
+                        seed: run.seed,
+                        factions: run.factions.clone(),
+                        outcome,
+                        wall: t.elapsed(),
+                    };
+                    println!("  {}", row(&d));
+                    let mut done = done.lock().expect("results");
+                    let at = done.partition_point(|x| x.k < k);
+                    done.insert(at, d);
+                    if a.verdict && settled(&done, a.factions[0]).is_some() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
                 }
             });
         }
     });
     let mut done = done.into_inner().expect("results");
-    done.sort_by_key(|d| d.0);
+    let verdict = (a.verdict).then(|| settled(&done, a.factions[0]));
+    if let Some(Some((k, _))) = verdict {
+        done.truncate(k + 1);
+    }
     println!("\nseed  {:48}  wall", "stop");
-    for (seed, o, wall) in &done {
-        println!("{seed:4}  {:48}  {wall:5.1?}", describe(&o.stop));
+    for d in &done {
+        println!("{}", row(d));
     }
     let ended = done
         .iter()
-        .filter(|d| matches!(d.1.stop, Stop::Result { .. }))
+        .filter(|d| matches!(d.outcome.stop, Stop::Result { .. }))
         .count();
     let forecast = done
         .iter()
-        .filter(|d| matches!(d.1.stop, Stop::Collapsed { .. }) && d.1.stop.ends_by(a.minutes))
+        .filter(|d| {
+            matches!(d.outcome.stop, Stop::Collapsed { .. }) && d.outcome.stop.ends_by(a.minutes)
+        })
         .count();
     let minutes: f32 = done
         .iter()
-        .map(|d| d.1.samples.last().map_or(0, |s| s.tick) as f32 / MINUTE as f32)
+        .map(|d| d.outcome.samples.last().map_or(0, |s| s.tick) as f32 / MINUTE as f32)
         .sum();
-    let cpu: Duration = done.iter().map(|d| d.2).sum();
+    let cpu: Duration = done.iter().map(|d| d.wall).sum();
     println!(
         "{ended} of {} ended within {} minutes, and {forecast} more are forecast to; \
          {minutes:.0} game minutes run, {:.1?} in all, {cpu:.1?} of match time",
@@ -214,19 +308,29 @@ fn sweep(a: &Sweep) {
         start.elapsed()
     );
     print_wins(&a.factions, &done);
+    if let Some(v) = verdict {
+        let name = a.factions[0].name();
+        match v {
+            Some((k, Verdict::Over)) => {
+                println!("verdict: {name} wins too many, settled by match {}", k + 1);
+            }
+            Some((k, _)) => println!("verdict: {name} wins too few, settled by match {}", k + 1),
+            None => println!("verdict: open; not shown to be outside 45 to 55%"),
+        }
+    }
     if let Some(dir) = &a.out {
-        write_csv(dir, &a.factions, &done).unwrap_or_else(|e| eprintln!("{}: {e}", dir.display()));
+        write_csv(dir, &done).unwrap_or_else(|e| eprintln!("{}: {e}", dir.display()));
     }
 }
 
 /// Prints each faction's wins: matches won and, with `--forecast`,
 /// matches it is forecast to win, of those with a winner.
-fn print_wins(factions: &[Faction], done: &[(u64, Outcome, Duration)]) {
-    let of = |p: u8| factions[usize::from(p)];
+fn print_wins(factions: &[Faction], done: &[Done]) {
     for f in Faction::ALL.into_iter().filter(|f| factions.contains(f)) {
         let (mut won, mut decided, mut leads, mut collapsed) = (0, 0, 0, 0);
-        for (_, o, _) in done {
-            match o.stop {
+        for d in done {
+            let of = |p: u8| d.factions[usize::from(p)];
+            match d.outcome.stop {
                 Stop::Result {
                     winner: Some(w), ..
                 } => {
@@ -245,6 +349,19 @@ fn print_wins(factions: &[Faction], done: &[(u64, Outcome, Duration)]) {
             f.name()
         );
     }
+}
+
+/// A match as one line: its seed, factions if they differ, stop and time.
+fn row(d: &Done) -> String {
+    let mut stop = describe(&d.outcome.stop);
+    if let Stop::Result {
+        winner: Some(w), ..
+    } = d.outcome.stop
+        && d.factions.iter().any(|f| *f != d.factions[0])
+    {
+        stop = format!("{stop}, {}", d.factions[usize::from(w)].name());
+    }
+    format!("{:4}  {stop:48}  {:5.1?}", d.seed, d.wall)
 }
 
 fn describe(stop: &Stop) -> String {
@@ -266,25 +383,25 @@ fn describe(stop: &Stop) -> String {
     }
 }
 
-fn write_csv(
-    dir: &std::path::Path,
-    factions: &[Faction],
-    done: &[(u64, Outcome, Duration)],
-) -> std::io::Result<()> {
-    let names: Vec<_> = factions.iter().map(|f| f.name()).collect();
-    let names = names.join(" ");
+fn write_csv(dir: &std::path::Path, done: &[Done]) -> std::io::Result<()> {
+    let names = |d: &Done| {
+        let names: Vec<_> = d.factions.iter().map(|f| f.name()).collect();
+        names.join(" ")
+    };
     std::fs::create_dir_all(dir)?;
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("series.csv"))?);
     writeln!(
         f,
-        "seed,minute,player,standing,army,base,mass_income,army_lost,base_lost,threat,commander"
+        "seed,minute,player,standing,army,base,mass_income,army_lost,base_lost,threat,commander,\
+         factions"
     )?;
-    for (seed, o, _) in done {
-        for s in &o.samples {
+    for d in done {
+        for s in &d.outcome.samples {
             for (p, x) in s.players.iter().enumerate() {
                 writeln!(
                     f,
-                    "{seed},{},{p},{},{:.0},{:.0},{:.2},{:.0},{:.0},{:.0},{:.3}",
+                    "{},{},{p},{},{:.0},{:.0},{:.2},{:.0},{:.0},{:.0},{:.3},{}",
+                    d.seed,
                     s.minute(),
                     u8::from(x.standing),
                     x.army,
@@ -293,14 +410,16 @@ fn write_csv(
                     x.army_lost,
                     x.base_lost,
                     x.threat,
-                    x.commander
+                    x.commander,
+                    names(d)
                 )?;
             }
         }
     }
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("results.csv"))?);
     writeln!(f, "seed,stop,winner,tick,wall_s,factions")?;
-    for (seed, o, wall) in done {
+    for d in done {
+        let o = &d.outcome;
         let (kind, winner, tick) = match o.stop {
             Stop::Result { winner, tick } => ("result", winner.map(i32::from).unwrap_or(-1), tick),
             Stop::Stalled { tick } => ("stalled", -1, tick),
@@ -309,8 +428,10 @@ fn write_csv(
         };
         writeln!(
             f,
-            "{seed},{kind},{winner},{tick},{:.1},{names}",
-            wall.as_secs_f32()
+            "{},{kind},{winner},{tick},{:.1},{}",
+            d.seed,
+            d.wall.as_secs_f32(),
+            names(d)
         )?;
     }
     Ok(())

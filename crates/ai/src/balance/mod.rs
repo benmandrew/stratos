@@ -10,6 +10,7 @@
 pub mod scenario;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sim::{EntityId, Faction, MapSpec, Sim, generate_skirmish_map};
 
@@ -273,6 +274,12 @@ pub fn skirmish(
 /// pool, without the state hash, until it has a result, stalls or
 /// collapses (if asked) or reaches its last minute.
 pub fn play_out(spec: &MatchSpec) -> Outcome {
+    play_out_until(spec, &AtomicBool::new(false)).expect("not cancelled")
+}
+
+/// [`play_out`], given up with `None` within a game minute of `cancel`
+/// being set.
+pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> {
     let players = spec.ais.len();
     let (mut sim, mut driver) = skirmish(spec.seed, spec.km, players, &spec.ais, Threads::Inline);
     sim.set_factions(players, &spec.factions);
@@ -294,6 +301,9 @@ pub fn play_out(spec: &MatchSpec) -> Outcome {
         if !sim.current_tick().is_multiple_of(MINUTE) {
             continue;
         }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let tick = sim.current_tick();
         if spec.forecast
             && let Some(leader) = collapsed(&tracker.samples)
@@ -304,9 +314,54 @@ pub fn play_out(spec: &MatchSpec) -> Outcome {
             break Stop::Stalled { tick };
         }
     };
-    Outcome {
+    Some(Outcome {
         stop,
         samples: tracker.samples,
+    })
+}
+
+/// The share of decided matches that each side of a pairing should win.
+pub const FAIR_SHARE: std::ops::RangeInclusive<f64> = 0.45..=0.55;
+/// How often [`Verdict::of`] may call a fair pairing unfair, however many
+/// times a sweep asks.
+pub const VERDICT_ERROR: f64 = 0.05;
+
+/// What the matches decided so far say about a pairing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The first side wins more than [`FAIR_SHARE`].
+    Over,
+    /// The first side wins less than [`FAIR_SHARE`].
+    Under,
+    /// Neither is shown yet.
+    Open,
+}
+
+impl Verdict {
+    /// The verdict after the first side won `won` of `decided` matches.
+    ///
+    /// It weighs the results under a win chance at the near end of the
+    /// fair range against a chance spread evenly over 0 to 1. Under a fair
+    /// chance that ratio passes 1 / [`VERDICT_ERROR`] at any point of a
+    /// sweep with at most that probability (Ville's inequality), so a
+    /// sweep may ask after every match and stop at the first answer.
+    pub fn of(won: u32, decided: u32) -> Verdict {
+        let lost = decided - won;
+        // The logarithm of won! lost! / (decided + 1)!, the chance of this
+        // run of results when every win chance is as likely.
+        let ln_fact = |n: u32| (2..=n).map(|k| f64::from(k).ln()).sum::<f64>();
+        let even = ln_fact(won) + ln_fact(lost) - ln_fact(decided + 1);
+        let against = |p: f64| even - f64::from(won) * p.ln() - f64::from(lost) * (1.0 - p).ln();
+        let shown = -VERDICT_ERROR.ln();
+        let share = f64::from(won) / f64::from(decided.max(1));
+        let (lo, hi) = (*FAIR_SHARE.start(), *FAIR_SHARE.end());
+        if share > hi && against(hi) >= shown {
+            Verdict::Over
+        } else if share < lo && against(lo) >= shown {
+            Verdict::Under
+        } else {
+            Verdict::Open
+        }
     }
 }
 
@@ -388,4 +443,49 @@ pub fn collapsed(samples: &[Sample]) -> Option<u8> {
         })
         .then_some(leader)
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdicts_need_enough_matches() {
+        assert_eq!(Verdict::of(0, 0), Verdict::Open);
+        assert_eq!(Verdict::of(3, 3), Verdict::Open);
+        assert_eq!(Verdict::of(9, 9), Verdict::Over);
+        assert_eq!(Verdict::of(0, 9), Verdict::Under);
+        assert_eq!(Verdict::of(34, 36), Verdict::Over);
+        assert_eq!(Verdict::of(18, 32), Verdict::Open);
+        assert_eq!(Verdict::of(500, 1_000), Verdict::Open);
+    }
+
+    /// Asks after every match of 2,000 made-up sweeps of 100 matches.
+    fn called(share: f64) -> [u32; 2] {
+        let mut calls = [0; 2];
+        for sweep in 0..2_000u64 {
+            let mut won = 0;
+            for n in 1..=100u32 {
+                let r = sim::rng::rand_u64(sweep, n, 1, 0) as f64 / u64::MAX as f64;
+                won += u32::from(r < share);
+                match Verdict::of(won, n) {
+                    Verdict::Over => calls[0] += 1,
+                    Verdict::Under => calls[1] += 1,
+                    Verdict::Open => continue,
+                }
+                break;
+            }
+        }
+        calls
+    }
+
+    #[test]
+    fn fair_pairings_are_rarely_called_unfair() {
+        // At the edge of the fair range, at most 5% of 2,000 on that side.
+        assert!(called(0.55)[0] <= 100, "{:?}", called(0.55));
+        let [over, under] = called(0.5);
+        assert!(over + under <= 100, "{over} over, {under} under");
+        // A pairing that is far off is nearly always caught.
+        assert!(called(0.85)[0] >= 1_950, "{:?}", called(0.85));
+    }
 }
