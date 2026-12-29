@@ -56,23 +56,36 @@ impl MapData {
     /// which they can walk to `with`. `None` if there is no such cell.
     pub fn landing(&self, p: Vec2, with: Vec2) -> Option<Vec2> {
         const CLASS: u8 = 2;
-        let nav = &self.terrain;
-        let open = |q: Vec2| {
-            let cell = nav.cell_at(self.heightmap.clamp(q));
-            if nav.passable(cell, CLASS) {
-                Some(cell)
-            } else {
-                nav.nearest_passable(cell, CLASS, LANDING_SEARCH)
-            }
+        let cell = self.open_cell(p, CLASS)?;
+        (self.joined(p, with, CLASS)).then(|| self.terrain.cell_centre(cell))
+    }
+
+    /// Whether land units of clearance `class` can walk between the
+    /// points, or the open cells nearest them, by the terrain.
+    pub fn joined(&self, a: Vec2, b: Vec2, class: u8) -> bool {
+        let component = |p: Vec2| {
+            let cell = self.open_cell(p, class)?;
+            self.terrain.component(cell, class)
         };
-        let cell = open(p)?;
-        let anchor = open(with)?;
-        let component = nav.component(cell, CLASS)?;
-        (nav.component(anchor, CLASS) == Some(component)).then(|| nav.cell_centre(cell))
+        let from = component(a);
+        from.is_some() && from == component(b)
+    }
+
+    /// The cell nearest `p`, within [`LANDING_SEARCH`] cells, where land
+    /// units of clearance `class` can stand by the terrain.
+    fn open_cell(&self, p: Vec2, class: u8) -> Option<u32> {
+        let nav = &self.terrain;
+        let cell = nav.cell_at(self.heightmap.clamp(p));
+        if nav.passable(cell, class) {
+            Some(cell)
+        } else {
+            nav.nearest_passable(cell, class, LANDING_SEARCH)
+        }
     }
 }
 
-/// Cells searched round a point for [`MapData::landing`].
+/// Cells searched round a point for [`MapData::landing`] and
+/// [`MapData::joined`].
 pub const LANDING_SEARCH: u32 = 8;
 
 /// One AI player's knowledge of the match at one tick. See the module

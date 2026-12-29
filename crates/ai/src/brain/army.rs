@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use sim::rng::unit_f32;
 use sim::{
-    CommandKind, Layer, OrderInfo, OwnUnitInfo, StructureKind, Target, UnitHandle, UnitTypeId as U,
-    Vec2,
+    CommandKind, EXPERIMENTAL_TIER, Layer, OrderInfo, OwnUnitInfo, StructureKind, Target,
+    UnitHandle, UnitTypeId as U, Vec2,
 };
 
 use super::economy::is_anti_air;
@@ -83,6 +83,12 @@ pub(super) fn role(t: U) -> Role {
         _ if d.layer == Layer::Air => Role::Strike,
         _ => Role::Land,
     }
+}
+
+/// Whether a type is a tier 4 unit. They walk at half the pace of the
+/// slowest others, so they get groups of their own.
+fn experimental(t: U) -> bool {
+    t.def().tier == EXPERIMENTAL_TIER
 }
 
 /// Minimum units waiting at the rally point for a land wave to leave.
@@ -257,8 +263,21 @@ impl Brain<'_> {
             .collect();
         if !units.is_empty() {
             self.mark_busy(&units);
-            self.push(CommandKind::Attack { units, target });
+            for units in self.by_pace(units) {
+                self.push(CommandKind::Attack { units, target });
+            }
         }
+    }
+
+    /// Splits units into tier 4 units and the rest, leaving out an empty
+    /// part, so that the first do not slow the second.
+    fn by_pace(&self, units: Vec<UnitHandle>) -> Vec<Vec<UnitHandle>> {
+        let giants: Vec<UnitHandle> = (self.s.units.iter())
+            .filter(|u| experimental(u.info.unit_type))
+            .map(|u| u.info.handle)
+            .collect();
+        let (slow, rest): (Vec<_>, Vec<_>) = units.into_iter().partition(|h| giants.contains(h));
+        [rest, slow].into_iter().filter(|v| !v.is_empty()).collect()
     }
 
     /// Units waiting at home answer a threat to the base.
@@ -279,7 +298,9 @@ impl Brain<'_> {
         if !units.is_empty() {
             self.mark_busy(&units);
             let target = self.clamp(at);
-            self.push(CommandKind::AttackMove { units, target });
+            for units in self.by_pace(units) {
+                self.push(CommandKind::AttackMove { units, target });
+            }
         }
     }
 
@@ -295,7 +316,9 @@ impl Brain<'_> {
     /// Idle land units: from the base to the rally point; in the field on
     /// to the staging point, or past it to the objective, or round the
     /// objective once there. Units at the rally point wait for a wave, and
-    /// units at the staging point for the assault.
+    /// units at the staging point for the assault. A tier 4 unit is slow, so
+    /// it does not wait for a wave: it sets out for the staging point at
+    /// once, and goes in with the assault.
     fn handle_idle(&mut self, objective: Vec2, stage: Vec2) {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         enum Errand {
@@ -306,16 +329,19 @@ impl Brain<'_> {
         }
         let cols = (self.extent.x / BATCH_CELL_M) as u32 + 1;
         let staged = (stage - objective).length();
-        let mut batches: BTreeMap<(Errand, u32), Vec<UnitHandle>> = BTreeMap::new();
+        let mut batches: BTreeMap<(Errand, u32, bool), Vec<UnitHandle>> = BTreeMap::new();
         for u in self.free_units() {
             if role(u.info.unit_type) != Role::Land || !idle(u) {
                 continue;
             }
             let here = u.info.pos.xy();
             let to_objective = (here - objective).length();
-            let errand = if (here - self.rally).length() < RALLY_RADIUS_M
-                || (here - stage).length() < STAGE_RADIUS_M
-            {
+            let giant = experimental(u.info.unit_type);
+            let errand = if (here - stage).length() < STAGE_RADIUS_M {
+                continue;
+            } else if giant && (here - self.base).length() < BASE_RADIUS_M {
+                Errand::Stage
+            } else if (here - self.rally).length() < RALLY_RADIUS_M && !giant {
                 continue;
             } else if (here - self.base).length() < BASE_RADIUS_M {
                 Errand::Rally
@@ -329,11 +355,11 @@ impl Brain<'_> {
             let c = (here / BATCH_CELL_M).clamp(Vec2::ZERO, Vec2::new(1e6, 1e6));
             let cell = c.y as u32 * cols + c.x as u32;
             batches
-                .entry((errand, cell))
+                .entry((errand, cell, giant))
                 .or_default()
                 .push(u.info.handle);
         }
-        for ((errand, cell), units) in batches {
+        for ((errand, cell, _), units) in batches {
             let key = (errand as u64) << 32 | u64::from(cell);
             let target = match errand {
                 Errand::Rally => self.rally + self.disc(key, stream::RALLY) * RALLY_SPREAD_M,
@@ -366,6 +392,7 @@ impl Brain<'_> {
         let mut out = 0;
         let mut fast = Vec::new();
         let mut slow = Vec::new();
+        let mut giants = Vec::new();
         for u in self.free_units() {
             if role(u.info.unit_type) != Role::Land {
                 continue;
@@ -377,20 +404,22 @@ impl Brain<'_> {
             }
             out += 1;
             if staged {
-                if u.info.unit_type.def().max_speed >= FAST_SPEED {
+                if experimental(u.info.unit_type) {
+                    giants.push(u.info.handle);
+                } else if u.info.unit_type.def().max_speed >= FAST_SPEED {
                     fast.push(u.info.handle);
                 } else {
                     slow.push(u.info.handle);
                 }
             }
         }
-        let n = fast.len() + slow.len();
+        let n = fast.len() + slow.len() + giants.len();
         let gathered = n >= wave_min(self.tick) && n as f32 >= STAGE_SHARE * out as f32;
         if n == 0 || !(gathered || self.window(STAGE_PERIOD)) {
             return;
         }
         let target = self.clamp(objective + self.disc(1, stream::JITTER) * 80.0);
-        for units in [fast, slow] {
+        for units in [fast, slow, giants] {
             if !units.is_empty() {
                 self.push(CommandKind::AttackMove { units, target });
             }
@@ -439,9 +468,12 @@ impl Brain<'_> {
         // not hold back the rest.
         let mut fast = Vec::new();
         let mut slow = Vec::new();
+        let mut giants = Vec::new();
         for u in &reserve {
             if unit_f32(self.rand(u.info.id.0, stream::JOIN)) < WAVE_JOIN_CHANCE {
-                if u.info.unit_type.def().max_speed >= FAST_SPEED {
+                if experimental(u.info.unit_type) {
+                    giants.push(u.info.handle);
+                } else if u.info.unit_type.def().max_speed >= FAST_SPEED {
                     fast.push(u.info.handle);
                 } else {
                     slow.push(u.info.handle);
@@ -449,7 +481,7 @@ impl Brain<'_> {
             }
         }
         let target = self.clamp(stage + self.disc(0, stream::JITTER) * STAGE_SPREAD_M);
-        for units in [fast, slow] {
+        for units in [fast, slow, giants] {
             if !units.is_empty() {
                 self.push(CommandKind::AttackMove { units, target });
             }

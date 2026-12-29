@@ -109,6 +109,24 @@ const SURPLUS_GUNS: usize = 6;
 /// Spare mass: this share of the store, at this income or more.
 const SURPLUS_STORE: f32 = 0.8;
 const SURPLUS_INCOME: f32 = 60.0;
+/// Tier 4 units are built one at a time, from this mass and energy income
+/// on, while the stores are this full or the army is at the unit cap. At
+/// the cap nothing else can spend the income, and a tier 4 unit is worth
+/// some thirty others for one place.
+const ASSEMBLY_INCOME: (f32, f32) = (60.0, 600.0);
+const ASSEMBLY_STORE: (f32, f32) = (0.8, 0.5);
+/// Within this many units of the cap, the army counts as at the cap:
+/// production stops 20 short of it.
+const NEAR_CAP: u32 = 60;
+/// A T3 engineer on a tier 4 site draws 40 mass/s. One works on it, and
+/// one more for each this much mass income; below the cap, as many again
+/// need three times the income, so that the site takes no more than about
+/// a third of it.
+const ASSEMBLY_HELPER_INCOME: f32 = 40.0;
+/// Below the cap, the site rests while either store is under this share.
+const ASSEMBLY_REST: f32 = 0.2;
+/// Cells kept clear round a tier 4 site, so that the unit can walk off.
+const ASSEMBLY_LANE_CELLS: u32 = 5;
 /// Extractors are built on deposits this far from the base, from each
 /// tick on.
 const EXPANSION: [(f32, u32); 4] = [
@@ -295,6 +313,8 @@ impl Brain<'_> {
             // Shields over the factories and the base's core.
             StructureKind::Shield => (self.base + forward * 60.0, 70.0),
             StructureKind::Artillery => (self.base - forward * 320.0, 90.0),
+            // In front of the turrets, on the way to the enemy.
+            StructureKind::Assembly => (self.base + forward * 600.0, 100.0),
             _ => (self.base - forward * 150.0, (def.size_m() + 20.0).max(30.0)),
         };
         const REACH: i32 = 8;
@@ -305,8 +325,47 @@ impl Brain<'_> {
         offsets.into_iter().find_map(|(i, j)| {
             let pos = anchor + Vec2::new(i as f32, j as f32) * spacing;
             let fp = map.site(t, pos)?;
-            self.clear(&fp).then_some((pos, fp))
+            let free = match def.assembles {
+                Some(unit) => self.can_leave(unit, &fp),
+                None => self.clear(&fp),
+            };
+            free.then_some((pos, fp))
         })
+    }
+
+    /// Whether a tier 4 unit built on `fp` can walk to the enemy base: the
+    /// ground round the site is clear of structures, and the terrain has a
+    /// way through for its size.
+    fn can_leave(&self, unit: U, fp: &Footprint) -> bool {
+        let lane = ASSEMBLY_LANE_CELLS;
+        let (x0, y0) = (fp.x0.saturating_sub(lane), fp.y0.saturating_sub(lane));
+        let wide = Footprint {
+            x0,
+            y0,
+            w: fp.x0 + fp.w + lane - x0,
+            h: fp.y0 + fp.h + lane - y0,
+        };
+        if !self.clear(&wide) {
+            return false;
+        }
+        let class = unit.def().clearance;
+        (self.s.map).joined(fp.centre(), self.enemy_base, class)
+    }
+
+    /// Whether the army is as large as the unit cap lets it grow.
+    fn at_cap(&self) -> bool {
+        self.s.economy.units + NEAR_CAP >= UNIT_CAP
+    }
+
+    /// The most engineers to put on a tier 4 site now.
+    fn assembly_crew(&self) -> usize {
+        let e = &self.s.economy;
+        let per = ASSEMBLY_HELPER_INCOME * if self.at_cap() { 1.0 } else { 3.0 };
+        let low = |have: f32, cap: f32| have < ASSEMBLY_REST * cap;
+        if !self.at_cap() && (low(e.mass, e.mass_capacity) || low(e.energy, e.energy_capacity)) {
+            return 0;
+        }
+        1 + (e.mass_income / per) as usize
     }
 
     /// Whether known enemy combat units or armed structures stand near a
@@ -670,9 +729,24 @@ impl Brain<'_> {
             }
         };
         let lands = self.count_kind(StructureKind::LandFactory);
+        // A tier 4 site takes only the engineers the economy can feed.
+        // Those over that number leave it, as when the stores run low.
+        let crew = self.assembly_crew();
+        let is_assembly = |j: usize| st[j].info.stype.def().assembles.is_some();
         for i in engineers {
             let u = &s.units[i];
             if self.is_busy(u.info.handle) {
+                continue;
+            }
+            if let Active::Build(h) = u.active
+                && let Some(entry) =
+                    (sites.iter_mut()).find(|e| is_assembly(e.0) && st[e.0].info.handle == h)
+                && entry.1 > crew
+            {
+                entry.1 -= 1;
+                self.push(CommandKind::Stop {
+                    units: vec![u.info.handle],
+                });
                 continue;
             }
             let here = u.info.pos.xy();
@@ -726,7 +800,14 @@ impl Brain<'_> {
                 .filter(|(j, n)| {
                     // Large sites take several helpers; abandoned ones one.
                     let cells = st[*j].info.stype.def().cells as usize;
-                    (*n == 0 || (cells >= 3 && *n < 1 + cells / 2))
+                    let most = if is_assembly(*j) {
+                        crew
+                    } else if cells >= 3 {
+                        1 + cells / 2
+                    } else {
+                        1
+                    };
+                    *n < most
                         && home(st[*j].info.footprint.centre())
                         && afford(st[*j].info.stype)
                         && (commander || (st[*j].info.footprint.centre() - here).length() < 2_500.0)
@@ -775,7 +856,7 @@ impl Brain<'_> {
                 }
                 continue;
             }
-            if let Some(job) = self.spare_job(here, &sites) {
+            if let Some(job) = self.spare_job(here, &sites, crew) {
                 match job {
                     Spare::Repair(h) | Spare::Help(h) => {
                         if let Spare::Help(h) = job
@@ -815,10 +896,11 @@ impl Brain<'_> {
 
     /// Work for an engineer at `here` with nothing to build: the nearest
     /// damaged structure to repair; else the nearest site to help at,
-    /// however many already work there; else the nearest wreck to
+    /// however many already work there, but only `crew` at a tier 4
+    /// site; else the nearest wreck to
     /// reclaim near the base. Each is within reach and away from armed
     /// enemies in vision.
-    fn spare_job(&self, here: Vec2, sites: &[(usize, usize)]) -> Option<Spare> {
+    fn spare_job(&self, here: Vec2, sites: &[(usize, usize)], crew: usize) -> Option<Spare> {
         let s = self.s;
         let st = &s.structures;
         let safe = |p: Vec2| {
@@ -850,6 +932,7 @@ impl Brain<'_> {
         }
         let site = sites
             .iter()
+            .filter(|&&(j, n)| st[j].info.stype.def().assembles.is_none() || n < crew)
             .map(|&(j, _)| &st[j])
             .filter(|x| near(x.info.footprint.centre()))
             .min_by(closer);
@@ -956,6 +1039,18 @@ impl Brain<'_> {
                 && e.energy < ENERGY_FULL * e.energy_capacity);
         if ((short && low_power) || energy < need)
             && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        // A tier 4 unit, once the stores overflow or the unit cap stops
+        // everything else that could spend the income.
+        let stores = e.mass >= ASSEMBLY_STORE.0 * e.mass_capacity
+            && e.energy >= ASSEMBLY_STORE.1 * e.energy_capacity;
+        if (stores || self.at_cap())
+            && e.mass_income >= ASSEMBLY_INCOME.0
+            && e.energy_income >= ASSEMBLY_INCOME.1
+            && self.count_kind(StructureKind::Assembly) == 0
+            && let Some(b) = try_build(S::SIEGE_WALKER_SITE)
         {
             return Some(b);
         }

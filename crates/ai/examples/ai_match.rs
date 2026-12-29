@@ -570,10 +570,15 @@ fn print_report(sim: &Sim, players: usize) {
         let air = (0..units.len())
             .filter(|&i| units.owners()[i] == p && units.types()[i].def().layer == Layer::Air)
             .count();
+        let giants = (0..units.len())
+            .filter(|&i| {
+                units.owners()[i] == p && units.types()[i].def().tier == sim::EXPERIMENTAL_TIER
+            })
+            .count();
         println!(
             "  p{}{}: T{tier} {factories} factories, {} units ({air} air), {} structures, \
              mass +{:.0}/s ({:.0}/{:.0}), energy +{:.0}/s ({:.0}/{:.0}), eff {:.2}, \
-             {shields} shields, {guns} guns",
+             {shields} shields, {guns} guns, {giants} tier 4",
             p + 1,
             if sim.match_state().is_defeated(p) {
                 " DEFEATED"

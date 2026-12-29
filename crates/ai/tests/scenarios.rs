@@ -37,6 +37,7 @@ fn higher_tiers_beat_equal_mass_of_lower() {
         "t2-vs-t1",
         "t3-vs-t1",
         "t3-vs-t2",
+        "t4-vs-t3",
     ] {
         let r = fight(name);
         assert!(r.left()[1] < 0.05, "{name}: the defender is all but gone");
@@ -57,6 +58,21 @@ fn a_massed_wave_trades_better_than_a_strung_out_one() {
         massed.exchange(),
         strung.exchange()
     );
+}
+
+/// A siege walker takes a line of turrets held by T3 units, on which the
+/// same mass of assault walkers breaks: it outranges the turrets, and its
+/// shield and hull take the artillery's fire.
+#[test]
+fn siege_walker_breaks_a_fortified_line() {
+    let siege = fight("line-siege-walker");
+    let tanks = fight("line-assault-walkers");
+    let [a, b] = [siege.mass[0], tanks.mass[0]];
+    assert!((a / b - 1.0).abs() < 0.05, "{a} against {b}");
+    assert!(siege.left()[0] > 0.0, "the siege walker falls");
+    assert!(siege.left()[1] < 0.2, "the line holds: {siege:?}");
+    assert!(tanks.left()[1] > 0.5, "the line breaks: {tanks:?}");
+    assert!(siege.exchange() > 2.0 * tanks.exchange());
 }
 
 /// Every fight is deterministic.

@@ -53,6 +53,15 @@ pub enum Formation {
     Column { length: f32 },
 }
 
+/// Where the defending structures stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Layout {
+    /// In a ring 60 m round the defence point.
+    Ring,
+    /// In a straight line across the attackers' way, this far apart.
+    Line { spacing: f32 },
+}
+
 #[derive(Clone, Debug)]
 pub struct Scenario {
     pub name: &'static str,
@@ -61,6 +70,7 @@ pub struct Scenario {
     pub attacker: Force,
     pub formation: Formation,
     pub defender: Force,
+    pub layout: Layout,
     /// Distance from the front of the attackers to the defence point.
     pub gap: f32,
     /// Send the defenders' units to meet the attackers, for a field
@@ -133,12 +143,20 @@ pub fn run(s: &Scenario) -> Report {
     for (&t, &pos) in attackers.iter().zip(&at) {
         issue(&mut sim, 0, CommandKind::DebugSpawn { pos, unit_type: t });
     }
-    // Defending structures in a ring 60 m out, defending units in a
-    // block in front of them, toward the attackers.
+    // Defending structures in a ring 60 m out or a line, defending units
+    // in a block in front of them, toward the attackers.
     let structures = interleave(&s.defender.structures);
     for (k, &t) in structures.iter().enumerate() {
-        let a = std::f32::consts::TAU * k as f32 / structures.len() as f32;
-        let pos = DEFENCE + Vec2::new(libm::cosf(a), libm::sinf(a)) * 60.0;
+        let pos = match s.layout {
+            Layout::Ring => {
+                let a = std::f32::consts::TAU * k as f32 / structures.len() as f32;
+                DEFENCE + Vec2::new(libm::cosf(a), libm::sinf(a)) * 60.0
+            }
+            Layout::Line { spacing } => {
+                let middle = (structures.len() - 1) as f32 / 2.0;
+                DEFENCE + Vec2::new(0.0, (k as f32 - middle) * spacing)
+            }
+        };
         issue(
             &mut sim,
             1,
@@ -308,6 +326,7 @@ pub fn standard() -> Vec<Scenario> {
         attacker: a.clone(),
         formation: Formation::Block,
         defender: d.clone(),
+        layout: Layout::Ring,
         gap: 1_200.0,
         defenders_advance: true,
         minutes: 4,
@@ -315,6 +334,26 @@ pub fn standard() -> Vec<Scenario> {
     let only = |t: UnitTypeId, n: u32| Force {
         units: vec![(t, n)],
         structures: vec![],
+    };
+    // A line of turrets held by T3 units, against one experimental or the
+    // same mass of assault walkers.
+    let line = |name, question, attacker: Force| Scenario {
+        name,
+        question,
+        attacker,
+        formation: Formation::Block,
+        defender: Force {
+            units: vec![
+                (U::ASSAULT_WALKER, 8),
+                (U::HEAVY_ARTILLERY, 14),
+                (U::SNIPER, 6),
+            ],
+            structures: vec![(S::POINT_DEFENCE_T2, 26)],
+        },
+        layout: Layout::Line { spacing: 30.0 },
+        gap: 1_000.0,
+        defenders_advance: false,
+        minutes: 10,
     };
     vec![
         field(
@@ -359,6 +398,7 @@ pub fn standard() -> Vec<Scenario> {
             attacker: wave.clone(),
             formation: Formation::Block,
             defender: base.clone(),
+            layout: Layout::Ring,
             gap: 1_000.0,
             defenders_advance: false,
             minutes: 5,
@@ -369,10 +409,27 @@ pub fn standard() -> Vec<Scenario> {
             attacker: wave,
             formation: Formation::Column { length: 5_000.0 },
             defender: base,
+            layout: Layout::Ring,
             gap: 1_000.0,
             defenders_advance: false,
             minutes: 12,
         },
+        line(
+            "line-siege-walker",
+            "One siege walker against a fortified line: what does it trade?",
+            only(U::SIEGE_WALKER, 1),
+        ),
+        line(
+            "line-assault-walkers",
+            "The same mass of assault walkers against the same line: what do they trade?",
+            only(U::ASSAULT_WALKER, 33),
+        ),
+        field(
+            "t4-vs-t3",
+            "Does a siege walker beat an equal mass of assault walkers in the field?",
+            &only(U::SIEGE_WALKER, 1),
+            &only(U::ASSAULT_WALKER, 33),
+        ),
     ]
 }
 
