@@ -27,6 +27,13 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - The factions share roles, such as engineers, scouts and anti-air, with separate stats. Shields and long-range artillery structures are Bastion's alone.
 - All factions keep mass and energy, wrecks, intel, commanders and the unit cap.
 
+### Provisional rules: setup
+
+- The faction is part of the match setup and cannot change once the first tick has run. Every player is Bastion unless told otherwise.
+- An order to build, queue or upgrade to another faction's type is ignored, for people and AI players alike.
+- The commander is the same for every faction.
+- Until Brood and Lattice have rosters, they build Bastion's types and their AI players play as Bastion's do.
+
 ### Provisional rules: experimentals
 
 - Experimentals are tier 4, cost about 20,000 mass and 200,000 energy, and count as one unit toward the cap.
