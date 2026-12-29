@@ -11,6 +11,10 @@
 //!
 //! `gallery-factions` drives the sample models of the three factions
 //! round circles through the same path, tracks and legs moving.
+//!
+//! `gallery-effects` drives columns of tanks that fire as they go past
+//! burning wrecks, one of which blows up now and then: the marks a battle
+//! leaves on the field, without a battle.
 
 use std::sync::Arc;
 
@@ -39,6 +43,8 @@ pub enum GallerySet {
     Instanced,
     /// The factions' sample models, driving in circles.
     Factions,
+    /// What a battle leaves on the field: see [`crate::fx::field`].
+    Effects,
 }
 
 /// A 2 km flat map.
@@ -75,6 +81,7 @@ pub fn camera_distance(set: GallerySet) -> f32 {
         GallerySet::Structures(Some(_)) => 450.0,
         GallerySet::Instanced => 300.0,
         GallerySet::Factions => 210.0,
+        GallerySet::Effects => 220.0,
     }
 }
 
@@ -90,6 +97,11 @@ impl Plugin for GalleryPlugin {
         if self.0 == GallerySet::Factions {
             app.add_systems(Startup, factions::spawn)
                 .add_systems(FixedUpdate, factions::step);
+            return;
+        }
+        if self.0 == GallerySet::Effects {
+            app.add_systems(Startup, effects::spawn)
+                .add_systems(FixedUpdate, effects::step);
             return;
         }
         app.insert_resource(Set(self.0))
@@ -231,7 +243,7 @@ fn spawn(
                 );
             }
         }
-        GallerySet::Instanced | GallerySet::Factions => {}
+        GallerySet::Instanced | GallerySet::Factions | GallerySet::Effects => {}
     }
 }
 
@@ -564,6 +576,201 @@ mod factions {
             if let Some((k, pivot)) = u.turret {
                 draw(k, Instance::turret(body, pivot, 0.3, 0.3));
             }
+        }
+    }
+}
+
+/// The `gallery-effects` scene: two columns of tanks on ovals of their own, a
+/// row of burning wrecks between them, and a tall column of smoke over the
+/// largest.
+mod effects {
+    use super::*;
+    use crate::fx::Rng;
+    use crate::fx::field::{self, Column, Tracks};
+    use crate::fx::particles::Particles;
+    use crate::instancing::Attitude;
+    use crate::models::rig::{Motion, Rig};
+
+    /// Tanks in each column, and metres between them.
+    const TANKS: usize = 9;
+    const GAP_M: f32 = 16.0;
+    /// The columns drive circles of these radii, in metres.
+    const CIRCLES: [f32; 2] = [55.0, 85.0];
+    const SPEED: f32 = 9.0;
+    /// Ticks played before the first frame, so that marks and smoke stand.
+    const BEFORE: i32 = 420;
+    /// Ticks between a tank's shots, and between two blasts.
+    const RELOAD: i32 = 18;
+    const BLAST_EVERY: i32 = 25;
+
+    #[derive(Resource)]
+    pub struct Scene {
+        centre: Vec3,
+        tick: i32,
+        t: UnitTypeId,
+        body: usize,
+        turret: Option<(usize, Vec3)>,
+        wreck: usize,
+        rig: Option<Arc<Rig>>,
+        tracks: Tracks,
+        rng: Rng,
+        columns: Vec<Column>,
+    }
+
+    pub fn spawn(
+        mut commands: Commands,
+        game: Res<Game>,
+        models: Res<ModelAssets>,
+        time: Res<Time<Real>>,
+        mut batches: ResMut<InstanceBatches>,
+        mut fx: ResMut<Particles>,
+    ) {
+        let extent = game.sim.heightmap().extent();
+        let centre = Vec3::new(extent.x * 0.5, 0.0, -extent.y * 0.5);
+        let t = UnitTypeId::MAIN_BATTLE_TANK;
+        let m = &models.units[usize::from(t.0)];
+        let mut add = |b: Batch| {
+            batches.batches.push(b);
+            batches.batches.len() - 1
+        };
+        let live = BatchKind::Model { scorch: 0.0 };
+        let mut scene = Scene {
+            centre,
+            tick: -BEFORE,
+            t,
+            body: add(Batch::new(m.body.clone(), live).rigged(m.rig.clone())),
+            turret: m
+                .turret
+                .as_ref()
+                .map(|(mesh, pivot)| (add(Batch::new(mesh.clone(), live)), *pivot)),
+            wreck: add(Batch::new(
+                m.whole.clone(),
+                BatchKind::Model { scorch: 1.0 },
+            )),
+            rig: m.rig.clone(),
+            tracks: Tracks::default(),
+            rng: Rng(0x5eed),
+            columns: vec![Column::new(
+                centre + Vec3::new(-20.0, 0.0, -10.0),
+                16.0,
+                time.elapsed_secs() - BEFORE as f32 * 0.1,
+            )],
+        };
+        for _ in 0..BEFORE {
+            let now = time.elapsed_secs() + scene.tick as f32 * 0.1;
+            scene.play(&mut fx, now);
+        }
+        commands.insert_resource(scene);
+    }
+
+    impl Scene {
+        /// Position and heading of tank `k` of column `c` at `tick`.
+        fn place(&self, c: usize, k: usize, tick: i32) -> (Vec3, f32) {
+            let r = CIRCLES[c];
+            let a = (tick as f32 * 0.1 * SPEED - k as f32 * GAP_M) / r;
+            let p = self.centre + Vec3::new(a.cos(), 0.0, -a.sin()) * r;
+            (p, a + std::f32::consts::FRAC_PI_2)
+        }
+
+        fn wrecks(&self) -> impl Iterator<Item = Vec3> + use<> {
+            let c = self.centre;
+            (0..4).map(move |k| c + Vec3::new(k as f32 * 20.0 - 20.0, 0.0, k as f32 * 6.0 - 10.0))
+        }
+
+        /// One tick of the effects, at `now` seconds.
+        fn play(&mut self, fx: &mut Particles, now: f32) {
+            self.tick += 1;
+            let radius = self.t.def().radius;
+            let half = self.rig.as_ref().map_or(radius, |r| r.half) * 1.25;
+            self.tracks.begin();
+            for c in 0..CIRCLES.len() {
+                for k in 0..TANKS {
+                    let (p, h) = self.place(c, k, self.tick);
+                    let id = (c * TANKS + k) as u64;
+                    let mark = self.tracks.roll(id, p, half, |_| Vec3::Y, now);
+                    if let Some(mark) = mark {
+                        fx.tracks.push(mark);
+                    }
+                    if self.rng.f() < SPEED / 22.0 {
+                        let vel = Quat::from_rotation_y(h) * Vec3::X * SPEED;
+                        field::dust_puff(fx, &mut self.rng, now, p, vel, radius);
+                    }
+                }
+            }
+            self.tracks.end();
+            for w in self.wrecks() {
+                if self.rng.f() < 0.7 {
+                    field::flame(fx, &mut self.rng, now, w + Vec3::Y * 1.5, radius);
+                }
+            }
+            for c in &self.columns {
+                c.smoke(fx, &mut self.rng, now);
+            }
+            if self.tick % BLAST_EVERY == 0 {
+                let at = self.wrecks().last().unwrap_or(self.centre) + Vec3::Y * 2.0;
+                field::debris(fx, &mut self.rng, now, at, 9.0);
+            }
+        }
+    }
+
+    pub fn step(
+        mut scene: ResMut<Scene>,
+        time: Res<Time<Real>>,
+        mut batches: ResMut<InstanceBatches>,
+        mut fx: ResMut<Particles>,
+    ) {
+        let s = &mut *scene;
+        let before = s.tick;
+        s.play(&mut fx, time.elapsed_secs());
+        let turrets = s.turret.map(|t| t.0);
+        for k in [Some(s.body), turrets, Some(s.wreck)].into_iter().flatten() {
+            batches.batches[k].instances.clear();
+            batches.batches[k].casters.clear();
+            batches.batches[k].version += 1;
+        }
+        let mut draw = |k: usize, i: Instance| {
+            batches.batches[k].instances.push(i);
+            batches.batches[k].casters.both.push(i);
+        };
+        // The recoil of a gun and the rock of its hull, `n` ticks after it
+        // fired.
+        let kicked = |n: i32| {
+            let n = n.rem_euclid(RELOAD);
+            let pitch = 0.055 * (-0.45_f32).powi(n);
+            (0.5_f32.powi(n), if n < 5 { pitch } else { 0.0 })
+        };
+        for (c, r) in CIRCLES.into_iter().enumerate() {
+            for k in 0..TANKS {
+                let (p0, h0) = s.place(c, k, before);
+                let (p1, h1) = s.place(c, k, s.tick);
+                let n = s.tick + (k * 5) as i32;
+                let ((r0, a0), (r1, a1)) = (kicked(n - 1), kicked(n));
+                let level = |pitch| Attitude { roll: 0.0, pitch };
+                let body =
+                    Instance::body(p0, h0, p1, h1, COLOURS[c] as u32).tilted(level(a0), level(a1));
+                let hull = s.rig.as_ref().map_or(body, |rig| {
+                    // Wrapped, so that the distance stays exact.
+                    let gone = (before.rem_euclid(1_000)) as f32 * SPEED * 0.1;
+                    let m = Motion {
+                        left: gone,
+                        right: gone,
+                        phase: 0.0,
+                    };
+                    body.moving(m, m.step(rig, SPEED * 0.1, SPEED * 0.1 / r))
+                });
+                draw(s.body, hull);
+                if let Some((b, pivot)) = s.turret {
+                    let reach = 0.16 * s.t.def().radius;
+                    draw(
+                        b,
+                        Instance::turret(body, pivot, 0.0, 0.0).recoiled(r0 * reach, r1 * reach),
+                    );
+                }
+            }
+        }
+        for (k, w) in s.wrecks().enumerate() {
+            let yaw = 0.7 + 1.9 * k as f32;
+            draw(s.wreck, Instance::body(w, yaw, w, yaw, 0));
         }
     }
 }

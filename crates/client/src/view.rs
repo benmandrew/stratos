@@ -200,6 +200,12 @@ struct UnitDrawn {
     attitude_prev: Attitude,
     attitude: Attitude,
     vel: sim::Vec3,
+    /// How far its gun has recoiled, before and after the tick, from 0 to
+    /// 1, and how its hull rocks after it.
+    recoil_prev: f32,
+    recoil: f32,
+    rock_prev: Attitude,
+    rock: Attitude,
     /// Its tracks, wheels or legs before and after the tick.
     motion_prev: Motion,
     motion: Motion,
@@ -215,6 +221,29 @@ const HOVER_LEAN_MAX: f32 = 0.5;
 /// A hovering aircraft moves this share of the way to its new lean each
 /// tick, so that the jolts of its controller do not show.
 const HOVER_EASE: f32 = 0.4;
+
+/// How far a gun recoils, in footprint radii.
+const RECOIL_RADII: f32 = 0.16;
+/// The share of its recoil a gun has left after each tick.
+const RECOIL_LEFT: f32 = 0.5;
+/// A firing gun rocks its hull this many radians.
+const ROCK: f32 = 0.055;
+/// The hull swings back by this share of its rock each tick.
+const ROCK_SWING: f32 = -0.45;
+
+/// A hull's rock after a tick in which its gun, `yaw` radians to the left
+/// of its nose, kicked with `kick` from 0 to 1: away from the shot, then
+/// back and to rest within half a second.
+fn rock(was: Attitude, yaw: f32, kick: f32) -> Attitude {
+    let next = |was: f32, push: f32| {
+        let r = was * ROCK_SWING + push * kick * ROCK;
+        if r.abs() < 0.004 { 0.0 } else { r }
+    };
+    Attitude {
+        roll: next(was.roll, yaw.sin()),
+        pitch: next(was.pitch, yaw.cos()),
+    }
+}
 
 /// An aircraft's bank and pitch after a tick, given its velocity `vel`
 /// and turn rate over it, its heading, and how it was drawn before
@@ -591,9 +620,15 @@ fn fill_unit_batches(
                     let before = (1..ticks).fold(was.motion, |m, _| step(m));
                     (before, step(before))
                 });
+            let kick = units.kicks[i];
+            let recoil = was.recoil * RECOIL_LEFT + kick;
             views.by_id.insert(
                 units.ids[i],
                 UnitDrawn {
+                    recoil_prev: was.recoil,
+                    recoil: if recoil < 0.02 { 0.0 } else { recoil.min(1.0) },
+                    rock_prev: was.rock,
+                    rock: rock(was.rock, want, kick),
                     motion_prev,
                     motion,
                     turret_prev: was.turret,
@@ -631,6 +666,14 @@ fn fill_unit_batches(
             far,
             foot,
         } = index.types[usize::from(t.0)];
+        // Vehicles rock as they fire. Legs keep their feet on the ground.
+        let rig = models.units[usize::from(t.0)].rig.as_ref();
+        let rocks = !units.is_air(i) && rig.is_none_or(|r| r.gait.is_none());
+        let (att_prev, att) = if rocks {
+            (drawn.rock_prev, drawn.rock)
+        } else {
+            (drawn.attitude_prev, drawn.attitude)
+        };
         let instance = Instance::body(
             units.prev[i],
             units.prev_headings[i],
@@ -638,7 +681,7 @@ fn fill_unit_batches(
             units.headings[i],
             owner,
         )
-        .tilted(drawn.attitude_prev, drawn.attitude);
+        .tilted(att_prev, att);
         staged[index.contact]
             .instances
             .push(Instance::contact(instance, foot, 1.0));
@@ -647,7 +690,6 @@ fn fill_unit_batches(
             continue;
         }
         // The body dips as it walks, and its turret with it.
-        let rig = models.units[usize::from(t.0)].rig.as_ref();
         let (before, after) = Motion::pair(drawn.motion_prev, drawn.motion);
         let mut instance = instance;
         if let Some(gait) = rig.and_then(|r| r.gait) {
@@ -660,12 +702,11 @@ fn fill_unit_batches(
             instance
         });
         if let Some((k, pivot)) = turret {
-            staged[k].instances.push(Instance::turret(
-                instance,
-                pivot,
-                drawn.turret_prev,
-                drawn.turret,
-            ));
+            let reach = RECOIL_RADII * t.def().radius;
+            staged[k].instances.push(
+                Instance::turret(instance, pivot, drawn.turret_prev, drawn.turret)
+                    .recoiled(drawn.recoil_prev * reach, drawn.recoil * reach),
+            );
         }
     }
 }
@@ -1497,6 +1538,21 @@ mod tests {
         let tank = sim::UnitTypeId::LIGHT_TANK.def();
         let level = attitude(tank, sim::Vec3::new(5.0, 0.0, 1.0), 0.5, 0.0, None, 0.1);
         assert_eq!(level, Attitude::default());
+    }
+
+    #[test]
+    fn hulls_rock_away_from_the_shot_and_settle() {
+        let ahead = rock(Attitude::default(), 0.0, 1.0);
+        assert!(ahead.pitch > 0.04 && ahead.roll == 0.0, "{ahead:?}");
+        let left = rock(Attitude::default(), std::f32::consts::FRAC_PI_2, 1.0);
+        assert!(left.roll > 0.04 && left.pitch.abs() < 1e-3, "{left:?}");
+        let mut r = ahead;
+        r = rock(r, 0.0, 0.0);
+        assert!(r.pitch < 0.0, "it swings back");
+        for _ in 0..4 {
+            r = rock(r, 0.0, 0.0);
+        }
+        assert_eq!(r, Attitude::default());
     }
 
     /// A falling hull starts level on its unit's heading, where the unit

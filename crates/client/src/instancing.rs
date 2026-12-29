@@ -244,7 +244,8 @@ pub struct Instance {
     pub turret_cur: f32,
     /// Player index 0 to 7, into [`PLAYER_COLOURS`].
     pub team: u32,
-    /// Icon size multiplier; models ignore it.
+    /// Icon size multiplier, or a turret's recoil: see
+    /// [`Instance::recoiled`]. A model at 1 has none.
     pub scale: f32,
     /// Bank and pitch before the tick, then after it, as signed bytes
     /// of a quarter turn: see [`Attitude`]. Zero for land units.
@@ -297,7 +298,20 @@ impl Instance {
             pivot,
             turret_prev: prev,
             turret_cur: cur,
+            scale: 1.0,
             ..body
+        }
+    }
+
+    /// The same turret, drawn back along its barrel by `prev`, then `cur`
+    /// metres, each to the centimetre and at most 2.55 m. Both go into
+    /// the scale, one above the other, which whole numbers below 2^24
+    /// hold exactly.
+    pub fn recoiled(self, prev: f32, cur: f32) -> Self {
+        let cm = |m: f32| (m * 100.0).round().clamp(0.0, 255.0);
+        Self {
+            scale: 1.0 + cm(prev) * 256.0 + cm(cur),
+            ..self
         }
     }
 

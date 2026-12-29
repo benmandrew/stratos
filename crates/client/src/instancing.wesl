@@ -274,7 +274,12 @@ fn model_vertex(vertex: ModelVertex) -> ModelOutput {
         // These held the motion.
         v.pivot = vec4(0.0);
         v.turret_cur = 0.0;
+        v.scale = 1.0;
     }
+    // A turret's recoil in centimetres: see Instance::recoiled.
+    let recoil = max(v.scale - 1.0, 0.0);
+    let recoil_prev = floor(recoil / 256.0);
+    v.position.x -= mix(recoil_prev, recoil - recoil_prev * 256.0, f) * 0.01;
     let p = mix(v.prev.xyz, v.cur.xyz, f);
     let yaw = lerp_angle(v.prev.w, v.cur.w, f);
     let turret = lerp_angle(v.pivot.w, v.turret_cur, f);

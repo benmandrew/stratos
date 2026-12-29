@@ -9,14 +9,17 @@
 //! working engineer to what it builds or repairs, or from the wreck it
 //! reclaims to it, and smoke rising from badly damaged units and fresh
 //! wrecks. A dying aircraft bursts in the air, trails smoke and fire as
-//! it falls, and throws up dust and leaves a scorch where it lands. All
-//! of them are close-view only: at strategic zoom they would be smaller
+//! it falls, and throws up dust and leaves a scorch where it lands.
+//! Vehicles leave track marks and dust, and wrecks burn, throw debris, and
+//! send up tall columns of smoke if they are large (see [`field`]). All of
+//! them are close-view only: at strategic zoom they would be smaller
 //! than a pixel. The exception is the long-range artillery's shells,
 //! whose arcs climb kilometres: they show at every zoom as a glowing head
 //! with a long fading trail, scaled with the camera's distance. Through a
 //! player's eyes, only effects in that player's vision show, and the
 //! player's own shots.
 
+pub mod field;
 mod lines;
 pub mod particles;
 
@@ -42,7 +45,20 @@ const SMOKE_HEALTH: f32 = 0.5;
 /// Units below this fraction also flicker with fire.
 const FIRE_HEALTH: f32 = 0.25;
 /// Seconds a fresh wreck smokes.
-const WRECK_SMOKE_SECS: f32 = 10.0;
+const WRECK_SMOKE_SECS: f32 = 20.0;
+/// Seconds a fresh wreck burns.
+const WRECK_FIRE_SECS: f32 = 12.0;
+/// Flames on wrecks started per tick at most.
+const FLAMES_PER_TICK: usize = 60;
+/// Wrecks of at least this radius in metres always send up a column of
+/// smoke, and others one time in this many.
+const COLUMN_RADIUS_M: f32 = 9.0;
+const COLUMN_ONE_IN: f32 = 8.0;
+/// Puffs of dust behind land units per tick at most.
+const DUST_PER_TICK: usize = 50;
+/// Speed in m/s at which a land unit always raises dust in a tick; slower
+/// ones do so less often.
+const DUST_SPEED: f32 = 22.0;
 /// Wrecks smoking at once at most; the oldest stop first.
 const MAX_SMOKING_WRECKS: usize = 512;
 /// Smoke puffs from damaged units and wrecks per tick at most, so the
@@ -115,6 +131,8 @@ struct FxState {
     /// The highest wreck ID seen; wreck IDs only grow.
     last_wreck: Option<u64>,
     smoking: Pool<SmokingWreck>,
+    columns: Pool<field::Column>,
+    tracks: field::Tracks,
     /// Falling aircraft in the last snapshot seen.
     falls: Vec<sim::Fall>,
     rng: Rng,
@@ -128,6 +146,8 @@ impl Default for FxState {
             shots: Vec::new(),
             last_wreck: None,
             smoking: Pool::new(MAX_SMOKING_WRECKS),
+            columns: Pool::new(field::MAX_COLUMNS),
+            tracks: field::Tracks::default(),
             falls: Vec::new(),
             rng: Rng(0x9e37_79b9),
         }
@@ -136,11 +156,11 @@ impl Default for FxState {
 
 /// A small generator for the look of effects, which are client-only.
 #[derive(Clone, Copy, Debug)]
-struct Rng(u32);
+pub struct Rng(pub u32);
 
 impl Rng {
     /// In [0, 1).
-    fn f(&mut self) -> f32 {
+    pub fn f(&mut self) -> f32 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 17;
@@ -181,6 +201,7 @@ fn emit_effects(
     viewpoint: Res<Viewpoint>,
     camera: Single<&Transform, With<Camera>>,
     frame: Res<crate::frame::Frame>,
+    models: Res<crate::models::ModelAssets>,
     mut state: ResMut<FxState>,
     mut particles: ResMut<Particles>,
 ) {
@@ -192,6 +213,8 @@ fn emit_effects(
         state.shots.clear();
         state.falls.clear();
         state.smoking.retain(|_| false);
+        state.columns.retain(|_| false);
+        state.tracks.clear();
     }
     let tick = game.sim.current_tick();
     if state.synced_tick == Some(tick) {
@@ -342,9 +365,15 @@ fn emit_effects(
             radius,
             born: now,
         });
+        let tall = radius >= COLUMN_RADIUS_M || rng.f() * COLUMN_ONE_IN < 1.0;
+        if tall && !state.columns.iter().any(|c| c.crowds(pos)) {
+            state.columns.push(field::Column::new(pos, radius, now));
+        }
         if near(pos) && sees(w.positions()[k]) {
             let r = (radius * 1.4).clamp(3.0, 30.0);
-            explosion(fx, rng, now, pos + Vec3::Y * radius * 0.5, r);
+            let middle = pos + Vec3::Y * radius * 0.5;
+            explosion(fx, rng, now, middle, r);
+            field::debris(fx, rng, now, middle, radius);
         }
     }
     // Falling aircraft: a burst in the air where each died, and dust and
@@ -367,8 +396,48 @@ fn emit_effects(
     state.falls.clone_from(&frame.falls);
 
     state.smoking.retain(|s| now - s.born < WRECK_SMOKE_SECS);
+    // Columns go up wherever the camera is, so that they already stand
+    // when it turns to them.
+    state.columns.retain(|c| c.alive(now));
+    for c in state.columns.iter() {
+        if viewpoint.sees(sim, to_ground(c.pos)) {
+            c.smoke(fx, rng, now);
+        }
+    }
     if !show {
+        state.tracks.clear();
         return;
+    }
+
+    // Track marks and dust, from land units on the move.
+    let u = &frame.units;
+    let mut dust: Vec<usize> = Vec::new();
+    state.tracks.begin();
+    for i in 0..u.len() {
+        if !u.shown[i] || u.is_air(i) || !near(u.cur[i]) {
+            continue;
+        }
+        let rig = models.units[usize::from(u.types[i].0)].rig.as_ref();
+        if let Some(rig) = rig.filter(|r| r.gait.is_none() && r.half > 0.0) {
+            let normal = |p: Vec3| ground_normal(map, to_ground(p));
+            // The track is about as wide as a third of the way out to it.
+            let half = rig.half * 1.25;
+            let mark = state.tracks.roll(u.ids[i], u.cur[i], half, normal, now);
+            if let Some(mark) = mark {
+                fx.tracks.push(mark);
+            }
+        }
+        let speed = u.vel[i].xy().length();
+        if speed > 1.0 && rng.f() * DUST_SPEED < speed {
+            dust.push(i);
+        }
+    }
+    state.tracks.end();
+    let step = dust.len().div_ceil(DUST_PER_TICK).max(1);
+    let offset = (rng.f() * step as f32) as usize;
+    for &i in dust.iter().skip(offset).step_by(step) {
+        let radius = u.types[i].def().radius;
+        field::dust_puff(fx, rng, now, u.cur[i], to_world(u.vel[i]), radius);
     }
 
     // Trails behind falling hulls, along the tick the hull is drawn over
@@ -417,25 +486,20 @@ fn emit_effects(
             puffs.push((at + Vec3::Y * t.radius * 0.6, t.radius, severity));
         }
         if frac < FIRE_HEALTH && rng.f() < 0.5 {
-            fx.glow.push(Particle {
-                pos: at + Vec3::new(rng.signed(), 0.5, rng.signed()) * t.radius * 0.4,
-                vel: Vec3::Y * 3.0,
-                born: now,
-                life: 0.35,
-                size: [t.radius * 0.25, t.radius * 0.45],
-                colour: [
-                    LinearRgba::new(1.0, 0.45, 0.08, 0.9),
-                    LinearRgba::new(0.6, 0.1, 0.0, 0.0),
-                ],
-                spin: rng.angle(),
-                ..default()
-            });
+            field::flame(fx, rng, now, at, t.radius);
         }
     }
-    for s in state.smoking.iter() {
+    let mut flames = 0;
+    for s in state.smoking.iter().rev() {
         let age = (now - s.born) / WRECK_SMOKE_SECS;
         if !near(s.pos) || !viewpoint.sees(sim, to_ground(s.pos)) {
             continue;
+        }
+        let burning = 1.0 - (now - s.born) / WRECK_FIRE_SECS;
+        if flames < FLAMES_PER_TICK && rng.f() < burning.max(0.0).sqrt().min(0.7) {
+            flames += 1;
+            let at = s.pos + Vec3::Y * s.radius * 0.25;
+            field::flame(fx, rng, now, at, s.radius.min(20.0));
         }
         if rng.f() < 0.9 * (1.0 - age) + 0.1 {
             puffs.push((s.pos + Vec3::Y * s.radius * 0.3, s.radius, 1.0 - age));

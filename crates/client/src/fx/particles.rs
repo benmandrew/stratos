@@ -1,7 +1,9 @@
 //! Particles: short-lived quads, camera-facing or lying on the ground,
-//! kept in capped pools and drawn in two layers, one glowing (additive) for flashes and fire and
-//! one blended for smoke. Each layer is a single entity whose mesh is
-//! rewritten every frame from its pool, so no entity is spawned or
+//! kept in capped pools and drawn in three layers: a glowing (additive) one
+//! for flashes and fire, a blended one for smoke, and one for track marks
+//! on the ground, which is drawn before the others. Each layer is a single entity whose mesh is
+//! rewritten from its pool, every frame or, for the slowly fading track
+//! marks, every tick, so no entity is spawned or
 //! despawned per effect. A full pool recycles its oldest particle.
 //! Ground particles are drawn before the rest of their layer, so smoke
 //! above a scorch covers it.
@@ -54,7 +56,14 @@ const SOFT_RADII: f32 = 0.6;
 /// Glowing particles kept at most: muzzle flashes, explosions, sparks.
 pub const MAX_GLOW: usize = 4_096;
 /// Smoke particles kept at most.
-pub const MAX_SMOKE: usize = 4_096;
+pub const MAX_SMOKE: usize = 6_144;
+/// Puffs of tall smoke columns kept at most. They have a pool of their
+/// own, so that the short-lived smoke of a battle does not push them out.
+pub const MAX_COLUMN_PUFFS: usize = 1_792;
+/// Lengths of track marks kept at most.
+pub const MAX_TRACKS: usize = 6_144;
+/// Seconds between two updates of the track marks' mesh.
+const TRACKS_EVERY: f32 = 0.1;
 /// Side of the generated particle textures, in pixels.
 const TEXTURE_PX: u32 = 64;
 /// Fewest quads a layer's mesh holds, so small changes in the particle
@@ -82,6 +91,8 @@ pub struct Particle {
     pub vel: Vec3,
     /// Per second; 0 keeps the velocity.
     pub drag: f32,
+    /// Downward acceleration in m/s².
+    pub fall: f32,
     /// Seconds of real time.
     pub born: f32,
     pub life: f32,
@@ -92,7 +103,8 @@ pub struct Particle {
     /// The quad's angle on screen, in radians.
     pub spin: f32,
     /// A world direction to stretch the quad along, its length the
-    /// stretch factor; zero for a round particle.
+    /// stretch factor; zero for a round particle. A ground quad is
+    /// stretched along the ground.
     pub stretch: Vec3,
     /// The ground's unit normal, for a quad that lies flat on the ground
     /// instead of facing the camera; zero for a camera-facing quad.
@@ -105,6 +117,7 @@ impl Default for Particle {
             pos: Vec3::ZERO,
             vel: Vec3::ZERO,
             drag: 0.0,
+            fall: 0.0,
             born: 0.0,
             life: 1.0,
             size: [1.0, 1.0],
@@ -122,11 +135,16 @@ impl Particle {
         now - self.born < self.life
     }
 
+    /// Its centre `t` seconds after it was born.
+    pub fn at(&self, t: f32) -> Vec3 {
+        self.pos + self.vel * (t / (1.0 + self.drag * t)) - Vec3::Y * (0.5 * self.fall * t * t)
+    }
+
     /// Centre, radius and colour at time `now`.
     fn state(&self, now: f32) -> (Vec3, f32, LinearRgba) {
         let t = (now - self.born).max(0.0);
         let u = (t / self.life).clamp(0.0, 1.0);
-        let pos = self.pos + self.vel * (t / (1.0 + self.drag * t));
+        let pos = self.at(t);
         // Fast growth that slows down.
         let grow = 1.0 - (1.0 - u) * (1.0 - u);
         let r = self.size[0] + (self.size[1] - self.size[0]) * grow;
@@ -191,11 +209,15 @@ impl<T> Pool<T> {
     }
 }
 
-/// The two particle pools.
+/// The particle pools.
 #[derive(Resource)]
 pub struct Particles {
     pub glow: Pool<Particle>,
     pub smoke: Pool<Particle>,
+    /// Puffs of smoke columns, drawn with the smoke.
+    pub columns: Pool<Particle>,
+    /// Track marks, all of them on the ground.
+    pub tracks: Pool<Particle>,
 }
 
 impl Default for Particles {
@@ -203,6 +225,8 @@ impl Default for Particles {
         Self {
             glow: Pool::new(MAX_GLOW),
             smoke: Pool::new(MAX_SMOKE),
+            columns: Pool::new(MAX_COLUMN_PUFFS),
+            tracks: Pool::new(MAX_TRACKS),
         }
     }
 }
@@ -211,6 +235,7 @@ impl Default for Particles {
 enum LayerKind {
     Glow,
     Smoke,
+    Tracks,
 }
 
 /// A layer's entity: its mesh, and how many quads the mesh holds.
@@ -219,6 +244,8 @@ struct Layer {
     kind: LayerKind,
     mesh: Handle<Mesh>,
     quads: usize,
+    /// When the mesh was last written, in seconds.
+    written: f32,
 }
 
 fn spawn_layers(
@@ -229,9 +256,11 @@ fn spawn_layers(
     mut images: ResMut<Assets<Image>>,
     mut warm: ResMut<crate::warm_up::WarmUp>,
 ) {
-    for (kind, texture, alpha_mode) in [
-        (LayerKind::Glow, glow_texture(), AlphaMode::Add),
-        (LayerKind::Smoke, smoke_texture(), AlphaMode::Blend),
+    // The bias sorts track marks before the other layers, which cover them.
+    for (kind, texture, alpha_mode, depth_bias) in [
+        (LayerKind::Glow, glow_texture(), AlphaMode::Add, 0.0),
+        (LayerKind::Smoke, smoke_texture(), AlphaMode::Blend, 0.0),
+        (LayerKind::Tracks, tread_texture(), AlphaMode::Blend, -1.0),
     ] {
         let mesh = meshes.add(quad_mesh(MIN_QUADS));
         let material = materials.add(SoftMaterial {
@@ -239,6 +268,7 @@ fn spawn_layers(
                 base_color: Color::WHITE,
                 base_color_texture: Some(images.add(texture)),
                 alpha_mode,
+                depth_bias,
                 unlit: true,
                 cull_mode: None,
                 fog_enabled: false,
@@ -262,6 +292,7 @@ fn spawn_layers(
                 kind,
                 mesh,
                 quads: MIN_QUADS,
+                written: f32::NEG_INFINITY,
             },
         ));
     }
@@ -360,13 +391,19 @@ const GROUND_LIFT: f32 = 0.4;
 fn corners(c: Vec3, r: f32, p: &Particle, t: f32, eye: Vec3, right: Vec3, up: Vec3) -> [Vec3; 4] {
     if p.ground != Vec3::ZERO {
         let n = p.ground;
+        let c = c + n * GROUND_LIFT;
+        if p.stretch != Vec3::ZERO {
+            let along = p.stretch - n * p.stretch.dot(n);
+            let ax = along * r;
+            let ay = n.cross(along).normalize_or_zero() * r;
+            return [c - ax - ay, c + ax - ay, c + ax + ay, c - ax + ay];
+        }
         let side = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
         let e1 = n.cross(side).normalize();
         let e2 = n.cross(e1);
         let (s, k) = p.spin.sin_cos();
         let ax = (e1 * k + e2 * s) * r;
         let ay = (e2 * k - e1 * s) * r;
-        let c = c + n * GROUND_LIFT;
         return [c - ax - ay, c + ax - ay, c + ax + ay, c - ax + ay];
     }
     let to_eye = eye - c;
@@ -401,27 +438,36 @@ fn draw_particles(
     let now = time.elapsed_secs();
     particles.glow.retain(|p| p.alive(now));
     particles.smoke.retain(|p| p.alive(now));
+    particles.columns.retain(|p| p.alive(now));
+    particles.tracks.retain(|p| p.alive(now));
+    let none = Pool::new(0);
     let eye = camera.translation;
     let right = camera.rotation * Vec3::X;
     let up = camera.rotation * Vec3::Y;
     for (mut layer, mut visibility) in &mut layers {
-        let pool = match layer.kind {
-            LayerKind::Glow => &particles.glow,
-            LayerKind::Smoke => &particles.smoke,
+        // The columns, which stand far above the rest, are drawn last.
+        let (pool, over) = match layer.kind {
+            LayerKind::Glow => (&particles.glow, &none),
+            LayerKind::Smoke => (&particles.smoke, &particles.columns),
+            LayerKind::Tracks => (&particles.tracks, &none),
         };
-        if rts.is_strategic() || pool.is_empty() {
+        if rts.is_strategic() || (pool.is_empty() && over.is_empty()) {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
         visibility.set_if_neq(Visibility::Inherited);
-        let quads = mesh_quads(pool.len(), pool.capacity());
+        if layer.kind == LayerKind::Tracks && now - layer.written < TRACKS_EVERY {
+            continue;
+        }
+        layer.written = now;
+        let quads = mesh_quads(pool.len() + over.len(), pool.capacity() + over.capacity());
         let mut b = QuadBuffers::with_quads(0);
         b.reserve(quads);
         // Ground particles first, under everything else; then newest
         // first, so the older, higher smoke is drawn over it.
         let ground = pool.iter().rev().filter(|p| p.ground != Vec3::ZERO);
         let air = pool.iter().rev().filter(|p| p.ground == Vec3::ZERO);
-        for p in ground.chain(air) {
+        for p in ground.chain(air).chain(over.iter().rev()) {
             let (c, r, colour) = p.state(now);
             let soft = if p.ground == Vec3::ZERO {
                 SOFT_RADII * r
@@ -513,6 +559,19 @@ fn smoke_texture() -> Image {
             (1.0 - smoothstep(0.3, 0.95, d + 0.2 * (n - 0.5))) * (1.0 - smoothstep(0.85, 1.0, d));
         let shade = 0.75 + 0.25 * (1.0 - (x + y) / (2.0 * TEXTURE_PX as f32)) + 0.15 * (n - 0.5);
         (shade, edge * (0.55 + 0.45 * n))
+    })
+}
+
+/// Two bands of tread marks along x, repeating along it without a seam.
+fn tread_texture() -> Image {
+    texture(|x, y, _| {
+        let n = TEXTURE_PX as f32;
+        // From 0 at the quad's middle line to 1 at its outer edge.
+        let out = (y / n * 2.0 - 1.0).abs();
+        let band = smoothstep(0.58, 0.66, out) * (1.0 - smoothstep(0.92, 1.0, out));
+        let cleat = 0.5 + 0.5 * (x / n * 8.0 * std::f32::consts::TAU).cos();
+        let worn = 0.75 + 0.5 * (value_noise(x, y, 8.0, 5) - 0.5);
+        (1.0, band * (0.6 + 0.4 * cleat) * worn)
     })
 }
 
@@ -656,6 +715,34 @@ mod tests {
         assert!(((q[3] - q[0]).length() - 4.0).abs() < 1e-4);
         let centre = (q[0] + q[2]) * 0.5;
         assert!((centre - n * GROUND_LIFT).length() < 1e-4);
+    }
+
+    #[test]
+    fn stretched_ground_quads_lie_along_the_way() {
+        let n = Vec3::new(-0.2, 1.0, 0.1).normalize();
+        let p = Particle {
+            ground: n,
+            stretch: Vec3::X * 3.0,
+            ..default()
+        };
+        let q = corners(Vec3::ZERO, 2.0, &p, 0.0, Vec3::Y * 90.0, Vec3::X, Vec3::Z);
+        let (long, wide) = (q[1] - q[0], q[3] - q[0]);
+        assert!(long.dot(n).abs() < 1e-4 && wide.dot(n).abs() < 1e-4);
+        assert!((wide.length() - 4.0).abs() < 1e-4);
+        assert!(long.length() > 11.0 && long.x > 0.9 * long.length());
+    }
+
+    #[test]
+    fn track_marks_are_two_bands() {
+        let data = tread_texture().data.expect("pixels");
+        let n = TEXTURE_PX as usize;
+        let row = |y: usize| {
+            (0..n)
+                .map(|x| u32::from(data[(y * n + x) * 4 + 3]))
+                .sum::<u32>()
+        };
+        assert_eq!(row(n / 2), 0, "clear between the tracks");
+        assert!(row(n / 10) > 60 * n as u32 && row(n - 1 - n / 10) > 60 * n as u32);
     }
 
     #[test]

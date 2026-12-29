@@ -257,6 +257,8 @@ enum Scene {
     GalleryInstanced,
     /// Sample models of the three factions, driving in circles
     GalleryFactions,
+    /// Track marks, dust, fires, smoke columns, debris, and recoil
+    GalleryEffects,
 }
 
 impl Scene {
@@ -267,6 +269,7 @@ impl Scene {
             Self::GalleryStructures => Some(GallerySet::Structures(faction)),
             Self::GalleryInstanced => Some(GallerySet::Instanced),
             Self::GalleryFactions => Some(GallerySet::Factions),
+            Self::GalleryEffects => Some(GallerySet::Effects),
             _ => None,
         }
     }

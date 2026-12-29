@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use sim::unit_types::MAX_WEAPONS;
 use sim::{Heightmap, Layer, UnitTypeId, WeaponKind};
 
 use crate::intel::Viewpoint;
@@ -107,6 +108,27 @@ pub struct FrameUnits {
     pub goals: Vec<Option<Vec3>>,
     /// The bearing to each unit's weapon target, if it has one.
     pub aims: Vec<Option<f32>>,
+    /// How hard each unit's guns kicked in the tick, from 0 to 1.
+    pub kicks: Vec<f32>,
+    /// Ticks until each weapon can fire again.
+    reloads: Vec<[u16; MAX_WEAPONS]>,
+}
+
+/// How hard the guns of a unit of type `t` kick in a tick that took its
+/// weapons' reload counters from `before` to `after`: a counter that went
+/// up has fired. Only guns kick, and quick-firing ones less.
+fn kick(t: UnitTypeId, before: [u16; MAX_WEAPONS], after: [u16; MAX_WEAPONS]) -> f32 {
+    const FULL_RELOAD_TICKS: f32 = 12.0;
+    let guns = t.def().weapons.iter().zip(before.iter().zip(&after));
+    guns.filter(|(w, (before, after))| {
+        after > before
+            && matches!(
+                w.kind,
+                WeaponKind::Direct | WeaponKind::Ballistic | WeaponKind::Slug
+            )
+    })
+    .map(|(w, _)| (f32::from(w.reload_ticks()) / FULL_RELOAD_TICKS).min(1.0))
+    .fold(0.0, f32::max)
 }
 
 impl FrameUnits {
@@ -205,12 +227,12 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
     let map = sim.heightmap();
     let units = sim.units();
     let u = &mut frame.units;
-    // Headings before the tick, by unit, from the last snapshot.
-    let before: HashMap<u64, f32> = u
+    // Headings and reloads before the tick, by unit, from the last snapshot.
+    let before: HashMap<u64, (f32, [u16; MAX_WEAPONS])> = u
         .ids
         .iter()
         .copied()
-        .zip(u.headings.iter().copied())
+        .zip(u.headings.iter().copied().zip(u.reloads.iter().copied()))
         .collect();
     let n = units.len();
     u.ids.clear();
@@ -228,7 +250,16 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
     u.headings.extend_from_slice(units.headings());
     u.prev_headings.clear();
     u.prev_headings
-        .extend((0..n).map(|i| before.get(&u.ids[i]).copied().unwrap_or(u.headings[i])));
+        .extend((0..n).map(|i| before.get(&u.ids[i]).map_or(u.headings[i], |b| b.0)));
+    u.reloads.clear();
+    u.reloads
+        .extend(units.combat().iter().map(|c| c.weapons.map(|w| w.reload)));
+    u.kicks.clear();
+    u.kicks.extend((0..n).map(|i| {
+        before
+            .get(&u.ids[i])
+            .map_or(0.0, |b| kick(u.types[i], b.1, u.reloads[i]))
+    }));
     u.vel.clear();
     u.vel.extend_from_slice(units.velocities());
     u.yaw_rates.clear();
@@ -306,6 +337,22 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guns_kick_as_they_fire() {
+        let tank = UnitTypeId::LIGHT_TANK;
+        assert!(kick(tank, [0; 2], [15, 0]) > 0.0);
+        assert_eq!(kick(tank, [9, 0], [8, 0]), 0.0, "reloading");
+        assert_eq!(kick(tank, [0; 2], [0; 2]), 0.0, "ready");
+        assert_eq!(kick(UnitTypeId::MISSILE_LAUNCHER, [0; 2], [30, 0]), 0.0);
+        // Row lengths follow the units.
+        let mut game = Game::demo();
+        game.step();
+        let mut frame = Frame::default();
+        take(&game, Viewpoint(None), &mut frame);
+        take(&game, Viewpoint(None), &mut frame);
+        assert_eq!(frame.units.kicks, vec![0.0; frame.units.len()]);
+    }
 
     #[test]
     fn nearest_on_screen_picks_from_the_snapshot_rows() {
