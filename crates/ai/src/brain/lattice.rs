@@ -14,13 +14,15 @@
 //!   track meets.
 //! - The army gathers at the furthest hub that its side holds, and leaves
 //!   from there in large waves.
+//! - Anti-air posts and carriers stay round the commander, since Lattice has
+//!   no shields to stop an air strike at it.
 //! - Late in the match, a railway gun is built by the track, and follows
 //!   it towards the objective.
 
 use sim::{
     CommandKind, Footprint, Job, Layer, OrderInfo, OwnStructureInfo, OwnUnitInfo, SITE_TRACK_M,
-    StructureKind, StructureTypeId as S, UNIT_CAP, UnitTypeId as U, Vec2, is_rail, plan_track,
-    track_fits,
+    StructureKind, StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2, is_rail,
+    plan_track, track_fits,
 };
 
 use super::army::{Role, role};
@@ -124,15 +126,43 @@ const MAX_LAND_FACTORIES: usize = 40;
 const MASS_PER_FACTORY: f32 = 4.0;
 /// Radar and turrets at home, wanted from each tick on: (type, count,
 /// tick). The network's own turrets come on top.
-const DEFENCES: [(S, usize, u32); 7] = [
+const DEFENCES: [(S, usize, u32); 6] = [
     (S::LATTICE_RADAR_T1, 1, 1_200),
     (S::LATTICE_POINT_DEFENCE_T1, 2, 3_600),
     (S::LATTICE_ANTI_AIR_T1, 2, 3_600),
     (S::LATTICE_RADAR_T2, 1, 5_400),
     (S::LATTICE_POINT_DEFENCE_T2, 3, 6_600),
-    (S::LATTICE_ANTI_AIR_T2, 3, 6_600),
     (S::LATTICE_RADAR_T3, 1, 8_400),
 ];
+/// The air defence round the commander, in mass, wanted from each tick on:
+/// Lattice has no shields, so nothing else stops a strike at the commander
+/// once the army has left. It grows to the mass of the strike aircraft in
+/// sight, and takes at most this share of the army's mass.
+const HOME_GUARD: [(usize, u32); 5] = [
+    (1_100, 6_600),
+    (3_000, 18_000),
+    (8_000, 25_000),
+    (14_000, 28_500),
+    (18_000, 39_000),
+];
+const HOME_GUARD_SHARE: f32 = 0.2;
+/// This share of it goes to T2 anti-air posts, up to this many and never
+/// fewer than the least, and the rest to heavy anti-air carriers.
+const POST_SHARE: f32 = 0.55;
+const HOME_POSTS: (usize, usize) = (3, 24);
+const HOME_CARRIERS: usize = 35;
+/// Posts this close to the commander cover it.
+const COVER_M: f32 = 300.0;
+/// From this tick on the commander builds no more and waits at its post,
+/// which lies this far behind the base, clear of the crowd round the hub.
+/// The anti-air posts stand round it. The commander needs wider lanes than
+/// the base keeps, so the base often shuts it out of the last stretch:
+/// this near the post is near enough, and from further off it tries again
+/// once in this many ticks.
+const COMMANDER_HOME: u32 = 24_000;
+const COMMANDER_POST_M: f32 = 350.0;
+const COMMANDER_HOME_M: f32 = 150.0;
+const COMMANDER_RETRY: u32 = 300;
 /// Extractors are built on deposits this far from the base, from each
 /// tick on.
 const EXPANSION: [(f32, u32); 4] = [
@@ -293,6 +323,7 @@ pub(super) fn plan(b: &mut Brain) {
     let saving = b.start_upgrades(&UPGRADES);
     b.run_lines(saving);
     b.lay_track();
+    b.guard_commander();
     b.task_engineers(|b, tier, here, reach, id| b.next_rail_build(tier, here, reach, id));
     b.drive_guns();
     b.rally_forward();
@@ -345,6 +376,8 @@ impl Brain<'_> {
         }
         let fighters = self.have(U::LATTICE_FIGHTER) + self.have(U::LATTICE_HEAVY_FIGHTER);
         let flak = self.have(U::LATTICE_AA_CARRIER) + self.have(U::LATTICE_HEAVY_AA_CARRIER);
+        let guards = self.home_guard().1;
+        let guards_short = self.guarding() < guards;
         let army =
             !(self.tick < ARMY_TICK || saving || e.efficiency < 0.7 || e.units + 20 >= UNIT_CAP);
         for layer in [Layer::Land, Layer::Air] {
@@ -410,7 +443,12 @@ impl Brain<'_> {
                 }
                 let tier = usize::from(s.info.stype.def().tier.clamp(1, 3)) - 1;
                 let t = match layer {
-                    Layer::Land if air_raid && k % AA_EVERY == AA_EVERY - 1 => ANTI_AIR[tier],
+                    Layer::Land
+                        if (air_raid || guards_short && tier == 2)
+                            && k % AA_EVERY == AA_EVERY - 1 =>
+                    {
+                        ANTI_AIR[tier]
+                    }
                     Layer::Land => LAND_LINES[tier][k % LAND_LINES[tier].len()],
                     Layer::Air => AIR_LINES[tier][k % AIR_LINES[tier].len()],
                 };
@@ -419,7 +457,9 @@ impl Brain<'_> {
                     _ if tier == 0 && e.units >= T1_UNITS => continue,
                     Layer::Air if enough(fighters, FIGHTERS) && tier > 0 => U::LATTICE_LEVEL_BOMBER,
                     Layer::Air if enough(fighters, FIGHTERS) => continue,
-                    Layer::Land if ANTI_AIR.contains(&t) && enough(flak, FLAK) => {
+                    Layer::Land
+                        if ANTI_AIR.contains(&t) && enough(flak, (FLAK.0 + guards, FLAK.1)) =>
+                    {
                         LAND_LINES[tier][0]
                     }
                     _ => t,
@@ -727,6 +767,110 @@ impl Brain<'_> {
         })
     }
 
+    /// The posts and the carriers wanted round the commander.
+    fn home_guard(&self) -> (usize, usize) {
+        let s = self.s;
+        let army: f32 = (s.units.iter())
+            .filter(|u| !u.info.unit_type.is_commander() && !u.info.unit_type.def().is_engineer())
+            .map(|u| u.info.unit_type.def().mass)
+            .sum();
+        let strikers: f32 = (s.enemy_units.iter())
+            .map(|u| u.unit_type.def())
+            .filter(|d| d.layer == Layer::Air && d.tier >= 2)
+            .filter(|d| d.weapons.iter().any(|w| w.targets.hits(Layer::Land)))
+            .map(|d| d.mass)
+            .sum();
+        let want = strikers
+            .max(scheduled(&HOME_GUARD, self.tick) as f32)
+            .min(HOME_GUARD_SHARE * army);
+        let post = S::LATTICE_ANTI_AIR_T2.def().mass;
+        let carrier = U::LATTICE_HEAVY_AA_CARRIER.def().mass;
+        let posts = (POST_SHARE * want / post) as usize;
+        let carriers = ((1.0 - POST_SHARE) * want / carrier) as usize;
+        (
+            posts.clamp(HOME_POSTS.0, HOME_POSTS.1),
+            carriers.min(HOME_CARRIERS),
+        )
+    }
+
+    /// Where the commander waits out the later part of the match.
+    fn commander_post(&self) -> Vec2 {
+        self.clamp(self.base - self.forward * COMMANDER_POST_M)
+    }
+
+    fn commander(&self) -> Option<&OwnUnitInfo> {
+        (self.s.units.iter()).find(|u| u.info.unit_type.is_commander())
+    }
+
+    /// How many carriers guard the commander.
+    fn guarding(&self) -> usize {
+        let Some(c) = self.commander() else { return 0 };
+        let order = OrderInfo::Guard(Target::Unit(c.info.handle));
+        (self.s.units.iter())
+            .filter(|u| u.info.unit_type == U::LATTICE_HEAVY_AA_CARRIER && u.order == order)
+            .count()
+    }
+
+    /// Keeps heavy anti-air carriers round the commander. Those that guard
+    /// it stay, and never join a wave.
+    fn guard_commander(&mut self) {
+        let Some(c) = self.commander() else { return };
+        let (at, commander) = (c.info.pos.xy(), c.info.handle);
+        let target = Target::Unit(commander);
+        if self.tick >= COMMANDER_HOME && !self.is_busy(commander) {
+            let post = self.commander_post();
+            let home = (at - post).length() < COMMANDER_HOME_M;
+            let walking = c.order == OrderInfo::Move && c.move_target.is_some();
+            let retry = !home && !walking && self.window(COMMANDER_RETRY);
+            if !c.jobs.is_empty() || retry {
+                self.push(CommandKind::Move {
+                    units: vec![commander],
+                    target: post,
+                });
+            }
+            self.mark_busy(&[commander]);
+        }
+        let guards = |u: &OwnUnitInfo| u.order == OrderInfo::Guard(target);
+        let (mut on, mut off): (Vec<_>, Vec<_>) = self
+            .free_units()
+            .filter(|u| u.info.unit_type == U::LATTICE_HEAVY_AA_CARRIER)
+            .partition(|u| guards(u));
+        let short = self.home_guard().1.saturating_sub(self.guarding());
+        off.retain(|u| !u.engaged);
+        off.sort_by(|a, b| {
+            let d = |u: &OwnUnitInfo| (u.info.pos.xy() - at).length_squared();
+            d(a).total_cmp(&d(b)).then(a.info.id.cmp(&b.info.id))
+        });
+        off.truncate(short);
+        let new: Vec<_> = off.iter().map(|u| u.info.handle).collect();
+        on.append(&mut off);
+        let all: Vec<_> = on.iter().map(|u| u.info.handle).collect();
+        self.mark_busy(&all);
+        if !new.is_empty() {
+            self.push(CommandKind::Guard { units: new, target });
+        }
+    }
+
+    /// The next anti-air post round the commander.
+    fn home_flak(&self) -> Option<(S, Vec2, Footprint)> {
+        let t = S::LATTICE_ANTI_AIR_T2;
+        if self.tick < HOME_GUARD[0].1 {
+            return None;
+        }
+        let at = self.commander_post();
+        let have = (self.structures().iter())
+            .map(|s| (s.info.stype, s.info.footprint))
+            .chain(self.planned.iter().copied())
+            .filter(|(x, fp)| *x == t && (fp.centre() - at).length() < COVER_M)
+            .count();
+        if have >= self.home_guard().0 {
+            return None;
+        }
+        [60.0, 110.0, 160.0, 210.0, 260.0]
+            .into_iter()
+            .find_map(|gap| self.beside(t, at, gap, COVER_M, LANE_CELLS))
+    }
+
     /// The next turret for the network: at the forward hubs, then at the
     /// junctions where most track meets.
     fn guard_site(&self, tier: u8) -> Option<(S, Vec2, Footprint)> {
@@ -858,6 +1002,12 @@ impl Brain<'_> {
         {
             return Some(b);
         }
+        if tier >= 2
+            && tick >= COMMANDER_HOME
+            && let Some(b) = self.home_flak()
+        {
+            return Some(b);
+        }
         let reach = scheduled(&EXPANSION, tick).min(max_reach);
         if let Some(b) = self.deposit(here, reach, entity) {
             return Some(b);
@@ -904,6 +1054,11 @@ impl Brain<'_> {
             {
                 return Some(b);
             }
+        }
+        if tier >= 2
+            && let Some(b) = self.home_flak()
+        {
+            return Some(b);
         }
         if field && let Some(b) = self.guard_site(tier) {
             return Some(b);
@@ -1104,5 +1259,112 @@ mod tests {
             c,
             CommandKind::Build { structure_type, .. } if is_junction(*structure_type)
         )));
+    }
+
+    /// Heavy carriers guard the commander, more of them the more strike
+    /// aircraft are in sight, and the guards join no wave.
+    #[test]
+    fn carriers_guard_the_commander() {
+        let carriers = 60;
+        let mut all: Vec<_> = (0..carriers)
+            .map(|k| {
+                let at = HOME
+                    + Vec2::new(
+                        -300.0 + 30.0 * (k % 10) as f32,
+                        200.0 + 30.0 * (k / 10) as f32,
+                    );
+                (0, unit(U::LATTICE_HEAVY_AA_CARRIER, at))
+            })
+            .collect();
+        for k in 0..12 {
+            let at = HOME + Vec2::new(100.0 + 30.0 * k as f32, -200.0);
+            all.push((1, unit(U::STRATEGIC_BOMBER, at)));
+        }
+        // An army large enough that its share does not cap the guard.
+        for k in 0..3 {
+            let at = HOME + Vec2::new(400.0, 200.0 * k as f32);
+            all.push((0, unit(U::LATTICE_RAILWAY_GUN, at)));
+        }
+        let mut s = view(all);
+        s.tick = HOME_GUARD[1].1;
+        // The carriers may have shot some down by now.
+        assert!(s.enemy_units.len() >= 8);
+        let commander = (s.units.iter())
+            .find(|u| u.info.unit_type.is_commander())
+            .unwrap()
+            .info
+            .handle;
+        let guards = |s: &Snapshot| {
+            let mut b = Brain::new(s).unwrap();
+            b.guard_commander();
+            let sent: Vec<_> = (b.out.iter())
+                .filter_map(|c| match c {
+                    CommandKind::Guard { units, target } if *target == Target::Unit(commander) => {
+                        Some(units.clone())
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert!(sent.iter().all(|&h| b.is_busy(h)));
+            sent
+        };
+        let under_strike = guards(&s);
+        s.enemy_units.clear();
+        let quiet = guards(&s);
+        assert!(!quiet.is_empty());
+        assert!(under_strike.len() > quiet.len());
+        assert!(under_strike.len() <= HOME_CARRIERS);
+
+        // Once on guard they are not sent again, and stay out of waves.
+        for u in &mut s.units {
+            if quiet.contains(&u.info.handle) {
+                u.order = OrderInfo::Guard(Target::Unit(commander));
+            }
+        }
+        assert!(guards(&s).is_empty());
+        let mut b = Brain::new(&s).unwrap();
+        b.guard_commander();
+        assert!(quiet.iter().all(|&h| b.is_busy(h)));
+    }
+
+    /// The commander waits behind the base late in the match, and the next
+    /// anti-air post stands where it covers it there.
+    #[test]
+    fn posts_cover_the_commander() {
+        let mut s = view(Vec::new());
+        s.tick = COMMANDER_HOME;
+        let mut b = Brain::new(&s).unwrap();
+        let post = b.commander_post();
+        let (t, at, _) = b.home_flak().unwrap();
+        assert_eq!(t, S::LATTICE_ANTI_AIR_T2);
+        assert!((at - post).length() <= COVER_M);
+        b.guard_commander();
+        assert!(b.out.iter().any(|c| matches!(
+            c,
+            CommandKind::Move { target, .. } if *target == post
+        )));
+    }
+    /// A commander that cannot reach its post is not sent there again on
+    /// every think, and one that stands near enough is left alone.
+    #[test]
+    fn the_commander_is_not_sent_home_over_and_over() {
+        let mut s = view(Vec::new());
+        let mut orders = |at: Option<Vec2>| {
+            (0..COMMANDER_RETRY / crate::THINK_PERIOD)
+                .filter(|k| {
+                    s.tick = COMMANDER_HOME + k * crate::THINK_PERIOD;
+                    if let (Some(at), Some(u)) = (at, s.units.first_mut()) {
+                        assert!(u.info.unit_type.is_commander());
+                        (u.info.pos.x, u.info.pos.y) = (at.x, at.y);
+                    }
+                    let mut b = Brain::new(&s).unwrap();
+                    b.guard_commander();
+                    !b.out.is_empty()
+                })
+                .count()
+        };
+        assert_eq!(orders(None), 1);
+        assert_eq!(orders(Some(HOME - Vec2::new(250.0, 0.0))), 0);
     }
 }

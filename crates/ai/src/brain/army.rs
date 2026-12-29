@@ -459,7 +459,7 @@ impl Brain<'_> {
     }
 
     /// Whether this think falls in the player's window of a period.
-    fn window(&self, period: u32) -> bool {
+    pub(super) fn window(&self, period: u32) -> bool {
         let offset = u32::from(self.me) * 37 % period;
         (self.tick + offset) % period < crate::THINK_PERIOD
     }
