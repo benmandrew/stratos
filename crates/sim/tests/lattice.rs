@@ -1012,3 +1012,26 @@ fn railway_guns_are_built_beside_track() {
     s.run(20);
     assert!(s.pos(g).x < 1_900.0);
 }
+
+/// One slug down the files of a formation of 25 tanks kills three files
+/// of five: the 15 hits that the unit table's tier 4 measure counts.
+#[test]
+fn a_slug_takes_three_files_of_a_formation() {
+    let tank = UnitTypeId::MAIN_BATTLE_TANK;
+    let gap = 2.0 * tank.def().radius + 4.0;
+    let mut s = Scene::new();
+    s.railway();
+    gun(&mut s, at(2_000.0, 1_000.0));
+    let block: Vec<_> = (0..25)
+        .map(|k| {
+            let (file, rank) = ((k % 5) as f32 - 2.0, (k / 5) as f32);
+            (tank, at(2_000.0 + file * gap, 2_000.0 + rank * gap))
+        })
+        .collect();
+    let foes = s.spawn(1, &block);
+    s.spawn(0, &[(UnitTypeId::LATTICE_SPOTTER, at(2_000.0, 1_900.0))]);
+    s.run_until(30, "a shot", |s| s.sim.beams().iter().any(|b| b.owner == 0));
+    s.tick();
+    let dead = foes.iter().filter(|&&h| health(&s, h).is_none()).count();
+    assert_eq!(dead, 15);
+}

@@ -1353,8 +1353,9 @@ mod tests {
             let ground: f32 = (t.weapons.iter())
                 .filter(|w| w.targets.hits(Layer::Land))
                 .map(|w| match w.kind {
-                    // A slug pierces: it is worth its cost against ranks
-                    // of 15, about 240 units in formation.
+                    // A slug pierces: 15 hits are three files of a
+                    // formation of 25, which a test in tests/lattice.rs
+                    // checks.
                     WeaponKind::Slug => 15.0 * w.dps(),
                     _ => w.dps(),
                 })

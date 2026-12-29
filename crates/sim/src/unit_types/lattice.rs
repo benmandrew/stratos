@@ -118,9 +118,9 @@ const HEAVY_AA_GUN: Weapon = Weapon {
 /// The slug's reach across its line is its `damage_radius`.
 const RAIL_CANNON: Weapon = Weapon {
     range: 3_000.0,
-    reload: 6.0,
-    damage: 18_000.0,
-    damage_radius: 3.0,
+    reload: 20.0,
+    damage: 60_000.0,
+    damage_radius: 12.0,
     ..weapon("rail cannon", WeaponKind::Slug, Targets::LAND)
 };
 const HEAVY_FIGHTER_GUNS: Weapon = Weapon {

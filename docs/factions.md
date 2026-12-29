@@ -125,7 +125,8 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: railway gun
 
 - It moves only along its owner's finished links, at 15 m/s, and stops where they end. Health 60,000, footprint radius 16 m.
-- It takes 5 s to deploy before it fires and 5 s to pack before it moves. It fires a slug every 6 s to 3,000 m, in a straight line that needs a clear line of fire. The slug deals 18,000 damage to every enemy within 3 m of its line, until terrain or a shield stops it. The first draft had 5,000 damage every 20 s, a small part of what 20,000 mass of tanks deals. At these numbers the gun has the combat value of an experimental if a slug hits 15 targets.
+- It takes 5 s to deploy before it fires and 5 s to pack before it moves. It fires a slug every 20 s to 3,000 m, in a straight line that needs a clear line of fire. The slug deals 60,000 damage to every enemy whose footprint comes within 12 m of its line, until terrain or a shield stops it. The first draft had 5,000 damage within 3 m, a small part of what 20,000 mass of tanks deals.
+- The gun has the combat value of an experimental if each slug hits 15 targets, and that counts the full 60,000 damage for each. A slug fired along a formation of 25 T1 or T2 tanks kills 15 of them, three files of five, but it wastes most of its damage on units that small. Fired at 64 assault walkers, it kills 8.
 - If its track is destroyed under it, it cannot move until the track is rebuilt, but it can fire.
 - T3 engineers build it from a site, as the common rules say. The site must stand within 60 m of its owner's finished track, and the gun starts on the track.
 

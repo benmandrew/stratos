@@ -112,9 +112,9 @@ The rules for rail, riding, assembly lines, and the railway gun are in [factions
 | Heavy field gun | 3 | 1,100 | 5 | 180 | 1,750 | 45 | heavy gun: ballistic, 150–950 m, 315 (blast radius 30), 8 s |
 | Heavy anti-air carrier | 3 | 2,000 | 7 | 165 | 1,600 | 34 | heavy AA gun: direct, air only, 380 m, 60 (blast radius 8), 1 s |
 | Heavy fighter | 3 | 1,450 | 130 | 160 | 3,200 | 32 | heavy fighter guns: direct, air only, 180 m, 40, 0.5 s |
-| Railway gun | 4 | 60,000 | 15 | 20,000 | 200,000 | 600 | rail cannon: slug, 3,000 m, 18,000 to all within 3 m of its line, 6 s |
+| Railway gun | 4 | 60,000 | 15 | 20,000 | 200,000 | 600 | rail cannon: slug, 3,000 m, 60,000 to all within 12 m of its line, 20 s |
 
-The railway gun's build time is for one T3 engineer. A table test counts its slug as hitting 15 targets when it measures the gun's combat value.
+The railway gun's build time is for one T3 engineer. A table test counts its slug as hitting 15 targets, at full damage, when it measures the gun's combat value: what it hits in a formation of 25 tanks.
 
 All Lattice aircraft are fixed-wing. The fighters and the spotter plane turn at 4 g, change speed at 25 m/s², and roll in 0.4 s; the level bomber turns at 2 g, changes speed at 9 m/s², and rolls in 0.8 s. The spotter plane flies at 80 m, the fighter at 75 m, the heavy fighter at 85 m, and the level bomber at 70 m.
 
