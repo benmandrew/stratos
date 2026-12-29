@@ -20,18 +20,24 @@
 //!   they gather and then attack together. The objective is the nearest
 //!   known enemy structure, or, more often as the match goes on and always
 //!   once the army is large, the enemy base. It also defends the base,
-//!   scouts, and uses fighters, bombers and gunships. Fighting within an
-//!   engagement is left to the units.
+//!   scouts, and uses fighters, bombers and gunships. [`judge`] weighs the
+//!   army against the known enemy and takes units out of fights they are
+//!   losing; [`assault`] decides when and how an attack goes in. Fighting
+//!   within an engagement is left to the units.
 //! - Transports ([`transport`]) shuttle units from the rally point
 //!   towards the staging point, on the player's side of the map and clear
 //!   of known anti-air, and carry engineers to far deposits.
 
 mod army;
+mod assault;
 mod bastion;
 mod brood;
 mod economy;
+mod judge;
 mod lattice;
 mod raid;
+#[cfg(test)]
+mod scene;
 mod scout;
 mod transport;
 

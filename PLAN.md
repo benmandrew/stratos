@@ -206,6 +206,8 @@ The long columns, the stuck units and the look of a large fight. The user agreed
 - [ ] Effects: track marks, dust behind columns, smoke columns visible from far out, burning wrecks, gun recoil, hull rock and debris.
 - [ ] A sweep over the three mixed pairings, benchmarks and a review.
 
+The code for every step above is written and has unit tests. The open boxes wait for matches: they are ticked once sweeps, set-piece fights, and the battle scene have measured them.
+
 ## Faction looks
 
 The looks agreed in `docs/game-design.md`, "Faction looks". Technical approach in `docs/architecture.md`, "Graphics".

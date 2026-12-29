@@ -8,6 +8,7 @@ use sim::{
     UnitHandle, UnitTypeId as U, Vec2,
 };
 
+use super::assault::STAGE_RADIUS_M;
 use super::economy::is_anti_air;
 use super::{Brain, stream};
 
@@ -21,7 +22,7 @@ const RALLY_CROWD_M: f32 = 1_500.0;
 /// Units scatter this far around the rally point.
 const RALLY_SPREAD_M: f32 = 250.0;
 /// Enemies this close to the base are a threat to answer.
-const DEFEND_RADIUS_M: f32 = 1_500.0;
+pub(super) const DEFEND_RADIUS_M: f32 = 1_500.0;
 /// Ticks between chances to launch a land wave, and between changes of
 /// objective; players are staggered across the period.
 const WAVE_PERIOD: u32 = 600;
@@ -32,19 +33,17 @@ const WAVE_JOIN_CHANCE: f32 = 0.9;
 /// Land units at least this fast, in metres per second, move in a wave's
 /// fast group.
 const FAST_SPEED: f32 = 8.0;
-/// Waves gather this far short of the objective, at most half way from
-/// the rally point, within this radius, spread this far.
-const STAGE_DISTANCE_M: f32 = 1_200.0;
-const STAGE_RADIUS_M: f32 = 500.0;
+/// Waves gather spread this far round the staging point.
 const STAGE_SPREAD_M: f32 = 250.0;
-/// Units at the staging point attack once they are this share of the land
-/// army in the field, or at the player's window of this period.
-const STAGE_SHARE: f32 = 0.6;
-const STAGE_PERIOD: u32 = 1_800;
 /// Land units this far from the base are in the field.
-const FIELD_RADIUS_M: f32 = 2_000.0;
+pub(super) const FIELD_RADIUS_M: f32 = 2_000.0;
 /// Idle units in one cell of this size move as one group.
 const BATCH_CELL_M: f32 = 800.0;
+/// Fewer idle units than this in a cell do not go on alone. Those further
+/// than this from the staging point go back to the rally point, for the
+/// next wave.
+const GROUP_MIN: usize = 8;
+const STAGE_NEAR_M: f32 = 1_200.0;
 /// From this tick on, a wave period may be an assault on the enemy base;
 /// the chance rises over the ramp to its most.
 const ASSAULT_FROM: u32 = 9_000;
@@ -55,7 +54,7 @@ const ASSAULT_ARMY: usize = 400;
 /// An assault goes for known structures this close to the enemy start.
 const ASSAULT_RADIUS_M: f32 = 1_500.0;
 /// Units this close to a seen enemy commander go for it.
-const COMMANDER_PULL_M: f32 = 1_500.0;
+pub(super) const COMMANDER_PULL_M: f32 = 1_500.0;
 /// Idle units this close to their objective search round it.
 const SEARCH_RADIUS_M: f32 = 900.0;
 
@@ -89,8 +88,13 @@ pub(super) fn role(t: U) -> Role {
 
 /// Whether a type is a tier 4 unit. They walk at half the pace of the
 /// slowest others, so they get groups of their own.
-fn experimental(t: U) -> bool {
+pub(super) fn experimental(t: U) -> bool {
     t.def().tier == EXPERIMENTAL_TIER
+}
+
+/// Whether a type moves in a wave's fast group.
+pub(super) fn fast(t: U) -> bool {
+    t.def().max_speed >= FAST_SPEED
 }
 
 /// Minimum units waiting at the rally point for a land wave to leave.
@@ -115,6 +119,7 @@ impl Brain<'_> {
         let stage = self.stage(objective);
         self.go_for_commander();
         self.defend(threat);
+        self.withdraw(stage);
         self.transports(stage);
         self.handle_idle(objective, stage);
         self.launch_wave(stage);
@@ -308,22 +313,16 @@ impl Brain<'_> {
         }
     }
 
-    /// Where waves gather before they attack: short of the objective, on
-    /// the side of the rally point, so that they go in together rather
-    /// than one by one.
-    fn stage(&self, objective: Vec2) -> Vec2 {
-        let back = self.rally - objective;
-        let d = (STAGE_DISTANCE_M).min(0.5 * back.length());
-        self.clamp(objective + super::normalised(back) * d)
-    }
-
     /// Idle land units: from the base to the rally point; in the field on
     /// to the staging point, or past it to the objective, or round the
     /// objective once there. Units at the rally point wait for a wave, and
-    /// units at the staging point for the assault. A tier 4 unit is slow, so
+    /// units at the staging point for the assault. Units on their own do not
+    /// go on: near the staging point they join the others there, and from
+    /// further off they go back for the next wave. While the artillery
+    /// shells the objective, units short of it wait. A tier 4 unit is slow, so
     /// it does not wait for a wave: it sets out for the staging point at
     /// once, and goes in with the assault.
-    fn handle_idle(&mut self, objective: Vec2, stage: Vec2) {
+    pub(super) fn handle_idle(&mut self, objective: Vec2, stage: Vec2) {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         enum Errand {
             Rally,
@@ -333,6 +332,7 @@ impl Brain<'_> {
         }
         let cols = (self.extent.x / BATCH_CELL_M) as u32 + 1;
         let staged = (stage - objective).length();
+        let shelling = self.bombarding(objective);
         let mut batches: BTreeMap<(Errand, u32, bool), Vec<UnitHandle>> = BTreeMap::new();
         for u in self.free_units() {
             if role(u.info.unit_type) != Role::Land || !idle(u) {
@@ -349,6 +349,8 @@ impl Brain<'_> {
                 continue;
             } else if (here - self.base).length() < BASE_RADIUS_M {
                 Errand::Rally
+            } else if shelling && self.holds_line(here, objective) {
+                continue;
             } else if to_objective < SEARCH_RADIUS_M * 0.5 {
                 Errand::Search
             } else if to_objective + STAGE_RADIUS_M < staged {
@@ -363,7 +365,18 @@ impl Brain<'_> {
                 .or_default()
                 .push(u.info.handle);
         }
-        for ((errand, cell, _), units) in batches {
+        for ((errand, cell, giant), units) in batches {
+            let errand = if giant || units.len() >= GROUP_MIN {
+                errand
+            } else {
+                let middle = Vec2::new((cell % cols) as f32 + 0.5, (cell / cols) as f32 + 0.5);
+                let far = (middle * BATCH_CELL_M - stage).length() > STAGE_NEAR_M;
+                match errand {
+                    Errand::Stage if far => Errand::Rally,
+                    Errand::Push => Errand::Stage,
+                    e => e,
+                }
+            };
             let key = (errand as u64) << 32 | u64::from(cell);
             let target = match errand {
                 Errand::Rally => self.rally + self.disc(key, stream::RALLY) * RALLY_SPREAD_M,
@@ -376,67 +389,6 @@ impl Brain<'_> {
                 Errand::Rally => CommandKind::Move { units, target },
                 _ => CommandKind::AttackMove { units, target },
             });
-        }
-    }
-
-    /// Whether a unit waits at the staging point: there, and idle,
-    /// fighting or on its way to a point near it. Units fighting there
-    /// count: a staging point in contested ground would otherwise never
-    /// fill, and the armies would grind there for the rest of the match.
-    fn staged(&self, u: &OwnUnitInfo, stage: Vec2) -> bool {
-        let near = |p: Vec2| (p - stage).length() < STAGE_RADIUS_M;
-        near(u.info.pos.xy()) && u.move_target.is_none_or(near)
-    }
-
-    /// Sends the units at the staging point at the objective once most of
-    /// the army in the field has gathered there, or once the gathering has
-    /// gone on long enough.
-    fn launch_assault(&mut self, objective: Vec2, stage: Vec2) {
-        let base = self.base;
-        // Units that wait at a rally point far from home are not on their
-        // way yet. Only Lattice's is ever that far.
-        let far_rally = (self.rally - base).length() > FIELD_RADIUS_M;
-        // Units on their way there by rail are in the field too.
-        let mut out = (self.s.riders.iter())
-            .filter(|r| role(r.unit.unit_type) == Role::Land)
-            .filter(|r| (r.goal - stage).length() < STAGE_RADIUS_M)
-            .count();
-        let mut fast = Vec::new();
-        let mut slow = Vec::new();
-        let mut giants = Vec::new();
-        for u in self.free_units() {
-            if role(u.info.unit_type) != Role::Land {
-                continue;
-            }
-            // A staging point near home still counts its units.
-            let staged = self.staged(u, stage);
-            if !staged && (u.info.pos.xy() - base).length() < FIELD_RADIUS_M {
-                continue;
-            }
-            if !staged && far_rally && self.waiting(u) {
-                continue;
-            }
-            out += 1;
-            if staged {
-                if experimental(u.info.unit_type) {
-                    giants.push(u.info.handle);
-                } else if u.info.unit_type.def().max_speed >= FAST_SPEED {
-                    fast.push(u.info.handle);
-                } else {
-                    slow.push(u.info.handle);
-                }
-            }
-        }
-        let n = fast.len() + slow.len() + giants.len();
-        let gathered = n >= self.wave && n as f32 >= STAGE_SHARE * out as f32;
-        if n == 0 || !(gathered || self.window(STAGE_PERIOD)) {
-            return;
-        }
-        let target = self.clamp(objective + self.disc(1, stream::JITTER) * 80.0);
-        for units in [fast, slow, giants] {
-            if !units.is_empty() {
-                self.push(CommandKind::AttackMove { units, target });
-            }
         }
     }
 
@@ -456,6 +408,12 @@ impl Brain<'_> {
                         && (here - self.rally).length() < RALLY_CROWD_M
                 }
             }
+    }
+
+    /// Whether a unit in the field is on its way back to the rally point.
+    pub(super) fn going_back(&self, u: &OwnUnitInfo) -> bool {
+        u.order == OrderInfo::Move
+            && (u.move_target).is_some_and(|t| (t - self.rally).length() < RALLY_RADIUS_M)
     }
 
     /// Whether this think falls in the player's window of a period.
@@ -480,22 +438,22 @@ impl Brain<'_> {
         // One group per speed class, so that each moves at its slowest
         // member's speed and arrives together, but the slowest units do
         // not hold back the rest.
-        let mut fast = Vec::new();
+        let mut quick = Vec::new();
         let mut slow = Vec::new();
         let mut giants = Vec::new();
         for u in &reserve {
             if unit_f32(self.rand(u.info.id.0, stream::JOIN)) < WAVE_JOIN_CHANCE {
                 if experimental(u.info.unit_type) {
                     giants.push(u.info.handle);
-                } else if u.info.unit_type.def().max_speed >= FAST_SPEED {
-                    fast.push(u.info.handle);
+                } else if fast(u.info.unit_type) {
+                    quick.push(u.info.handle);
                 } else {
                     slow.push(u.info.handle);
                 }
             }
         }
         let target = self.clamp(stage + self.disc(0, stream::JITTER) * STAGE_SPREAD_M);
-        for units in [fast, slow, giants] {
+        for units in [quick, slow, giants] {
             if !units.is_empty() {
                 self.push(CommandKind::AttackMove { units, target });
             }
@@ -642,5 +600,49 @@ impl Brain<'_> {
                     .then(a.x.total_cmp(&b.x))
                     .then(a.y.total_cmp(&b.y))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::scene::{block, view};
+    use super::*;
+
+    /// Idle units in the field go on in groups; a few on their own go back
+    /// for the next wave, or join the others if they are near.
+    #[test]
+    fn stragglers_go_back_and_groups_go_on() {
+        let stage = Vec2::new(6_000.0, 5_000.0);
+        let mark = Vec2::new(7_200.0, 5_000.0);
+        let orders = |n: usize, at: Vec2| {
+            let s = view(9_100, block(0, U::LIGHT_TANK, n, at));
+            let mut b = Brain::new(&s).unwrap();
+            b.handle_idle(mark, stage);
+            let rally = b.rally;
+            (b.out.iter())
+                .map(|c| match c {
+                    CommandKind::Move { target, .. } if (*target - rally).length() < 300.0 => {
+                        "back"
+                    }
+                    CommandKind::AttackMove { target, .. }
+                        if (*target - stage).length() < 300.0 =>
+                    {
+                        "stage"
+                    }
+                    CommandKind::AttackMove { target, .. } if (*target - mark).length() < 200.0 => {
+                        "push"
+                    }
+                    c => panic!("{c:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let far = Vec2::new(3_300.0, 3_300.0);
+        assert_eq!(orders(3, far), ["back"]);
+        assert_eq!(orders(12, far), ["stage"]);
+        assert_eq!(orders(3, stage - Vec2::new(700.0, 0.0)), ["stage"]);
+        let close = mark - Vec2::new(690.0, 50.0);
+        assert_eq!(orders(3, close), ["stage"]);
+        assert_eq!(orders(12, close), ["push"]);
+        assert!(orders(12, stage).is_empty());
     }
 }
