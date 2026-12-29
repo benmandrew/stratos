@@ -59,6 +59,7 @@ pub use falls::Fall;
 pub use groups::{Board, Group, Groups, Waypoint, WaypointKind};
 pub use heightmap::Heightmap;
 pub use intel::{Ghost, INTEL_CELL_M, INTEL_PERIOD, Intel, RADAR_SPREAD};
+pub use lattice::gun::{DEPLOY_TICKS, SITE_TRACK_M};
 pub use lattice::net::{LINK_M, is_rail, track_fits};
 pub use lattice::route::plan_track;
 pub use lattice::view::{LineInfo, RiderInfo};

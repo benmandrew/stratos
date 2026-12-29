@@ -1,11 +1,13 @@
 //! What a Lattice player sees of its own rail and assembly lines. Nothing
 //! here is ever given for another player.
 
+use super::gun::DEPLOY_TICKS;
 use super::{RailView, line};
 use crate::math::Vec2;
 use crate::structures::StructureHandle;
 use crate::transports::Passenger;
 use crate::unit_types::UnitTypeId;
+use crate::units::UnitHandle;
 use crate::view::PlayerView;
 
 /// One of the player's own units on the rails.
@@ -43,6 +45,15 @@ impl PlayerView<'_> {
                 goal: t.goal(),
             })
         })
+    }
+
+    /// How far one of the player's own railway guns is deployed, from 0,
+    /// packed, to 1, ready to fire; `None` for any other unit.
+    pub fn deployed(&self, unit: UnitHandle) -> Option<f32> {
+        let i = self.sim.units.dense_index(unit)?;
+        let gun = self.sim.gun(i)?;
+        (self.sim.units.owner[i] == self.player)
+            .then(|| f32::from(gun.deployed) / f32::from(DEPLOY_TICKS))
     }
 
     /// The run of one type that one of the player's own factories is on.

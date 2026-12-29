@@ -105,6 +105,7 @@ pub fn stand_in(t: UnitTypeId) -> UnitTypeId {
         U::LATTICE_HEAVY_GUN => U::HEAVY_ARTILLERY,
         U::LATTICE_HEAVY_AA_CARRIER => U::HEAVY_AA,
         U::LATTICE_HEAVY_FIGHTER => U::AIR_SUPERIORITY,
+        U::LATTICE_RAILWAY_GUN => U::HEAVY_ARTILLERY,
         _ => t,
     }
 }

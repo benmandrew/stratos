@@ -9,9 +9,9 @@
 //! little cheaper than Bastion's, because it wants many of them, and its
 //! turrets a little weaker.
 
-use super::{StructureKind, StructureType, StructureTypeId, structure as base};
+use super::{StructureKind, StructureType, StructureTypeId, assembly, structure as base};
 use crate::faction::Faction;
-use crate::unit_types::{Targets, Weapon, WeaponKind, weapon};
+use crate::unit_types::{Targets, UnitTypeId, Weapon, WeaponKind, weapon};
 
 /// The ID of the table's first type.
 pub(super) const FIRST: u8 = (super::BASTION.len() + super::brood::TYPES.len()) as u8;
@@ -41,6 +41,7 @@ impl StructureTypeId {
     pub const LATTICE_RADAR_T1: Self = Self(FIRST + 20);
     pub const LATTICE_RADAR_T2: Self = Self(FIRST + 21);
     pub const LATTICE_RADAR_T3: Self = Self(FIRST + 22);
+    pub const LATTICE_RAILWAY_GUN_SITE: Self = Self(FIRST + 23);
 }
 
 const LINE_TURRET_GUN: Weapon = Weapon {
@@ -340,4 +341,5 @@ pub(super) const TYPES: &[StructureType] = &[
         energy_upkeep: 180.0,
         ..structure("T3 signal mast", StructureKind::Radar, 3)
     },
+    assembly(UnitTypeId::LATTICE_RAILWAY_GUN, "railway gun"),
 ];

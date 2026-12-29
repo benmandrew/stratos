@@ -136,6 +136,13 @@ fn players_build_only_their_factions_structures() {
                 .find(|&i| !u.types()[i].is_commander())
                 .unwrap();
             let engineer: UnitHandle = u.handle_at(i);
+            // A site that must stand by track goes by the free hub.
+            let railed = t.def().assembles.is_some_and(|u| u.def().rail_bound);
+            let hub = sim.structures().footprints().first().map(|f| f.centre());
+            let pos = match hub {
+                Some(hub) if railed => hub + Vec2::new(55.0, 0.0),
+                _ => pos,
+            };
             run(
                 &mut sim,
                 vec![CommandKind::Build {

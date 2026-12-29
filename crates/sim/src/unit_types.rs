@@ -83,6 +83,11 @@ pub enum WeaponKind {
     /// beam of more than one tick repeats the ray every tick, re-aimed,
     /// for `beam_ticks` ticks; `damage` applies on each.
     Instant { beam_ticks: u16 },
+    /// A solid shot that flies its whole range in the tick it is fired,
+    /// in a straight line through its target, and damages every enemy
+    /// within `damage_radius` of the line. Only terrain and enemy shields
+    /// stop it.
+    Slug,
 }
 
 /// One weapon of a unit type.
@@ -131,7 +136,10 @@ impl Weapon {
     /// fire at a target: direct fire and instant hits, which fly straight.
     /// Shells arc, missiles climb and bombs fall, so they do not.
     pub fn needs_line_of_fire(&self) -> bool {
-        matches!(self.kind, WeaponKind::Direct | WeaponKind::Instant { .. })
+        matches!(
+            self.kind,
+            WeaponKind::Direct | WeaponKind::Instant { .. } | WeaponKind::Slug
+        )
     }
 
     /// Ticks between searches for a new target. A search costs about the
@@ -206,6 +214,8 @@ pub struct UnitType {
     /// Whether it can be built: every type but the commander. Factories
     /// build those below tier 4; see [`UnitType::factory_built`].
     pub buildable: bool,
+    /// Whether the unit moves only on its owner's track: see `lattice`.
+    pub rail_bound: bool,
     /// Income the unit gives its owner while alive, per second.
     pub mass_income: f32,
     pub energy_income: f32,
@@ -643,6 +653,7 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         vision: 150.0,
         radar: 0.0,
         buildable: true,
+        rail_bound: false,
         mass_income: 0.0,
         energy_income: 0.0,
         mass_storage: 0.0,
@@ -1131,7 +1142,11 @@ mod tests {
                 }
             }
             for w in t.weapons {
-                assert!(w.range <= MAX_RANGE && w.min_range < w.range, "{}", w.name);
+                let reach = match w.kind {
+                    WeaponKind::Slug => 3.0 * MAX_RANGE,
+                    _ => MAX_RANGE,
+                };
+                assert!(w.range <= reach && w.min_range < w.range, "{}", w.name);
                 assert!(w.reload > 0.0 && w.damage > 0.0 && w.spread >= 0.0);
                 match w.kind {
                     WeaponKind::Bomb => assert_eq!(t.layer, Layer::Air),
@@ -1142,6 +1157,7 @@ mod tests {
                         // The arc reaches full range at 45 degrees.
                         assert!(w.speed * w.speed / GRAVITY >= w.range, "{}", w.name);
                     }
+                    WeaponKind::Slug => assert!(w.damage_radius > 0.0),
                     _ => assert!(w.speed > 0.0),
                 }
             }
@@ -1336,7 +1352,12 @@ mod tests {
         for t in UNIT_TYPES.iter().filter(|t| t.tier == EXPERIMENTAL_TIER) {
             let ground: f32 = (t.weapons.iter())
                 .filter(|w| w.targets.hits(Layer::Land))
-                .map(Weapon::dps)
+                .map(|w| match w.kind {
+                    // A slug pierces: it is worth its cost against ranks
+                    // of 15, about 240 units in formation.
+                    WeaponKind::Slug => 15.0 * w.dps(),
+                    _ => w.dps(),
+                })
                 .sum();
             let toughness = t.health + t.shield.map_or(0.0, |s| s.health);
             let r = (toughness * ground).sqrt() / t.mass / light;

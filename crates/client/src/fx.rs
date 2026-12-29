@@ -539,7 +539,7 @@ fn muzzle_flash(
         WeaponKind::Direct => (1.8 + 0.1 * w.damage_radius, 2.2, false),
         WeaponKind::Ballistic => ((1.8 + 0.3 * w.damage_radius).min(10.0), 1.8, true),
         WeaponKind::Homing { .. } => (1.4, 1.0, true),
-        WeaponKind::Bomb | WeaponKind::Instant { .. } => return,
+        WeaponKind::Bomb | WeaponKind::Instant { .. } | WeaponKind::Slug => return,
     };
     let hot = fx_colour(owner)
         .mix(&Color::srgb(1.0, 0.9, 0.55), 0.6)

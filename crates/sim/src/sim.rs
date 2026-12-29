@@ -502,6 +502,7 @@ impl Sim {
         self.acquire_targets();
         timings.targeting = lap();
         self.move_units(); // Phase 3.
+        crate::lattice::gun::drive(self);
         timings.movement = lap();
         self.fire_weapons(); // Phase 4.
         timings.weapons = lap();
@@ -858,6 +859,10 @@ impl Sim {
             return None;
         }
         let footprint = site_footprint(&self.nav, &self.heightmap, &self.map_info, stype, pos)?;
+        let on_rails = stype.def().assembles.is_some_and(|u| u.def().rail_bound);
+        if on_rails && !crate::lattice::gun::may_site(self, player, footprint.centre()) {
+            return None;
+        }
         (!self.nav.has_structure(footprint)).then_some(footprint)
     }
 
@@ -1104,6 +1109,7 @@ impl Sim {
             .collect();
         rows.sort_unstable();
         rows.dedup();
+        rows = self.take_guns(rows, target, order, false);
         for layer in [Layer::Land, Layer::Air] {
             let mut members: Vec<usize> = rows
                 .iter()
@@ -1780,11 +1786,16 @@ impl Sim {
         let id = EntityId(self.next_entity_id);
         self.next_entity_id += 1;
         let t = unit_type.def();
-        let mut pos = pos;
+        let track = t
+            .rail_bound
+            .then(|| crate::lattice::gun::berth(self, owner, pos))
+            .flatten();
+        let mut pos = track.unwrap_or(pos);
         let z = match t.layer {
             Layer::Land => {
                 let cell = self.nav.cell_at(pos);
-                if !self.nav.passable(cell, t.clearance)
+                if track.is_none()
+                    && !self.nav.passable(cell, t.clearance)
                     && let Some(c) = self.nav.nearest_passable(cell, t.clearance, SNAP_RADIUS)
                 {
                     pos = self.nav.cell_centre(c);
@@ -1806,6 +1817,9 @@ impl Sim {
         }
         if unit_type.is_commander() {
             self.match_state.commander_spawned(owner);
+        }
+        if t.rail_bound {
+            crate::lattice::gun::spawned(self, id, h);
         }
         if let Some(r) = rally {
             // A rally point at a ferry's pick-up sends boardable units to
@@ -1922,7 +1936,8 @@ impl Sim {
             }
             let p = u.pos[i].xy();
             let cell = self.nav.cell_at(p);
-            if !self.nav.passable(cell, t.clearance)
+            if !t.rail_bound
+                && !self.nav.passable(cell, t.clearance)
                 && let Some(c) = self.nav.nearest_passable(cell, t.clearance, SNAP_RADIUS)
             {
                 let q = self.nav.cell_centre(c);
@@ -2085,7 +2100,8 @@ impl Sim {
             match t.layer {
                 Layer::Land => {
                     let cell = self.nav.cell_at(p.xy());
-                    if !self.nav.passable(cell, t.clearance)
+                    if !t.rail_bound
+                        && !self.nav.passable(cell, t.clearance)
                         && self
                             .nav
                             .nearest_passable(cell, t.clearance, SNAP_RADIUS)
@@ -2273,7 +2289,7 @@ impl Sim {
                 if !alive(h) {
                     return Err(format!("row {i} attacks a dead target"));
                 }
-                if u.target[i].is_none() {
+                if u.target[i].is_none() && !u.unit_type[i].def().rail_bound {
                     return Err(format!("row {i} attacks without a move order"));
                 }
             }

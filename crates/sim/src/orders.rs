@@ -87,7 +87,8 @@ impl Sim {
                 .filter(|f| f.is_finite())
                 .map(|f| libm::remainderf(f, std::f32::consts::TAU)),
         };
-        let mut rows = self.own_rows_of(player, units);
+        let rows = self.own_rows_of(player, units);
+        let mut rows = self.take_guns(rows, wp.pos, kind.order(), queue);
         if !queue {
             for &i in &rows {
                 self.units.work[i].clear();
@@ -335,6 +336,7 @@ impl Sim {
             let me = self.units.dense_index(h);
             rows.retain(|&i| Some(i) != me);
         }
+        rows.retain(|&i| !self.units.unit_type[i].def().rail_bound);
         for &i in &rows {
             self.units.work[i].clear();
         }
@@ -588,7 +590,8 @@ impl Sim {
             && u.order[i] == Order::Move
             && !u.combat[i].engaged
             && u.work[i].jobs.is_empty()
-            && !u.unit_type[i].def().is_engineer();
+            && !u.unit_type[i].def().is_engineer()
+            && !u.unit_type[i].def().rail_bound;
         if !idle || (by.from - u.pos[i].xy()).length() > RETURN_FIRE_MAX_M {
             return false;
         }

@@ -121,7 +121,7 @@ fn tracer(shot: &FrameShot) -> impl Iterator<Item = Line> {
         WeaponKind::Ballistic => (6.0, Color::srgb(1.0, 0.7, 0.3)),
         WeaponKind::Homing { .. } => (5.0, Color::WHITE),
         WeaponKind::Bomb => (3.0, Color::srgb(0.2, 0.2, 0.2)),
-        WeaponKind::Instant { .. } => (0.0, Color::NONE),
+        WeaponKind::Instant { .. } | WeaponKind::Slug => (0.0, Color::NONE),
     };
     let line =
         |a: Vec3, b: Vec3, colours| Line::moving(shot.prev, shot.cur, a, b, FX_WIDTH, colours);

@@ -251,7 +251,7 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
     frame.shots.clear();
     for k in 0..p.len() {
         let def = p.weapons()[k].def();
-        if matches!(def.kind, WeaponKind::Instant { .. }) {
+        if matches!(def.kind, WeaponKind::Instant { .. } | WeaponKind::Slug) {
             continue;
         }
         let own = viewpoint.0 == Some(p.owners()[k]);

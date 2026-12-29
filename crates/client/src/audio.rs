@@ -140,6 +140,7 @@ impl Cue {
             WeaponKind::Homing { .. } => Cue::Missile,
             WeaponKind::Bomb => Cue::Bomb,
             WeaponKind::Instant { .. } => Cue::Beam,
+            WeaponKind::Slug => Cue::LongRangeGun,
         }
     }
 }

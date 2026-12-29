@@ -299,7 +299,11 @@ impl<'a> PlayerView<'a> {
             .filter(move |&i| u.owner[i] == self.player)
             .map(move |i| {
                 let group = self.sim.groups.get(u.mv[i].group);
-                let (plan, loop_back) = group.map_or((Vec::new(), None), plan_of);
+                let (mut plan, loop_back) = group.map_or((Vec::new(), None), plan_of);
+                let gun = self.sim.gun(i);
+                if let Some(g) = gun {
+                    plan.clone_from(&g.plan);
+                }
                 let carried = u.unit_type[i]
                     .def()
                     .is_transport()
@@ -307,7 +311,7 @@ impl<'a> PlayerView<'a> {
                     .flatten();
                 OwnUnitInfo {
                     info: self.unit(i),
-                    move_target: u.target[i],
+                    move_target: gun.map_or(u.target[i], |g| g.plan.first().map(|w| w.pos)),
                     order: self.order_info(u.order[i]),
                     engaged: u.combat[i].weapons.iter().any(|w| w.target.is_some()),
                     jobs: u.work[i].jobs.clone(),

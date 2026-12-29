@@ -677,3 +677,338 @@ fn enemies_never_see_riders() {
     }
     assert_eq!(on_board, units.len());
 }
+
+/// Metres from a point to the player's nearest track.
+fn off_track(s: &Scene, p: Vec2) -> f32 {
+    let net = s.sim.rail(0);
+    let ends = net
+        .links
+        .iter()
+        .map(|&(a, b)| (net.nodes[a as usize].pos, net.nodes[b as usize].pos));
+    ends.map(|(a, b)| {
+        let along = b - a;
+        let t = ((p - a).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+        (a + along * t - p).length()
+    })
+    .fold(f32::INFINITY, f32::min)
+}
+
+fn gun(s: &mut Scene, pos: Vec2) -> UnitHandle {
+    s.spawn(0, &[(UnitTypeId::LATTICE_RAILWAY_GUN, pos)])[0]
+}
+
+fn health(s: &Scene, h: UnitHandle) -> Option<f32> {
+    let u = s.sim.units();
+    u.dense_index(h).map(|i| u.health()[i])
+}
+
+/// A railway gun deploys, fires one slug through everything on its line,
+/// packs, and drives without ever leaving its track.
+#[test]
+fn railway_gun_pierces_and_stays_on_track() {
+    let mut s = Scene::new();
+    let (_, junctions) = s.railway();
+    // A branch north from the fifth junction.
+    let fifth = 1_000.0 + 181.0 * 5.0;
+    let branch: Vec<_> = (1..=4)
+        .map(|k| {
+            let y = 1_000.0 + 180.0 * k as f32;
+            (StructureTypeId::LATTICE_JUNCTION, cell(fifth, y))
+        })
+        .collect();
+    s.build(&branch);
+    // It appears on the track, though the point is beside it.
+    let g = gun(&mut s, at(1_200.0, 1_030.0));
+    assert!(off_track(&s, s.pos(g)) < 0.1);
+    // Along the branch and back: never off the track, never fast.
+    for goal in [at(fifth, 1_720.0), at(2_600.0, 1_000.0)] {
+        s.attack_move(&[g], goal);
+        let (mut last, mut most) = (s.pos(g), 0.0f32);
+        for _ in 0..150 * TICK_RATE_HZ {
+            s.tick();
+            let p = s.pos(g);
+            assert!(off_track(&s, p) < 0.1, "at {p:?}");
+            most = most.max((p - last).length());
+            last = p;
+        }
+        assert!((last - goal).length() < 10.0, "at {last:?}, not {goal:?}");
+        assert!((1.3..1.6).contains(&most), "{most} m in a tick");
+    }
+
+    // Four walkers in a line, one behind the other, and one beside it.
+    let walkers: Vec<_> = [700.0, 900.0, 1_100.0, 1_300.0]
+        .map(|d| (UnitTypeId::ASSAULT_WALKER, at(2_600.0, 1_000.0 + d)))
+        .into_iter()
+        .chain([(UnitTypeId::ASSAULT_WALKER, at(2_680.0, 1_900.0))])
+        .collect();
+    let foes = s.spawn(1, &walkers);
+    s.spawn(0, &[(UnitTypeId::LATTICE_SPOTTER, at(2_600.0, 1_800.0))]);
+    let full = UnitTypeId::ASSAULT_WALKER.def().health;
+    s.run_until(30, "a shot", |s| s.sim.beams().iter().any(|b| b.owner == 0));
+    s.tick();
+    let hurt = |h| health(&s, h).is_none_or(|x| x < full);
+    assert!(foes[..4].iter().all(|&h| hurt(h)), "the slug pierces");
+    assert!(!hurt(foes[4]), "it has no blast");
+    assert_eq!(s.sim.view_for(0).deployed(g), Some(1.0));
+
+    // Told to drive off, it packs first.
+    let stood = s.pos(g);
+    let units = vec![g];
+    let target = at(1_000.0, 1_000.0);
+    s.command(0, CommandKind::Move { units, target });
+    s.run(4);
+    assert_eq!(s.pos(g), stood);
+    s.run(3);
+    assert!((s.pos(g) - stood).length() > 5.0);
+    // Cut off, it stops at the end of its track.
+    s.remove(vec![junctions[2]]);
+    s.run(120);
+    let end = 1_000.0 + 181.0 * 4.0;
+    assert!((s.pos(g).x - end).abs() < 10.0, "at {:?}", s.pos(g));
+}
+
+/// The slug stops at an enemy shield, which takes its damage, and at a
+/// ridge; behind either, nobody is hurt.
+#[test]
+fn railway_gun_is_stopped_by_shields() {
+    let mut s = Scene::new();
+    s.railway();
+    s.spawn(1, &[(UnitTypeId::COMMANDER, at(3_800.0, 200.0))]);
+    // One walker short of the shield, one under it.
+    let shield = at(2_000.0, 2_400.0);
+    s.command(
+        1,
+        CommandKind::DebugStructure {
+            structure_type: StructureTypeId::SHIELD_GENERATOR,
+            pos: shield,
+        },
+    );
+    s.command(
+        1,
+        CommandKind::DebugStructure {
+            structure_type: StructureTypeId::ENERGY_GENERATOR_T3,
+            pos: at(3_400.0, 3_400.0),
+        },
+    );
+    s.tick();
+    let row = |s: &Scene| {
+        let types = s.sim.structures().types();
+        let is = |&t: &StructureTypeId| t == StructureTypeId::SHIELD_GENERATOR;
+        types.iter().position(is).unwrap()
+    };
+    s.run_until(40, "the shield", |s| {
+        s.sim.structures().shields()[row(s)].is_up()
+    });
+    s.run(10);
+    let g = gun(&mut s, at(2_000.0, 1_000.0));
+    let walker = UnitTypeId::ASSAULT_WALKER;
+    let foes = s.spawn(
+        1,
+        &[
+            (walker, at(2_000.0, 2_000.0)),
+            (walker, at(2_000.0, 2_350.0)),
+        ],
+    );
+    s.spawn(0, &[(UnitTypeId::LATTICE_SPOTTER, at(2_000.0, 1_900.0))]);
+    s.run_until(30, "a shot", |s| s.sim.beams().iter().any(|b| b.owner == 0));
+    let hit = *s.sim.impacts().iter().find(|i| i.shield.is_some()).unwrap();
+    assert!((hit.pos.y - 2_200.0).abs() < 10.0, "{hit:?}");
+    s.tick();
+    let full = walker.def().health;
+    assert!(health(&s, foes[0]).is_none_or(|h| h < full));
+    assert_eq!(health(&s, foes[1]), Some(full));
+    let pool = s.sim.structures().shields()[row(&s)].hp;
+    assert_eq!(pool, 0.0, "the shield took it");
+    assert!(s.sim.view_for(1).deployed(g).is_none());
+}
+
+/// No line of fire, no shot: a ridge between the gun and its target.
+#[test]
+fn railway_gun_needs_a_line_of_fire() {
+    let mut h = vec![0u16; (SAMPLES * SAMPLES) as usize];
+    for y in 150..155 {
+        for x in 0..SAMPLES {
+            h[(y * SAMPLES + x) as usize] = 60 * 64;
+        }
+    }
+    let mut s = Scene::on(Heightmap::from_raw(SAMPLES, SAMPLES, h));
+    s.railway();
+    gun(&mut s, at(2_000.0, 1_000.0));
+    s.spawn(1, &[(UnitTypeId::ASSAULT_WALKER, at(2_000.0, 1_900.0))]);
+    s.spawn(0, &[(UnitTypeId::LATTICE_SPOTTER, at(2_000.0, 1_800.0))]);
+    for _ in 0..200 {
+        s.tick();
+        assert!(s.sim.beams().iter().all(|b| b.owner != 0));
+    }
+}
+
+/// A gun told to attack a structure out of range drives until it can
+/// shoot, and goes on alike after a save.
+#[test]
+fn railway_gun_attacks_and_survives_a_save() {
+    let mut s = Scene::new();
+    s.railway();
+    let g = gun(&mut s, HUB);
+    let kind = CommandKind::DebugStructure {
+        structure_type: StructureTypeId::MASS_STORAGE,
+        pos: at(3_900.0, 2_000.0),
+    };
+    s.command(1, kind);
+    s.tick();
+    let last = s.sim.structures().len() - 1;
+    let target = s.sim.structures().handle_at(last);
+    s.spawn(0, &[(UnitTypeId::LATTICE_SPOTTER, at(3_800.0, 1_900.0))]);
+    s.run(1);
+    let units = vec![g];
+    let target = sim::Target::Structure(target);
+    s.command(0, CommandKind::Attack { units, target });
+    s.run(8);
+    assert!(s.pos(g).x > 1_010.0, "it closes in");
+    let bytes = s.sim.save(&SaveInfo::default());
+    let (mut b, _) = Sim::load(&bytes, Some(&s.sim)).unwrap();
+    assert!(b.save(&SaveInfo::default()) == bytes);
+    let mut fired = false;
+    for _ in 0..60 * TICK_RATE_HZ {
+        assert_eq!(s.sim.tick(), b.tick());
+        fired |= s.sim.beams().iter().any(|b| b.owner == 0);
+    }
+    assert!(fired);
+    assert!(s.pos(g).x < 1_400.0, "it stopped as soon as it could fire");
+}
+
+/// Random orders for tanks, guns and engineers while junctions come and
+/// go, with the invariants checked every tick and a save half way.
+#[test]
+fn random_orders_keep_the_rules() {
+    let mut rides = 0;
+    for seed in 0..12u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) % n
+        };
+        let mut s = Scene::new();
+        s.railway();
+        s.spawn(1, &[(UnitTypeId::COMMANDER, at(3_800.0, 3_800.0))]);
+        let mut list = vec![(UnitTypeId::COMMANDER, at(700.0, 700.0))];
+        for k in 0..32 {
+            let unit_type = match k % 8 {
+                0 => UnitTypeId::LATTICE_ENGINEER_T1,
+                1 => UnitTypeId::LATTICE_RAILWAY_GUN,
+                2 => UnitTypeId::LATTICE_LINE_TANK,
+                _ => UnitTypeId::LATTICE_HEAVY_TANK,
+            };
+            list.push((unit_type, at(900.0 + 14.0 * k as f32, 900.0)));
+        }
+        let units = s.spawn(0, &list);
+        let foes: Vec<_> = (0..6)
+            .map(|k| {
+                let pos = at(1_500.0 + 300.0 * k as f32, 1_500.0);
+                (UnitTypeId::ASSAULT_WALKER, pos)
+            })
+            .collect();
+        let foes = s.spawn(1, &foes);
+        let mut twin: Option<Sim> = None;
+        for t in 0..2_000 {
+            if t % 100 == 0 {
+                let some: Vec<_> = units.iter().copied().filter(|_| roll(3) == 0).collect();
+                let x = [300.0, 700.0, 3_000.0, 3_300.0][roll(4) as usize];
+                let target = at(x + roll(400) as f32, 600.0 + roll(900) as f32);
+                let queue = roll(3) == 0;
+                let kind = match roll(4) {
+                    0 => WaypointKind::Move,
+                    1 => WaypointKind::Patrol,
+                    _ => WaypointKind::AttackMove,
+                };
+                let foe = sim::Target::Unit(foes[roll(6) as usize]);
+                let mate = sim::Target::Unit(units[roll(33) as usize]);
+                let rows = s.sim.structures().len() as u64;
+                let place = [
+                    StructureTypeId::LATTICE_JUNCTION,
+                    StructureTypeId::LATTICE_HUB,
+                    StructureTypeId::LATTICE_MASS_EXTRACTOR_T1,
+                ][roll(3) as usize];
+                let order = match roll(14) {
+                    0 => CommandKind::Attack {
+                        units: some,
+                        target: foe,
+                    },
+                    1 => CommandKind::Guard {
+                        units: some,
+                        target: mate,
+                    },
+                    2 => CommandKind::Stop { units: some },
+                    3 if rows > 0 => CommandKind::DebugRemoveStructure {
+                        structures: vec![s.sim.structures().handle_at(roll(rows) as usize)],
+                    },
+                    4 => CommandKind::Build {
+                        units: some,
+                        structure_type: place,
+                        pos: target,
+                        queue,
+                    },
+                    // Track that was cut may come back.
+                    5 | 6 => CommandKind::DebugStructure {
+                        structure_type: StructureTypeId::LATTICE_JUNCTION,
+                        pos: cell(1_000.0 + 181.0 * (1 + roll(10)) as f32, 1_000.0),
+                    },
+                    7 => CommandKind::March {
+                        units: some,
+                        target,
+                        kind,
+                        queue,
+                        facing: None,
+                    },
+                    _ => CommandKind::Waypoint {
+                        units: some,
+                        target,
+                        kind,
+                        queue,
+                        facing: None,
+                    },
+                };
+                s.command(0, order);
+                if let Some(b) = &mut twin {
+                    let last = s.sim.log().as_slice().last().unwrap().clone();
+                    b.insert_command(last).unwrap();
+                }
+            }
+            let hash = s.sim.tick();
+            if let Err(e) = s.sim.check_invariants() {
+                panic!("seed {seed}, tick {t}: {e}");
+            }
+            if let Some(b) = &mut twin {
+                assert_eq!(b.tick(), hash, "seed {seed}, tick {t}");
+            }
+            if t == 1_000 {
+                let bytes = s.sim.save(&SaveInfo::default());
+                twin = Some(Sim::load(&bytes, Some(&s.sim)).unwrap().0);
+            }
+        }
+        rides += s.sim.mechanic_uses(0);
+    }
+    assert!(rides > 20, "{rides} rides");
+}
+
+/// T3 engineers build a railway gun from a site, which must stand by
+/// their own finished track. The gun then stands on that track.
+#[test]
+fn railway_guns_are_built_beside_track() {
+    let mut s = Scene::new();
+    s.railway();
+    let site = StructureTypeId::LATTICE_RAILWAY_GUN_SITE;
+    assert!(s.sim.check_site(0, site, at(2_000.0, 1_050.0)).is_some());
+    assert!(s.sim.check_site(0, site, at(2_000.0, 1_200.0)).is_none());
+    assert!(s.sim.check_site(1, site, at(2_000.0, 1_050.0)).is_none());
+    s.build(&[(site, at(2_000.0, 1_050.0))]);
+    s.run(1);
+    let u = s.sim.units();
+    assert_eq!(u.types(), [UnitTypeId::LATTICE_RAILWAY_GUN]);
+    let g = u.handle_at(0);
+    assert!(off_track(&s, s.pos(g)) < 0.1);
+    s.attack_move(&[g], at(1_000.0, 1_000.0));
+    s.run(20);
+    assert!(s.pos(g).x < 1_900.0);
+}

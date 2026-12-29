@@ -544,6 +544,7 @@ impl Sim {
             {
                 self.units.work[i].clear();
                 self.units.clear_order(i);
+                self.stop_gun(i);
             }
         }
     }

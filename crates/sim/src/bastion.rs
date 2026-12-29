@@ -431,7 +431,9 @@ mod tests {
                 s.command(p, kind);
             }
             s.tick();
-            assert_eq!(s.sim.structures.len(), 5);
+            // Lattice starts with a free hub.
+            let hub = usize::from(faction == Faction::Lattice);
+            assert_eq!(s.sim.structures.len(), 5 + hub);
             let factories = vec![s.sim.structures.handle_at(s.row(S::LAND_FACTORY_T1))];
             s.command(
                 0,

@@ -164,7 +164,7 @@ impl Trip {
 /// and those that move on the rails themselves.
 pub(crate) fn can_ride(t: UnitTypeId) -> bool {
     let d = t.def();
-    d.layer == Layer::Land && d.buildable && d.radius <= MAX_RIDER_M
+    d.layer == Layer::Land && d.buildable && !d.rail_bound && d.radius <= MAX_RIDER_M
 }
 
 /// What a rider did in a tick.

@@ -241,7 +241,7 @@ impl Projectiles {
             let Some(def) = w.get() else {
                 return Err(format!("projectile {i} has unknown weapon {w:?}"));
             };
-            if matches!(def.kind, WeaponKind::Instant { .. }) {
+            if matches!(def.kind, WeaponKind::Instant { .. } | WeaponKind::Slug) {
                 return Err(format!("projectile {i} is from an instant weapon"));
             }
             if self.age[i] > lifetime_ticks(def) {
@@ -364,7 +364,7 @@ impl Sim {
                         }
                         *prev + *vel * TICK_SECONDS
                     }
-                    WeaponKind::Instant { .. } => {
+                    WeaponKind::Instant { .. } | WeaponKind::Slug => {
                         unreachable!("instant weapons fire no projectiles")
                     }
                 };

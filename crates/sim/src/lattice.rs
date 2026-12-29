@@ -1,4 +1,4 @@
-//! Lattice mechanics: rail, riding and assembly lines.
+//! Lattice mechanics: rail, riding, assembly lines and the railway gun.
 //!
 //! - [`net`]: the network of finished hubs, junctions and extractors, and
 //!   the ways between them. An extractor pays only while its part of the
@@ -6,10 +6,12 @@
 //! - [`route`]: the junctions that link a new extractor or hub.
 //! - [`ride`]: long orders for land units go by rail.
 //! - [`line`]: factories that keep building one type speed up.
+//! - [`gun`]: a unit that keeps to the track.
 //!
 //! The types are in `unit_types/lattice.rs` and `structure_types/lattice.rs`.
 //! See `docs/factions.md` for the rules.
 
+pub(crate) mod gun;
 pub(crate) mod line;
 pub(crate) mod net;
 pub(crate) mod ride;
@@ -41,6 +43,8 @@ pub(crate) const BALANCE: &[f32] = &[
     line::LINE_STEP,
     line::LINE_MAX,
     line::LINE_IDLE_TICKS as f32,
+    gun::DEPLOY_TICKS as f32,
+    gun::SITE_TRACK_M,
 ];
 
 /// The state of Lattice's mechanics.
@@ -52,6 +56,8 @@ pub(crate) struct State {
     pub trips: Vec<ride::Trip>,
     /// Factories' runs of one type, sorted by factory.
     pub lines: Vec<line::Line>,
+    /// Railway guns, sorted by ID.
+    pub guns: Vec<gun::Gun>,
     /// Derived: see [`net`].
     pub net: net::Net,
 }
@@ -59,6 +65,7 @@ persist_struct!(State {
     uses,
     trips,
     lines,
+    guns,
     net
 });
 
@@ -92,6 +99,10 @@ impl State {
         for l in &self.lines {
             l.hash_into(h);
         }
+        h.write_u64(self.guns.len() as u64);
+        for g in &self.guns {
+            g.hash_into(h);
+        }
     }
 }
 
@@ -105,7 +116,8 @@ pub(crate) fn validate(sim: &Sim) -> Result<(), String> {
         }
     }
     ride::validate(sim)?;
-    line::validate(sim)
+    line::validate(sim)?;
+    gun::validate(sim)
 }
 
 /// Phase 2, after the engineers and before targets, plans and routes, so
@@ -154,6 +166,7 @@ fn free_hubs(sim: &mut Sim) {
 /// whether it removed any.
 pub(crate) fn resolve(sim: &mut Sim) -> bool {
     net::refresh(sim);
+    gun::forget_dead(sim);
     sim.run_trips()
 }
 

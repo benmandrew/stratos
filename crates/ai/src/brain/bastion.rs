@@ -178,7 +178,9 @@ mod tests {
         }
         let view = sim.view_for(0);
         let mut s = Snapshot::capture(&view, Arc::new(MapData::from_view(&view)));
-        assert_eq!(s.structures.len(), 3);
+        // Lattice starts with a free hub.
+        let hub = usize::from(faction == Faction::Lattice);
+        assert_eq!(s.structures.len(), 3 + hub);
         assert_eq!(s.enemy_units.len(), 1);
         s.economy.mass = s.economy.mass_capacity;
         for x in &mut s.structures {

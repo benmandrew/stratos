@@ -1375,9 +1375,14 @@ fn fire(
                 fire_ray(world, seed, tick, sh, slot, w, r, out, &mut push);
                 None
             }
+            WeaponKind::Slug => {
+                fire_slug(world, sh, slot, w, r, out, &mut push);
+                None
+            }
         };
         // A bomb only reloads once it drops.
-        let fired = matches!(w.kind, WeaponKind::Instant { .. }) || shot.is_some();
+        let fired =
+            matches!(w.kind, WeaponKind::Instant { .. } | WeaponKind::Slug) || shot.is_some();
         if let Some(p) = shot {
             push(out, EntityId::NONE, EventKind::SpawnProjectile(p));
         }
@@ -1439,6 +1444,118 @@ fn fire_ray(
             None => (hit.shield.and_then(|j| world.st.bubble(j))).map(|(c, _)| c),
         },
     });
+}
+
+/// Fires a slug from the shooter through a target, out to the weapon's
+/// range or to the terrain or enemy bubble that stops it, and queues
+/// damage for every enemy on its line. A target lower than the gun is
+/// aimed at as high as the slug still hits it, so that the slug flies on
+/// over level ground.
+fn fire_slug(
+    world: &World,
+    sh: &Shooter,
+    slot: usize,
+    w: &Weapon,
+    r: Row,
+    out: &mut Out,
+    push: &mut impl FnMut(&mut Out, EntityId, EventKind),
+) {
+    let me = sh.me;
+    let mut aim = world.aim(r);
+    let top = match r {
+        Row::Unit(j) => aim.z + world.types[j].def().radius,
+        Row::Structure(j) => world.st.bounds(j).1.z,
+    };
+    aim.z = aim.z.max(me.z.min(top + w.damage_radius - 1.0));
+    let d = (aim - me).normalize_or_zero() * w.range;
+    let ground = world.terrain_hit(me, me + d, w.range);
+    let mut stop = ground.unwrap_or(1.0);
+    let mut shield: Option<usize> = None;
+    let mid = (me + d * 0.5).xy();
+    let half = w.range * 0.5;
+    world
+        .st
+        .for_each_enemy_bubble(mid, half, sh.owner, |c, radius, j| {
+            if (me - c).length_squared() > radius * radius
+                && let Some(s) = segment_sphere(me, d, c, radius)
+                && s < stop
+            {
+                stop = s;
+                shield = Some(j);
+            }
+        });
+    // Each with where the slug meets it. A personal shield stops the slug
+    // as a bubble does.
+    let mut struck: Vec<(f32, Row)> = Vec::new();
+    let mut stopper: Option<Row> = None;
+    for layer in [Layer::Land, Layer::Air] {
+        if !w.targets.hits(layer) {
+            continue;
+        }
+        let g = world.grid.layer(layer);
+        let reach = half + g.max_radius + max_step(layer) + w.damage_radius;
+        world.grid.for_each_near(layer, mid, reach, |e| {
+            let j = g.rows[e] as usize;
+            let radius = world.types[j].def().radius + w.damage_radius;
+            if g.owner[e] == sh.owner {
+                return;
+            }
+            if let Some(s) = segment_sphere(me, d, world.centre(j), radius) {
+                struck.push((s, Row::Unit(j)));
+                if s < stop && world.personal_shield(Row::Unit(j)).is_some() {
+                    stop = s;
+                    shield = None;
+                    stopper = Some(Row::Unit(j));
+                }
+            }
+        });
+    }
+    if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
+        let wide = Vec3::new(w.damage_radius, w.damage_radius, w.damage_radius);
+        world
+            .st
+            .grid
+            .for_each_near(mid, half + w.damage_radius, |j| {
+                let (lo, hi) = world.st.bounds(j);
+                if world.st.owner[j] != sh.owner
+                    && let Some(s) = segment_box(me, d, lo - wide, hi + wide)
+                {
+                    struck.push((s, Row::Structure(j)));
+                }
+            });
+    }
+    let by = ShotFrom {
+        attacker: sh.handle,
+        from: me.xy(),
+    };
+    for &(_, row) in struck.iter().filter(|x| x.0 <= stop) {
+        let (target, kind) = world.damage(row, w.damage, by);
+        push(out, target, kind);
+    }
+    if let Some(j) = shield {
+        let (target, kind) = world.shield_damage(j, w.damage);
+        push(out, target, kind);
+    }
+    let to = me + d * stop;
+    out.beams.push(Beam {
+        from: me,
+        to,
+        owner: sh.owner,
+        source: sh.id,
+        slot: slot as u8,
+    });
+    if stop < 1.0 {
+        out.impacts.push(Impact {
+            pos: to,
+            radius: 0.0,
+            source: sh.id,
+            seq: slot as u32,
+            shield: match stopper {
+                Some(r) if shield.is_none() => world.personal_shield(r),
+                _ => (shield.and_then(|j| world.st.bubble(j))).map(|(c, _)| c),
+            },
+        });
+    }
 }
 
 /// The handle of the unit in dense row `row`.

@@ -9,7 +9,8 @@
 //! gunships or transports: rail does the carrying.
 
 use super::{
-    Flight, Layer, Targets, UnitType, UnitTypeId, Weapon, WeaponKind, unit as base, weapon,
+    EXPERIMENTAL_TIER, Flight, Layer, Targets, UnitType, UnitTypeId, Weapon, WeaponKind,
+    unit as base, weapon,
 };
 use crate::faction::Faction;
 
@@ -33,6 +34,7 @@ impl UnitTypeId {
     pub const LATTICE_HEAVY_GUN: Self = Self(FIRST + 12);
     pub const LATTICE_HEAVY_AA_CARRIER: Self = Self(FIRST + 13);
     pub const LATTICE_HEAVY_FIGHTER: Self = Self(FIRST + 14);
+    pub const LATTICE_RAILWAY_GUN: Self = Self(FIRST + 15);
 }
 
 const LINE_CANNON: Weapon = Weapon {
@@ -112,6 +114,14 @@ const HEAVY_AA_GUN: Weapon = Weapon {
     speed: 400.0,
     spread: 0.02,
     ..weapon("heavy AA gun", WeaponKind::Direct, Targets::AIR)
+};
+/// The slug's reach across its line is its `damage_radius`.
+const RAIL_CANNON: Weapon = Weapon {
+    range: 3_000.0,
+    reload: 6.0,
+    damage: 18_000.0,
+    damage_radius: 3.0,
+    ..weapon("rail cannon", WeaponKind::Slug, Targets::LAND)
 };
 const HEAVY_FIGHTER_GUNS: Weapon = Weapon {
     range: 180.0,
@@ -337,6 +347,22 @@ pub(super) const TYPES: &[UnitType] = &[
         weapons: &[HEAVY_FIGHTER_GUNS],
         vision: 350.0,
         ..unit("heavy fighter", 3, Layer::Air)
+    },
+    // ---- Experimental ----
+    // Drives, deploys and fires as `lattice/gun.rs` says. Its site must
+    // stand by finished track.
+    UnitType {
+        radius: 16.0,
+        max_speed: 15.0,
+        clearance: 3,
+        health: 60_000.0,
+        mass: 20_000.0,
+        energy: 200_000.0,
+        build_time: 600.0,
+        weapons: &[RAIL_CANNON],
+        vision: 400.0,
+        rail_bound: true,
+        ..unit("railway gun", EXPERIMENTAL_TIER, Layer::Land)
     },
 ];
 

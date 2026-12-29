@@ -423,7 +423,10 @@ impl Sim {
                     mv,
                     order,
                 };
-                match ctx.types[i].def().layer {
+                let t = ctx.types[i].def();
+                match t.layer {
+                    // A railway gun is driven after this pass.
+                    Layer::Land if t.rail_bound => {}
                     Layer::Land => ctx.move_land(row),
                     Layer::Air => ctx.move_air(row),
                 }

@@ -1602,6 +1602,15 @@ mod tests {
         push(&mut sim, commander);
         sim.tick();
         sim.tick();
+        // Row 9: a railway gun with somewhere to go.
+        let unit_type = UnitTypeId::LATTICE_RAILWAY_GUN;
+        let pos = Vec2::new(1_800.0, 1_005.0);
+        push(&mut sim, CommandKind::DebugSpawn { pos, unit_type });
+        sim.tick();
+        let gun = sim.units.handle_at(sim.units.len() - 1);
+        let units = vec![gun];
+        let target = Vec2::new(500.0, 1_005.0);
+        push(&mut sim, CommandKind::Move { units, target });
         let units = (0..8).map(|index| UnitHandle {
             index,
             generation: 0,
@@ -1666,6 +1675,14 @@ mod tests {
         assert!(refused(&|s| s.lattice.trips[0].id = 9_999));
         assert!(refused(&|s| s.lattice.trips[0].owner = 1));
         assert!(refused(&|s| s.lattice.uses[1] = 1));
+        assert!(refused(&|s| s.lattice.guns.clear()));
+        assert!(refused(&|s| s.lattice.guns[0].deployed = 51));
+        assert!(refused(&|s| s.lattice.guns[0].plan[0].pos.x = f32::NAN));
+        assert!(refused(&|s| s.lattice.guns[0].handle.index = 0));
+        assert!(refused(&|s| {
+            let g = s.lattice.guns[0].clone();
+            s.lattice.guns.push(g);
+        }));
         assert!(refused(&|s| s.lattice.lines[0].built = 0));
         assert!(refused(&|s| s.lattice.lines[0].factory = EntityId(1)));
         assert!(refused(&|s| s.lattice.lines[0].idle = u32::MAX));
