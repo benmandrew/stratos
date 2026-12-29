@@ -162,8 +162,8 @@ Aircraft fly with momentum, at about 2.5 times their old speeds, and turn on rad
 Design in `docs/factions.md`. Models, textures and icons for new types are placeholders that reuse existing ones: the user restyles the factions in another session.
 
 - [x] A faction per player in the match setup, state hash, saves, replays, views and AI snapshot; type tables, build menus and command checks by faction; `--factions` in the client, `ai_match` and `balance`.
-- [ ] Tier 4 units, built from a site by co-building engineers.
-- [ ] Siege walker, with a personal shield, used by the AI.
+- [x] Tier 4 units, built from a site by co-building engineers.
+- [x] Siege walker, with a personal shield, used by the AI.
 - [ ] 8-player matches on seeds 1 to 4 (20 km, 120 minutes) measured again. Before: winners at 94 and 107 minutes on seeds 1 and 2, none on 3 and 4, where two capped armies stand off.
 
 ## M15: Bastion power grid
