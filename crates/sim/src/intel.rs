@@ -28,7 +28,8 @@
 //! store them. The digest is taken when the hash or a save first asks for
 //! it after a rebuild, so a run without hashes never pays for it.
 
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -37,8 +38,9 @@ use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::nav::CELL_M;
 use crate::sim::Sim;
-use crate::structure_types::StructureTypeId;
+use crate::structure_types::{STRUCTURE_TYPES, StructureTypeId};
 use crate::structures::{Footprint, StructureHandle, Structures};
+use crate::unit_types::UNIT_TYPES;
 use crate::units::EntityId;
 
 /// Side of a visibility cell, in metres.
@@ -195,6 +197,21 @@ pub struct Intel {
     pub(crate) players: Vec<PlayerIntel>,
     /// Scratch: this rebuild's circles, by player.
     pub(crate) sources: Vec<Vec<Circle>>,
+    /// The [`stencil`] of every radius that a type has, by its bits.
+    pub(crate) stencils: Arc<BTreeMap<u32, Vec<i32>>>,
+}
+
+/// The [`stencil`]s of the vision and radar radii of every unit and
+/// structure type, by the radius's bits.
+pub(crate) fn stencils() -> Arc<BTreeMap<u32, Vec<i32>>> {
+    let units = UNIT_TYPES.iter().flat_map(|t| [t.vision, t.radar]);
+    let structures = STRUCTURE_TYPES.iter().flat_map(|t| [t.vision, t.radar]);
+    let shape = |radius: f32| {
+        let mut half = Vec::new();
+        stencil(radius, &mut half);
+        (radius.to_bits(), half)
+    };
+    Arc::new(units.chain(structures).map(shape).collect())
 }
 
 impl Intel {
@@ -207,6 +224,7 @@ impl Intel {
             rows,
             players: vec![PlayerIntel::default(); MAX_PLAYERS],
             sources: vec![Vec::new(); MAX_PLAYERS],
+            stencils: stencils(),
         }
     }
 
@@ -491,6 +509,7 @@ impl Sim {
             }
         }
         let n = cols as usize * rows as usize;
+        let stencils = &*intel.stencils;
         intel
             .players
             .par_iter_mut()
@@ -516,16 +535,13 @@ impl Sim {
                         strip.fill(0);
                         let row0 = k as u32 * STRIP_ROWS;
                         let here = (strip.len() / cols as usize) as u32;
-                        let mut half = Vec::new();
-                        let mut shape = None;
-                        for &c in src {
-                            // Circles come sorted by radius: one stencil
-                            // for each run.
-                            if shape != Some(c.radius.to_bits()) {
-                                shape = Some(c.radius.to_bits());
-                                stencil(c.radius, &mut half);
+                        // Circles come sorted by radius: one stencil for
+                        // each run.
+                        for run in src.chunk_by(|a, b| a.radius.to_bits() == b.radius.to_bits()) {
+                            let half = &stencils[&run[0].radius.to_bits()];
+                            for &c in run {
+                                stamp_rows(strip, cols, row0, here, c, half);
                             }
-                            stamp_rows(strip, cols, row0, here, c, &half);
                         }
                     });
                 pi.update_ghosts(p as u8, s, cols, rows);

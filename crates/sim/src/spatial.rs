@@ -419,6 +419,9 @@ pub struct StructureGrid {
     /// The cell range (first column, first row, last column, last row)
     /// of each structure row, or `None` for one not listed.
     spans: Vec<Option<(u32, u32, u32, u32)>>,
+    /// Each cell's owner mask, with bit `owner % 32` set when a structure
+    /// of that owner is listed in it.
+    masks: Vec<u32>,
 }
 
 impl StructureGrid {
@@ -433,6 +436,7 @@ impl StructureGrid {
             entries: Vec::new(),
             first: Vec::new(),
             spans: Vec::new(),
+            masks: vec![0; cols as usize * rows as usize],
         }
     }
 
@@ -446,13 +450,14 @@ impl StructureGrid {
     /// its rectangle `bounds(row)` overlaps.
     pub fn rebuild(
         &mut self,
-        n: usize,
+        owners: &[u8],
         bounds: impl Fn(usize) -> (Vec2, Vec2),
         include: impl Fn(usize) -> bool,
     ) {
         self.spans.clear();
         self.starts.fill(0);
-        for i in 0..n {
+        self.masks.fill(0);
+        for (i, owner) in owners.iter().enumerate() {
             if !include(i) {
                 self.spans.push(None);
                 continue;
@@ -463,7 +468,9 @@ impl StructureGrid {
             self.spans.push(Some((c0, r0, c1, r1)));
             for r in r0..=r1 {
                 for c in c0..=c1 {
-                    self.starts[(r * self.cols + c) as usize + 1] += 1;
+                    let k = (r * self.cols + c) as usize;
+                    self.starts[k + 1] += 1;
+                    self.masks[k] |= 1 << (owner % 32);
                 }
             }
         }
@@ -535,6 +542,18 @@ impl StructureGrid {
                 f(i);
             }
         }
+    }
+
+    /// Whether a structure that is not `mine`'s may lie within `reach` of
+    /// `p`.
+    pub fn others_near(&self, p: Vec2, reach: f32, mine: u8) -> bool {
+        let others = !(1u32 << (mine % 32));
+        let (c0, r0) = self.col_row(p - Vec2::new(reach, reach));
+        let (c1, r1) = self.col_row(p + Vec2::new(reach, reach));
+        (r0..=r1).any(|r| {
+            let row = &self.masks[(r * self.cols + c0) as usize..=(r * self.cols + c1) as usize];
+            row.iter().fold(0, |a, m| a | m) & others != 0
+        })
     }
 
     /// Whether no structure is listed.
@@ -723,7 +742,8 @@ mod tests {
             let h = 10.0 + 150.0 * crate::rng::unit_f32(r << 12);
             (c - Vec2::new(h, h), c + Vec2::new(h, h))
         };
-        g.rebuild(n as usize, bounds, |i| i % 7 != 3);
+        let owners: Vec<u8> = (0..n).map(|i| u8::from(i % 40 == 0)).collect();
+        g.rebuild(&owners, bounds, |i| i % 7 != 3);
         for (k, q) in [
             Vec2::new(0.0, 0.0),
             Vec2::new(3000.0, 2000.0),
@@ -741,6 +761,10 @@ mod tests {
                 by_row.sort_unstable();
                 assert_eq!(by_row, by_cell, "query {k} within {reach}");
                 assert!(reach < 1000.0 || !by_row.is_empty());
+                for mine in 0..3 {
+                    let others = by_row.iter().any(|&i| owners[i] != mine);
+                    assert_eq!(g.others_near(q, reach, mine), others);
+                }
             }
         }
     }

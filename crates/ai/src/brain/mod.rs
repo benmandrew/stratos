@@ -157,6 +157,9 @@ pub(crate) struct Brain<'a> {
     extent: Vec2,
     /// Own units named in pending commands, sorted.
     busy: Vec<UnitHandle>,
+    /// Whether some handle in `busy` has each slot index. Few units are
+    /// busy, so this settles most questions without a search.
+    busy_slots: Vec<bool>,
     /// Structures engineers are on their way to build, or ordered to.
     planned: Vec<(S, Footprint)>,
     occupied: Occupancy,
@@ -247,8 +250,9 @@ impl<'a> Brain<'a> {
                 .filter(|u| u.board.is_some() || u.fusing.is_some())
                 .map(|u| u.info.handle),
         );
-        busy.sort_unstable();
-        busy.dedup();
+
+        let slots = s.units.iter().map(|u| u.info.handle.index as usize + 1);
+        let slots = slots.max().unwrap_or(0);
 
         let mut planned = Vec::new();
         for u in &s.units {
@@ -282,7 +286,7 @@ impl<'a> Brain<'a> {
         for &(_, fp) in &planned {
             occupied.add(fp);
         }
-        Some(Self {
+        let mut brain = Self {
             s,
             me,
             tick: s.tick,
@@ -293,20 +297,30 @@ impl<'a> Brain<'a> {
             home_rally: rally,
             wave: army::wave_min(s.tick),
             extent: s.map.extent(),
-            busy,
+            busy: Vec::new(),
+            busy_slots: vec![false; slots],
             planned,
             occupied,
             lane: 0,
             out: Vec::new(),
-        })
+        };
+        brain.mark_busy(&busy);
+        Some(brain)
     }
 
     fn is_busy(&self, h: UnitHandle) -> bool {
-        self.busy.binary_search(&h).is_ok()
+        // A slot beyond those of the own units on the map is not known.
+        let slot = self.busy_slots.get(h.index as usize);
+        slot.is_none_or(|&b| b) && self.busy.binary_search(&h).is_ok()
     }
 
     /// Marks units as named by a command of this think.
     fn mark_busy(&mut self, units: &[UnitHandle]) {
+        for h in units {
+            if let Some(slot) = self.busy_slots.get_mut(h.index as usize) {
+                *slot = true;
+            }
+        }
         self.busy.extend_from_slice(units);
         self.busy.sort_unstable();
     }

@@ -1272,7 +1272,7 @@ fn near_structures(
 ) -> Nearest {
     let (r2, min2) = (reach * reach, w.min_range * w.min_range);
     let mut structures = Nearest::new(cap);
-    if w.targets.hits(Layer::Land) && !world.st.grid.is_empty() {
+    if w.targets.hits(Layer::Land) && world.st.grid.others_near(me.xy(), reach, mine) {
         world.st.grid.for_each_near_by_row(me.xy(), reach, |j| {
             if world.st.owner[j] == mine {
                 return;

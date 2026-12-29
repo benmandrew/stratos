@@ -44,7 +44,7 @@ use crate::groups::{
     WaypointKind,
 };
 use crate::heightmap::Heightmap;
-use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
+use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest, stencils};
 use crate::map::{MapInfo, generate_skirmish_map};
 use crate::math::{Vec2, Vec3};
 use crate::nav::{FlowTarget, MAX_CLEARANCE, NavGrid, Path, RouteStep};
@@ -1256,6 +1256,7 @@ impl Persist for Intel {
             cols,
             rows,
             sources: vec![Vec::new(); players.len()],
+            stencils: stencils(),
             players,
         })
     }

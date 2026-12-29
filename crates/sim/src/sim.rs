@@ -1428,12 +1428,12 @@ impl Sim {
     pub(crate) fn rebuild_structure_grid(&mut self) {
         let s = &self.structures;
         self.structure_grid.rebuild(
-            s.len(),
+            &s.owner,
             |j| s.footprint[j].bounds(),
             |j| s.stype[j].def().targetable(),
         );
         self.shield_grid.rebuild(
-            s.len(),
+            &s.owner,
             |j| {
                 let c = s.footprint[j].centre();
                 let r = s.stype[j].def().shield.map_or(0.0, |sh| sh.radius);
