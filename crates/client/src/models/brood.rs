@@ -1,13 +1,12 @@
-//! Brood models: machines that look grown. Smooth, swollen shells overlap
-//! from nose to tail over a core that glows through the gaps, hollow
-//! underneath, on many jointed legs. Spines and claws are bent tubes.
-//!
-//! Fused machines show it: each core on a back is a machine it was made
-//! from.
+//! Brood models: machines that build copies of themselves. Everything is
+//! made of one part, a six-sided *cell* of faceted armour with a glowing
+//! core, so a fused machine is a honeycomb of the machines it was made
+//! from. Limbs are straight beams with drum joints and bare steel rams,
+//! and the core's light shows through the gaps between plates.
 //!
 //! Lengths are in footprint radii `r`, as in [`super::units`].
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_6, TAU};
 
 use bevy::prelude::*;
 
@@ -15,601 +14,430 @@ use super::mesh::{MeshBuilder, Paint};
 use super::rig::{Gait, Joint, Part};
 use super::{Model, v3};
 
-/// One cross-section of a shell: where along the body it is, the height
-/// of its middle, its half width, and how far it rises above the middle
-/// and drops below it. A negative drop hollows the underside.
-type Station = [f32; 5];
+/// The direction `turn` radians round the vertical axis from the nose.
+fn round(turn: f32) -> Vec3 {
+    v3(turn.cos(), 0.0, -turn.sin())
+}
 
-/// A smooth shell through `stations`, from tail to nose, times `r`.
-fn shell(b: &mut MeshBuilder, r: f32, stations: &[Station], sides: usize, paint: Paint) {
-    let rings: Vec<Vec<Vec3>> = stations
+/// Six points round the vertical axis at `at`, `radius` out. The first is
+/// `turn` radians from the nose.
+fn hexagon(at: Vec3, radius: f32, turn: f32) -> Vec<Vec3> {
+    (0..6)
+        .map(|k| at + round(turn + k as f32 / 6.0 * TAU) * radius)
+        .collect()
+}
+
+/// A six-sided drum at `at` through `rings`, each a height and a radius
+/// from the bottom up, closed on top.
+fn drum(b: &mut MeshBuilder, at: Vec3, rings: &[(f32, f32)], turn: f32, paint: Paint) {
+    let rings: Vec<Vec<Vec3>> = rings
         .iter()
-        .map(|&[x, y, half, up, down]| {
-            (0..sides)
-                .map(|k| {
-                    let a = k as f32 / sides as f32 * TAU;
-                    let rise = if a.sin() >= 0.0 { up } else { down };
-                    // A little squarer than an ellipse at the shoulders.
-                    let c = a.cos().signum() * a.cos().abs().powf(0.85);
-                    v3(x, y + rise * a.sin(), half * c) * r
-                })
-                .collect()
-        })
+        .map(|&(y, radius)| hexagon(at + Vec3::Y * y, radius, turn))
         .collect();
-    b.loft(&rings, paint);
+    b.hull(&rings, [false, true], paint);
 }
 
-/// A band of light just behind a shell's rear lip, given as that shell's
-/// first station: the glow of the core through the gap.
-fn seam(b: &mut MeshBuilder, r: f32, lip: Station, width: f32, sides: usize) {
-    let [x, y, half, up, down] = lip;
-    let at = |x: f32| [x, y, half * 0.97, up * 0.97, down];
-    shell(
+/// A glowing six-sided core of radius `size` in an iron collar, on a flat
+/// top at `at`.
+fn core(b: &mut MeshBuilder, at: Vec3, size: f32, turn: f32) {
+    let s = size;
+    drum(
         b,
-        r,
-        &[at(x - width), at(x + 0.02)],
-        sides,
-        Paint::LIGHT.glowing(1.4),
+        at,
+        &[(0.0, 1.6 * s), (0.35 * s, 1.35 * s)],
+        turn,
+        Paint::IRON,
     );
+    let light = Paint::LIGHT.glowing(3.0);
+    drum(b, at, &[(0.35 * s, s), (0.7 * s, 0.7 * s)], turn, light);
 }
 
-/// A leg with a swollen thigh and a shin that ends in a point.
+/// An axle: a six-sided drum across the fore-and-aft plane of a joint.
+fn axle(b: &mut MeshBuilder, at: Vec3, across: Vec3, radius: f32, width: f32, paint: Paint) {
+    let half = across * width * 0.5;
+    b.barrel(at - half, at + half, radius, paint);
+}
+
+/// A leg of two straight beams, `thick` through, with a drum at the knee,
+/// a ram over the thigh, and a blunt steel foot.
 fn leg(b: &mut MeshBuilder, r: f32, hip: Vec3, knee: Vec3, foot: Vec3, thick: f32, phase: f32) {
     let (hip, knee, foot, t) = (hip * r, knee * r, foot * r, thick * r);
+    let across = (knee - hip).cross(foot - knee).normalize();
     let joint = b.joint(Joint::leg(hip, knee, foot, phase));
     b.attach(joint, Part::Thigh);
-    let mid = hip.lerp(knee, 0.55) + Vec3::Y * t * 0.5;
-    b.tube(
-        &[(hip, t * 0.7), (mid, t * 1.15), (knee, t * 0.6)],
-        6,
-        Paint::SHELL.scaled(0.6),
+    let thigh = Vec2::new(1.3, 1.7) * t;
+    b.beam(hip, knee, thigh, 0.8, Paint::BRONZE.scaled(0.5));
+    let above = Vec3::Y * t * 1.25;
+    b.beam(
+        hip.lerp(knee, 0.1) + above,
+        hip.lerp(knee, 0.85) + above * 0.9,
+        Vec2::splat(0.5 * t),
+        1.0,
+        Paint::STEEL,
     );
     b.attach(joint, Part::Shin);
-    // The shin starts above the knee, as a spur, and bows outward.
-    let out = v3(0.0, 0.35, foot.z.signum()).normalize();
-    let spur = knee + (knee - foot).normalize() * t * 1.6 + out * t * 0.3;
-    let calf = knee.lerp(foot, 0.35) + out * t * 0.7;
-    b.tube(
-        &[(spur, 0.0), (knee, t * 0.75), (calf, t * 0.6), (foot, 0.0)],
-        6,
-        Paint::SINEW,
-    );
+    axle(b, knee, across, 1.05 * t, 2.3 * t, Paint::IRON);
+    let ankle = knee.lerp(foot, 0.72);
+    b.beam(knee, ankle, Vec2::new(1.1, 1.5) * t, 0.65, Paint::IRON);
+    b.beam(ankle, foot, Vec2::splat(1.0) * t, 0.45, Paint::STEEL);
     b.detach();
 }
 
-/// Rings round the vertical axis at `at`, each at a height and radius,
-/// swollen into `lobes` lobes `deep` of the radius deep: a mound.
-fn mound(
-    b: &mut MeshBuilder,
-    at: Vec3,
-    rings: &[(f32, f32)],
-    lobes: f32,
-    deep: f32,
-    sides: usize,
-    paint: Paint,
-) {
-    let rings: Vec<Vec<Vec3>> = rings
-        .iter()
-        .map(|&(y, radius)| {
-            (0..sides)
-                .map(|k| {
-                    let a = k as f32 / sides as f32 * TAU;
-                    let radius = radius * (1.0 + deep * (a * lobes).cos());
-                    at + v3(radius * a.cos(), y, -radius * a.sin())
-                })
-                .collect()
-        })
-        .collect();
-    b.loft(&rings, paint);
-}
-
-/// A glowing core of radius `size` in a dark collar, on a back at `at`.
-fn core(b: &mut MeshBuilder, at: Vec3, size: f32) {
-    let s = size;
-    mound(
-        b,
-        at,
-        &[
-            (-0.5 * s, 1.7 * s),
-            (0.25 * s, 1.35 * s),
-            (0.3 * s, 0.9 * s),
-        ],
-        1.0,
-        0.0,
-        8,
-        Paint::SINEW,
-    );
-    mound(
-        b,
-        at,
-        &[
-            (0.0, s),
-            (0.5 * s, 0.85 * s),
-            (0.85 * s, 0.45 * s),
-            (0.95 * s, 0.0),
-        ],
-        1.0,
-        0.0,
-        8,
+/// A tool arm's grab at `wrist`: two straight steel jaws, hinged on a
+/// drum, each a beam out and a beam back in. `s` is its side.
+fn grab(b: &mut MeshBuilder, wrist: Vec3, size: f32, s: f32) {
+    axle(b, wrist, Vec3::Y, 0.24 * size, 0.4 * size, Paint::IRON);
+    for side in [-1.0, 1.0] {
+        let at = |x: f32, z: f32| wrist + v3(x, -0.12 * x, side * z) * size;
+        let paint = Paint::BRONZE.scaled(0.4);
+        b.beam(
+            at(0.0, 0.1),
+            at(0.5, 0.36),
+            Vec2::new(0.2, 0.26) * size,
+            0.9,
+            paint,
+        );
+        b.beam(
+            at(0.46, 0.36),
+            at(1.0, 0.08),
+            Vec2::new(0.16, 0.22) * size,
+            0.3,
+            Paint::STEEL,
+        );
+    }
+    b.cuboid(
+        Transform::from_translation(wrist + v3(0.0, 0.24, 0.05 * s) * size),
+        Vec3::new(0.24, 0.1, 0.24) * size,
         Paint::LIGHT.glowing(3.0),
     );
 }
 
-/// The nest, Brood's only factory: a lobed mound of shells round a core,
-/// dug in with bent legs, with a glowing mouth on three sides and pods of
-/// half-grown machines between them. `r` is half its width.
+/// The nest, Brood's only factory: a stepped six-sided works round a large
+/// core. A lit gate opens on every other side; on the rest a jointed arm
+/// builds new cells on a pad. `r` is half its width.
 pub fn nest(r: f32) -> Model {
     let mut b = MeshBuilder::new();
     let o = Vec3::ZERO;
-    // Three shells, each lip over the one below it, with a band of light
-    // under the lip.
-    for (lip, foot, top, width) in [
-        (0.0, 0.0, 0.26, 0.86),
-        (0.17, 0.04, 0.4, 0.78),
-        (0.31, 0.04, 0.55, 0.64),
-    ] {
-        let band = |b: &mut MeshBuilder, rings: &[(f32, f32)], paint| {
-            mound(b, o, rings, 3.0, 0.08, 24, paint);
+    let turn = FRAC_PI_6;
+    let armour = Paint::BRONZE.scaled(0.09);
+    let iron = Paint::IRON.scaled(0.12);
+    let light = Paint::LIGHT.glowing(1.4);
+    let tier = |b: &mut MeshBuilder, rings: &[(f32, f32)], paint| {
+        let rings: Vec<(f32, f32)> = rings.iter().map(|&(y, w)| (y * r, w * r)).collect();
+        drum(b, o, &rings, turn, paint);
+    };
+    // A foundation, and three tiers with a band of light under each.
+    tier(&mut b, &[(0.0, 1.06), (0.05, 1.03)], iron);
+    tier(&mut b, &[(0.05, 0.8), (0.24, 0.8), (0.3, 0.72)], armour);
+    tier(&mut b, &[(0.3, 0.6), (0.34, 0.6)], light);
+    tier(&mut b, &[(0.34, 0.68), (0.46, 0.68), (0.54, 0.56)], armour);
+    tier(&mut b, &[(0.54, 0.42), (0.58, 0.42)], light);
+    tier(&mut b, &[(0.58, 0.5), (0.64, 0.5), (0.7, 0.42)], armour);
+    core(&mut b, Vec3::Y * 0.7 * r, 0.22 * r, turn);
+    for k in 0..6 {
+        let a = k as f32 / 6.0 * TAU;
+        let dir = round(a);
+        let face = Transform::from_rotation(Quat::from_rotation_y(a));
+        let at = |x: f32, y: f32, z: f32| face * (v3(x, y, z) * r);
+        let boxed = |b: &mut MeshBuilder, centre: [f32; 3], size: [f32; 3], paint| {
+            let [x, y, z] = centre;
+            let xf = face.with_translation(at(x, y, z));
+            b.cuboid(xf, Vec3::from_array(size) * r, paint);
         };
-        band(
-            &mut b,
-            &[
-                (lip * r, width * r),
-                ((lip + foot) * r, (width + 0.02) * r),
-                ((lip + (top - lip) * 0.55) * r, width * 0.88 * r),
-                (top * r, width * 0.55 * r),
-            ],
-            Paint::SHELL.scaled(0.09),
-        );
-        if lip > 0.0 {
-            band(
+        // A cooling fin over each side, leaning on the core's collar.
+        boxed(&mut b, [0.4, 0.78, 0.0], [0.05, 0.26, 0.16], iron);
+        if k % 2 == 0 {
+            // A gate: a square tunnel mouth, its posts and lintel proud.
+            boxed(&mut b, [0.76, 0.2, 0.0], [0.24, 0.3, 0.46], armour);
+            for z in [-0.25, 0.25] {
+                boxed(&mut b, [0.84, 0.2, z], [0.16, 0.32, 0.08], iron);
+            }
+            boxed(&mut b, [0.84, 0.38, 0.0], [0.18, 0.08, 0.6], iron);
+            boxed(
                 &mut b,
-                &[
-                    ((lip - 0.035) * r, width * 0.985 * r),
-                    ((lip + 0.01) * r, width * 0.985 * r),
-                ],
-                Paint::LIGHT.glowing(1.4),
+                [0.97, 0.06, 0.0],
+                [0.2, 0.03, 0.42],
+                Paint::STEEL.shaded(0.3),
+            );
+            let mouth = [(-0.2, 0.07), (0.2, 0.07), (0.2, 0.33), (-0.2, 0.33)]
+                .map(|(z, y)| at(0.885, y, z));
+            b.face_outward(&mouth, dir, Paint::LIGHT.glowing(1.5));
+        } else {
+            // Two finished cells and one under construction, on the
+            // foundation.
+            for (x, z, high) in [(0.8, -0.26, 0.15), (0.8, 0.26, 0.15), (0.84, 0.0, 0.06)] {
+                let rings = [(0.05, 0.1), (0.05 + high * 0.6, 0.12), (0.05 + high, 0.09)]
+                    .map(|(y, w)| (y * r, w * r));
+                let done = high > 0.1;
+                let paint = if done { armour } else { iron };
+                drum(&mut b, at(x, 0.0, z), &rings, a, paint);
+                core(
+                    &mut b,
+                    at(x, 0.05 + high, z),
+                    if done { 0.04 } else { 0.03 } * r,
+                    a,
+                );
+            }
+            // The arm that builds them: a post, two beams and a welder.
+            let (hip, elbow) = (at(0.54, 0.56, 0.0), at(0.72, 0.86, 0.0));
+            let wrist = at(0.86, 0.42, 0.0);
+            let across = face.rotation * Vec3::Z;
+            axle(&mut b, hip, across, 0.065 * r, 0.16 * r, iron);
+            b.beam(hip, elbow, Vec2::new(0.08, 0.11) * r, 0.8, armour);
+            axle(&mut b, elbow, across, 0.06 * r, 0.14 * r, Paint::STEEL);
+            b.beam(elbow, wrist, Vec2::new(0.06, 0.09) * r, 0.7, iron);
+            b.beam(
+                wrist,
+                at(0.86, 0.3, 0.0),
+                Vec2::splat(0.05) * r,
+                0.4,
+                Paint::STEEL,
             );
         }
-    }
-    core(&mut b, v3(0.0, 0.5 * r, 0.0), 0.21 * r);
-    for k in 0..3 {
-        // A mouth: an arched tunnel, flared at the lip, lit from inside.
-        let a = k as f32 / 3.0 * TAU;
-        let (dir, across) = (v3(a.cos(), 0.0, -a.sin()), v3(a.sin(), 0.0, a.cos()));
-        let arch = |out: f32, wide: f32, high: f32| -> Vec<Vec3> {
-            (0..12)
-                .map(|i| {
-                    let t = i as f32 / 12.0 * TAU;
-                    let y = (0.05 + high * t.sin().max(-0.25)).max(0.0);
-                    (dir * out + across * wide * t.cos() + Vec3::Y * y) * r
-                })
-                .collect()
-        };
-        b.loft(
-            &[
-                arch(0.6, 0.26, 0.27),
-                arch(0.92, 0.25, 0.23),
-                arch(1.03, 0.29, 0.28),
-                arch(1.0, 0.22, 0.21),
-                arch(0.8, 0.2, 0.19),
-            ],
-            Paint::SHELL.scaled(0.09),
-        );
-        b.face_outward(&arch(0.86, 0.21, 0.2), dir, Paint::LIGHT.glowing(1.6));
-        // Two legs and a pod between this mouth and the next.
-        for turn in [0.16, 0.33] {
-            let a = a + turn * TAU;
-            let d = v3(a.cos(), 0.0, -a.sin());
-            let at = |out: f32, y: f32| (d * out + Vec3::Y * y) * r;
-            b.tube(
-                &[
-                    (at(0.5, 0.33), 0.05 * r),
-                    (at(0.78, 0.47), 0.075 * r),
-                    (at(0.99, 0.3), 0.05 * r),
-                    (at(1.08, -0.04), 0.0),
-                ],
-                7,
-                Paint::SINEW,
-            );
-        }
-        let a = a + TAU / 4.05;
-        let pod = v3(a.cos(), 0.0, -a.sin()) * 0.93 * r;
-        for (d, size) in [(0.0, 0.12), (0.17, 0.09)] {
-            let at = pod + across * d * r;
-            mound(
-                &mut b,
-                at,
-                &[
-                    (0.0, size * r),
-                    (0.8 * size * r, 1.15 * size * r),
-                    (1.7 * size * r, 0.7 * size * r),
-                    (2.0 * size * r, 0.0),
-                ],
-                4.0,
-                0.05,
-                10,
-                Paint::SHELL.scaled(0.12),
-            );
-            mound(
-                &mut b,
-                at + Vec3::Y * 1.55 * size * r,
-                &[(0.0, 0.62 * size * r), (0.55 * size * r, 0.0)],
-                1.0,
-                0.0,
-                8,
-                Paint::LIGHT.glowing(1.8),
-            );
-        }
-    }
-    // A crown of spines round the core.
-    for k in 0..9 {
-        let a = (k as f32 + 0.5) / 9.0 * TAU;
-        let d = v3(a.cos(), 0.0, -a.sin());
-        spine(
-            &mut b,
-            r,
-            [
-                d * 0.33 + Vec3::Y * 0.48,
-                d * 0.48 + Vec3::Y * 0.62,
-                d * 0.5 + Vec3::Y * 0.86,
-            ],
-            0.035,
-            Paint::SINEW,
-        );
     }
     Model::body(b)
 }
 
-/// The colossus: twelve T3 bodies fused into one, a core for each along its
-/// ridged back, on eight legs, with a pair of claws that swing as it
-/// walks.
+/// The colossus: twelve cells fused into one honeycomb, each with its core,
+/// carried on a frame with eight legs. Two tool arms with grabs swing as it
+/// walks, and launch tubes for its volley stand along both flanks.
 pub fn colossus(r: f32) -> Model {
     let mut b = MeshBuilder::new();
-    shell(
-        &mut b,
-        r,
-        &[
-            [-1.0, 0.95, 0.12, 0.1, 0.05],
-            [-0.7, 0.98, 0.38, 0.3, 0.02],
-            [-0.1, 0.98, 0.45, 0.38, 0.0],
-            [0.4, 1.02, 0.36, 0.3, 0.0],
-            [0.75, 1.02, 0.2, 0.18, 0.05],
-        ],
-        12,
-        Paint::LIGHT.glowing(1.1),
+    let armour = Paint::BRONZE.scaled(0.09);
+    let iron = Paint::IRON.scaled(0.12);
+    // The frame, and the light that shows between the cells.
+    b.block(v3(-0.95, 0.72, -0.34) * r, v3(0.95, 0.94, 0.34) * r, iron);
+    b.block(
+        v3(-0.86, 0.94, -0.42) * r,
+        v3(0.86, 1.1, 0.42) * r,
+        Paint::LIGHT.glowing(1.2),
     );
-    // Five back shells, rising towards the shoulders.
-    let paint = Paint::SHELL.scaled(0.09);
-    for stations in [
-        [
-            [-1.5, 1.3, 0.0, 0.0, 0.0],
-            [-1.25, 1.12, 0.15, 0.13, 0.05],
-            [-0.95, 0.98, 0.36, 0.3, 0.1],
-            [-0.72, 0.96, 0.4, 0.32, 0.05],
-        ],
-        [
-            [-0.86, 0.97, 0.5, 0.42, -0.04],
-            [-0.68, 0.98, 0.51, 0.42, -0.06],
-            [-0.46, 0.98, 0.46, 0.37, -0.04],
-            [-0.3, 0.98, 0.4, 0.31, 0.0],
-        ],
-        [
-            [-0.44, 0.98, 0.58, 0.5, -0.06],
-            [-0.24, 0.99, 0.6, 0.51, -0.1],
-            [0.0, 1.0, 0.52, 0.43, -0.06],
-            [0.18, 1.0, 0.42, 0.34, 0.0],
-        ],
-        [
-            [0.02, 1.0, 0.6, 0.53, -0.06],
-            [0.24, 1.02, 0.61, 0.53, -0.1],
-            [0.46, 1.03, 0.5, 0.42, -0.05],
-            [0.62, 1.03, 0.36, 0.28, 0.0],
-        ],
-        [
-            [0.52, 1.02, 0.42, 0.34, 0.1],
-            [0.75, 0.98, 0.42, 0.3, 0.14],
-            [1.02, 0.86, 0.28, 0.18, 0.12],
-            [1.25, 0.76, 0.0, 0.0, 0.0],
-        ],
-    ] {
-        shell(&mut b, r, &stations, 16, paint);
-        if stations[0][2] > 0.0 {
-            seam(&mut b, r, stations[0], 0.035, 16);
+    // Columns of 2, 3, 2, 3 and 2 cells, higher towards the middle.
+    let c = 0.27;
+    for col in 0..5 {
+        let x = (col as f32 - 2.0) * 1.5 * c;
+        let count = 2 + col % 2;
+        for k in 0..count {
+            let z = (k as f32 - (count - 1) as f32 * 0.5) * 3f32.sqrt() * c;
+            let top = 1.36 - 0.16 * (x * x + 1.6 * z * z) + 0.05 * x;
+            let w = 0.95 * c;
+            let rings = [(0.88, 0.75 * w), (1.0, w), (top - 0.1, w), (top, 0.7 * w)]
+                .map(|(y, w)| (y * r, w * r));
+            drum(&mut b, v3(x, 0.0, z) * r, &rings, 0.0, armour);
+            core(&mut b, v3(x, top, z) * r, 0.085 * r, 0.0);
         }
     }
-    // Twelve cores, one for each body: three across each large shell.
-    for (x, y, half) in [
-        (-0.62, 1.37, 0.27),
-        (-0.18, 1.47, 0.32),
-        (0.28, 1.52, 0.32),
-        (0.72, 1.27, 0.23),
-    ] {
-        for (z, drop) in [(-0.85, 0.11), (0.0, -0.01), (0.85, 0.11)] {
-            core(
-                &mut b,
-                v3(x, y - drop * half / 0.32, z * half) * r,
-                0.06 * r,
-            );
-        }
-    }
+    // The head: a faceted block under a brow, with a bar of sensors.
+    let section = |x: f32, half: f32, lo: f32, hi: f32| {
+        [
+            (-half, lo + 0.06),
+            (-half * 0.7, lo),
+            (half * 0.7, lo),
+            (half, lo + 0.06),
+            (half * 0.7, hi),
+            (-half * 0.7, hi),
+        ]
+        .map(|(z, y)| v3(x, y, z) * r)
+        .to_vec()
+    };
+    b.hull(
+        &[
+            section(0.78, 0.36, 0.7, 1.12),
+            section(1.1, 0.32, 0.72, 1.08),
+            section(1.28, 0.2, 0.76, 0.94),
+        ],
+        [false, true],
+        armour,
+    );
+    b.block(
+        v3(1.2, 0.95, -0.17) * r,
+        v3(1.27, 1.0, 0.17) * r,
+        Paint::LIGHT.glowing(3.0),
+    );
     for s in [-1.0, 1.0] {
-        for (k, x) in [0.42, 0.1, -0.24, -0.58].into_iter().enumerate() {
+        for (k, x) in [0.6, 0.2, -0.22, -0.64].into_iter().enumerate() {
             let fan = 0.75 - 0.5 * k as f32;
             let half = if (k % 2 == 0) == (s > 0.0) { 0.0 } else { 0.5 };
+            let hip = v3(x, 0.84, s * 0.38);
+            axle(&mut b, hip * r, Vec3::X, 0.13 * r, 0.2 * r, iron);
             leg(
                 &mut b,
                 r,
-                v3(x, 0.92, s * 0.4),
-                v3(x + 0.2 * fan, 1.32 - 0.05 * fan.abs(), s * 0.82),
-                v3(x + 0.62 * fan, 0.0, s * (1.24 - 0.12 * fan.abs())),
-                0.085,
+                hip,
+                v3(x + 0.16 * fan, 1.02, s * 0.9),
+                v3(x + 0.4 * fan, 0.0, s * (1.2 - 0.08 * fan.abs())),
+                0.075,
                 half + 0.06 * k as f32,
             );
         }
-        // Spines behind each shoulder, for the volley.
-        for (x, h) in [(0.16, 0.42), (-0.08, 0.36), (-0.34, 0.32), (-0.56, 0.26)] {
-            spine(
-                &mut b,
-                r,
-                [
-                    v3(x, 1.3, s * 0.42),
-                    v3(x - 0.06, 1.38 + h * 0.5, s * 0.56),
-                    v3(x - 0.24, 1.36 + h, s * 0.62),
-                ],
-                0.04,
-                Paint::SINEW,
-            );
+        // Launch tubes for the volley, leaning out over each flank.
+        for x in [0.0, -0.4] {
+            let base = v3(x, 1.12, s * 0.62) * r;
+            let lean = v3(-0.1, 0.34, s * 0.12) * r;
+            b.beam(base, base + lean, Vec2::new(0.16, 0.3) * r, 1.0, iron);
+            for dx in [-0.075, 0.075] {
+                let tube = base + v3(dx, 0.0, 0.0) * r;
+                b.barrel(
+                    tube + lean * 0.8,
+                    tube + lean * 1.12,
+                    0.05 * r,
+                    Paint::STEEL.shaded(0.4),
+                );
+            }
         }
-        // Eyes.
-        for (x, y, z) in [(0.98, 1.0, 0.16), (0.88, 1.08, 0.25)] {
-            b.cuboid(
-                Transform::from_translation(v3(x, y, s * z) * r)
-                    .with_rotation(Quat::from_rotation_x(s * 0.6)),
-                v3(0.13, 0.035, 0.06) * r,
-                Paint::LIGHT.glowing(3.0),
-            );
-        }
-        claw(&mut b, r, s);
+        arm(&mut b, r, s);
     }
     b.rig.half = r;
     b.rig.gait = Some(Gait {
-        stride: 0.62 * r,
+        stride: 0.55 * r,
         duty: 0.62,
-        lift: 0.26 * r,
+        lift: 0.22 * r,
         bob: 0.02 * r,
         dips: 2.0,
     });
     Model::body(b)
 }
 
-/// One of the colossus's claws, held out before it. It is a leg whose
-/// foot never comes down: the pincers.
-fn claw(b: &mut MeshBuilder, r: f32, s: f32) {
-    let shoulder = v3(0.62, 1.0, s * 0.36) * r;
-    let elbow = v3(0.9, 1.12, s * 0.95) * r;
-    let wrist = v3(1.32, 0.72, s * 0.72) * r;
+/// One of the colossus's tool arms, held out before it. It is a leg whose
+/// foot never comes down: the grab.
+fn arm(b: &mut MeshBuilder, r: f32, s: f32) {
+    let shoulder = v3(0.86, 0.96, s * 0.4) * r;
+    let elbow = v3(1.12, 1.1, s * 0.86) * r;
+    let wrist = v3(1.55, 0.72, s * 0.62) * r;
     let phase = if s > 0.0 { 0.0 } else { 0.5 };
     let joint = b.joint(Joint::leg(shoulder, elbow, wrist, phase));
     b.attach(joint, Part::Thigh);
-    b.tube(
-        &[
-            (shoulder, 0.1 * r),
-            (shoulder.lerp(elbow, 0.55) + Vec3::Y * 0.05 * r, 0.14 * r),
-            (elbow, 0.08 * r),
-        ],
-        8,
-        Paint::SHELL.scaled(0.12),
+    axle(b, shoulder, Vec3::Y, 0.13 * r, 0.24 * r, Paint::IRON);
+    b.beam(
+        shoulder,
+        elbow,
+        Vec2::new(0.17, 0.2) * r,
+        0.85,
+        Paint::BRONZE.scaled(0.12),
     );
     b.attach(joint, Part::Shin);
-    b.tube(
-        &[
-            (elbow - (wrist - elbow) * 0.12, 0.0),
-            (elbow, 0.1 * r),
-            (elbow.lerp(wrist, 0.5), 0.12 * r),
-            (wrist, 0.08 * r),
-        ],
-        8,
-        Paint::SINEW.scaled(0.1),
+    axle(b, elbow, Vec3::Y, 0.12 * r, 0.26 * r, Paint::STEEL);
+    b.beam(
+        elbow,
+        wrist,
+        Vec2::new(0.15, 0.18) * r,
+        0.75,
+        Paint::IRON.scaled(0.12),
+    );
+    let over = Vec3::Y * 0.13 * r;
+    b.beam(
+        elbow.lerp(wrist, 0.15) + over,
+        elbow.lerp(wrist, 0.85) + over * 0.8,
+        Vec2::splat(0.05 * r),
+        1.0,
+        Paint::STEEL,
     );
     b.attach(joint, Part::Foot);
-    // A heavy outer blade and a lighter inner one, curving to meet.
-    let at = |x: f32, y: f32, z: f32| wrist + v3(x, y, s * z) * r;
-    b.tube(
-        &[
-            (at(-0.06, 0.0, 0.0), 0.05 * r),
-            (at(0.08, 0.0, 0.08), 0.13 * r),
-            (at(0.28, -0.04, 0.09), 0.09 * r),
-            (at(0.52, -0.14, -0.1), 0.0),
-        ],
-        8,
-        Paint::SHELL.scaled(0.12),
-    );
-    b.tube(
-        &[
-            (at(0.0, 0.0, -0.04), 0.06 * r),
-            (at(0.2, -0.04, -0.14), 0.06 * r),
-            (at(0.42, -0.14, -0.15), 0.0),
-        ],
-        7,
-        Paint::SINEW,
-    );
-    b.cuboid(
-        Transform::from_translation(at(0.04, 0.1, 0.05)),
-        v3(0.1, 0.04, 0.05) * r,
-        Paint::LIGHT.glowing(3.0),
-    );
+    grab(b, wrist, 0.5 * r, s);
     b.detach();
 }
 
-/// A tapering spine through three points.
-fn spine(b: &mut MeshBuilder, r: f32, points: [Vec3; 3], thick: f32, paint: Paint) {
-    let [p, q, s] = points.map(|p| p * r);
-    b.tube(&[(p, thick * r), (q, thick * r * 0.7), (s, 0.0)], 6, paint);
-}
-
-/// The T1 raider: a low, quick six-legged machine, with one core on its
-/// back, jaws, and a spine gun over each shoulder.
+/// The T1 raider: one cell on six legs, with a gun on each flank and a pair
+/// of cutters in front.
 pub fn raider(r: f32) -> Model {
     let mut b = MeshBuilder::new();
-    // The core, which shows wherever two shells overlap.
-    shell(
-        &mut b,
-        r,
-        &[
-            [-1.0, 0.74, 0.1, 0.08, 0.02],
-            [-0.7, 0.66, 0.36, 0.3, 0.0],
-            [-0.2, 0.56, 0.37, 0.31, 0.0],
-            [0.3, 0.5, 0.27, 0.22, 0.0],
-            [0.5, 0.48, 0.18, 0.13, 0.02],
-        ],
-        10,
-        Paint::LIGHT.glowing(1.1),
+    let armour = Paint::BRONZE.scaled(0.35);
+    // The cell, drawn out along its length: an iron tray, a band of light
+    // and an armoured lid.
+    let ring = |y: f32, long: f32, wide: f32| {
+        hexagon(Vec3::ZERO, 1.0, 0.0)
+            .into_iter()
+            .map(|p| v3(p.x * long, y, p.z * wide) * r)
+            .collect::<Vec<Vec3>>()
+    };
+    b.hull(
+        &[ring(0.36, 0.62, 0.34), ring(0.52, 0.84, 0.5)],
+        [true, true],
+        Paint::IRON,
     );
-    // Three back shells, each lip lying over the one behind it.
-    shell(
-        &mut b,
-        r,
-        &[
-            [-1.42, 0.98, 0.0, 0.0, 0.0],
-            [-1.22, 0.84, 0.15, 0.13, 0.06],
-            [-0.95, 0.71, 0.36, 0.33, 0.06],
-            [-0.68, 0.64, 0.42, 0.38, 0.02],
-            [-0.5, 0.62, 0.34, 0.3, 0.0],
-        ],
-        12,
-        Paint::SHELL,
+    b.hull(
+        &[ring(0.52, 0.76, 0.45), ring(0.57, 0.76, 0.45)],
+        [false, false],
+        Paint::LIGHT.glowing(1.6),
     );
-    shell(
-        &mut b,
-        r,
+    b.hull(
         &[
-            [-0.62, 0.62, 0.5, 0.47, -0.06],
-            [-0.42, 0.6, 0.49, 0.45, -0.08],
-            [-0.18, 0.56, 0.42, 0.36, -0.05],
-            [0.0, 0.54, 0.32, 0.26, 0.0],
+            ring(0.57, 0.88, 0.54),
+            ring(0.66, 0.88, 0.54),
+            ring(0.86, 0.5, 0.34),
         ],
-        12,
-        Paint::SHELL,
+        [true, true],
+        armour,
     );
-    shell(
-        &mut b,
-        r,
-        &[
-            [-0.12, 0.54, 0.45, 0.39, -0.05],
-            [0.08, 0.52, 0.43, 0.36, -0.05],
-            [0.3, 0.49, 0.32, 0.26, -0.02],
-            [0.44, 0.48, 0.22, 0.17, 0.0],
-        ],
-        12,
-        Paint::SHELL,
+    core(&mut b, v3(0.0, 0.86, 0.0) * r, 0.17 * r, 0.0);
+    // A power pack with two exhausts behind, a sensor bar in front.
+    b.block(
+        v3(-0.98, 0.46, -0.22) * r,
+        v3(-0.6, 0.76, 0.22) * r,
+        Paint::IRON,
     );
-    // The head, low and wedge-shaped.
-    shell(
-        &mut b,
-        r,
-        &[
-            [0.36, 0.48, 0.29, 0.23, 0.04],
-            [0.55, 0.45, 0.3, 0.2, 0.06],
-            [0.78, 0.38, 0.2, 0.12, 0.05],
-            [0.95, 0.33, 0.0, 0.0, 0.0],
-        ],
-        10,
-        Paint::SHELL.scaled(0.4),
+    b.beam(
+        v3(0.6, 0.52, 0.0) * r,
+        v3(0.98, 0.46, 0.0) * r,
+        Vec2::new(0.34, 0.2) * r,
+        0.7,
+        armour,
     );
-    // The core on its back, in a dark collar.
-    shell(
-        &mut b,
-        r,
-        &[
-            [-0.56, 1.0, 0.0, 0.0, 0.0],
-            [-0.52, 1.0, 0.13, 0.1, 0.08],
-            [-0.24, 0.93, 0.13, 0.1, 0.08],
-            [-0.2, 0.93, 0.0, 0.0, 0.0],
-        ],
-        8,
-        Paint::SINEW,
-    );
-    shell(
-        &mut b,
-        r,
-        &[
-            [-0.49, 1.02, 0.0, 0.0, 0.0],
-            [-0.44, 1.02, 0.08, 0.1, 0.05],
-            [-0.32, 0.99, 0.08, 0.1, 0.05],
-            [-0.27, 0.97, 0.0, 0.0, 0.0],
-        ],
-        8,
+    b.block(
+        v3(0.94, 0.45, -0.1) * r,
+        v3(1.0, 0.5, 0.1) * r,
         Paint::LIGHT.glowing(3.0),
     );
     for s in [-1.0, 1.0] {
-        // Eyes, jaws and the shoulder guns.
-        b.cuboid(
-            Transform::from_xyz(0.68 * r, 0.49 * r, s * 0.15 * r)
-                .with_rotation(Quat::from_rotation_x(s * 0.6)),
-            v3(0.16, 0.035, 0.07) * r,
-            Paint::LIGHT.glowing(3.0),
+        let exhaust = v3(-0.86, 0.7, s * 0.12) * r;
+        b.barrel(
+            exhaust,
+            exhaust + v3(-0.16, 0.14, 0.0) * r,
+            0.06 * r,
+            Paint::STEEL.shaded(0.4),
         );
-        spine(
-            &mut b,
-            r,
-            [
-                v3(0.66, 0.36, s * 0.2),
-                v3(0.98, 0.3, s * 0.27),
-                v3(1.2, 0.25, s * 0.05),
-            ],
-            0.06,
-            Paint::SINEW,
+        // The gun: a receiver on the lid's shoulder, and a barrel.
+        b.block(
+            v3(-0.12, 0.74, s * 0.4 - 0.07) * r,
+            v3(0.34, 0.92, s * 0.4 + 0.07) * r,
+            Paint::IRON,
         );
-        b.tube(
-            &[
-                (v3(0.0, 0.8, s * 0.33) * r, 0.0),
-                (v3(0.1, 0.8, s * 0.35) * r, 0.075 * r),
-                (v3(0.35, 0.75, s * 0.36) * r, 0.05 * r),
-                (v3(0.85, 0.66, s * 0.34) * r, 0.028 * r),
-            ],
-            6,
-            Paint::SINEW,
+        b.barrel(
+            v3(0.34, 0.83, s * 0.4) * r,
+            v3(0.92, 0.83, s * 0.4) * r,
+            0.04 * r,
+            Paint::STEEL.shaded(0.5),
         );
-        b.cuboid(
-            Transform::from_translation(v3(0.85, 0.66, s * 0.34) * r),
-            Vec3::splat(0.05 * r),
-            Paint::LIGHT.glowing(3.0),
+        // A cutter: an arm and a steel blade.
+        let (root, bend) = (v3(0.72, 0.42, s * 0.24) * r, v3(1.02, 0.36, s * 0.34) * r);
+        b.beam(root, bend, Vec2::splat(0.09 * r), 0.9, Paint::IRON);
+        b.beam(
+            bend,
+            v3(1.3, 0.28, s * 0.14) * r,
+            Vec2::new(0.05, 0.12) * r,
+            0.3,
+            Paint::STEEL,
         );
         // Three legs a side, moving as two tripods with a slight ripple.
-        for (k, x) in [0.24, -0.08, -0.4].into_iter().enumerate() {
+        for (k, x) in [0.4, 0.0, -0.4].into_iter().enumerate() {
             let fan = 1.0 - k as f32;
             let tripod = if (k % 2 == 0) == (s > 0.0) { 0.0 } else { 0.5 };
             leg(
                 &mut b,
                 r,
-                v3(x, 0.5, s * 0.3),
-                v3(x + 0.24 * fan, 0.86 - 0.03 * fan, s * 0.74),
-                v3(x + 0.58 * fan, 0.0, s * (1.2 - 0.06 * fan.abs())),
-                0.085,
+                v3(x, 0.48, s * 0.36),
+                v3(x + 0.2 * fan, 0.68, s * 0.8),
+                v3(x + 0.42 * fan, 0.0, s * (1.14 - 0.06 * fan.abs())),
+                0.075,
                 tripod + 0.04 * k as f32,
             );
         }
     }
-    // Spines along the tail, swept back.
-    for (x, y, h) in [(-0.78, 0.98, 0.2), (-1.0, 0.98, 0.16)] {
-        spine(
-            &mut b,
-            r,
-            [
-                v3(x, y - 0.04, 0.0),
-                v3(x - 0.1, y + h * 0.6, 0.0),
-                v3(x - 0.3, y + h, 0.0),
-            ],
-            0.045,
-            Paint::SINEW,
-        );
-    }
     b.rig.half = r;
     b.rig.gait = Some(Gait {
-        stride: 1.1 * r,
+        stride: 0.8 * r,
         duty: 0.55,
-        lift: 0.32 * r,
+        lift: 0.26 * r,
         bob: 0.025 * r,
         dips: 2.0,
     });

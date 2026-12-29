@@ -40,8 +40,8 @@ pub enum Layer {
     Tread = 4,
     /// Plain and bright, for lights and glass, in team colour.
     Glow = 5,
-    /// Overlapping scales with raised edges, pointing along -U.
-    Scale = 6,
+    /// Raised armour plates with cut corners and bolts between them.
+    Armour = 6,
     /// Smooth panels with a thin square grid of seams.
     Panel = 7,
 }
@@ -99,10 +99,12 @@ impl Paint {
         ..Self::new(Layer::Glow, [0.02, 0.03, 0.04])
     };
 
-    /// Brood shell: near black, with a bronze tint.
-    pub const SHELL: Self = Self::new(Layer::Scale, [0.021, 0.0135, 0.008]);
-    /// Brood joints and claws: darker and plain.
-    pub const SINEW: Self = Self::new(Layer::Detail, [0.012, 0.01, 0.009]);
+    /// Brood armour: near black, with a bronze tint.
+    pub const BRONZE: Self = Self::new(Layer::Armour, [0.026, 0.017, 0.01]);
+    /// Brood frames, limbs and tools: darker and plain.
+    pub const IRON: Self = Self::new(Layer::Plate, [0.016, 0.0145, 0.014]);
+    /// Bare metal, for rams, axles and cutting edges.
+    pub const STEEL: Self = Self::new(Layer::Plate, [0.075, 0.066, 0.056]);
 
     /// Lattice panels: a warm off-white.
     pub const PALE: Self = Self::new(Layer::Panel, [0.6, 0.57, 0.5]);
@@ -618,6 +620,53 @@ impl MeshBuilder {
         self.coarse_box(lo, hi, paint);
     }
 
+    /// A hard-edged hull through `rings`, each a closed convex row of the
+    /// same number of points, with flat faces between them. `caps` closes
+    /// the first and last ring. From afar it is its bounding box.
+    pub fn hull(&mut self, rings: &[Vec<Vec3>], caps: [bool; 2], paint: Paint) {
+        let centre = |ring: &[Vec3]| ring.iter().sum::<Vec3>() / ring.len() as f32;
+        for pair in rings.windows(2) {
+            let (p, q) = (&pair[0], &pair[1]);
+            let middle = (centre(p) + centre(q)) * 0.5;
+            for i in 0..p.len() {
+                let j = (i + 1) % p.len();
+                let quad = [p[i], p[j], q[j], q[i]];
+                self.face_outward(&quad, centre(&quad) - middle, paint);
+            }
+        }
+        let last = rings.len() - 1;
+        for (cap, end, other) in [(caps[0], 0, last), (caps[1], last, 0)] {
+            if cap {
+                let out = centre(&rings[end]) - centre(&rings[other]);
+                self.face_outward(&rings[end], out, paint);
+            }
+        }
+        let (lo, hi) = rings.iter().flatten().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), &p| (lo.min(p), hi.max(p)),
+        );
+        self.coarse_box(lo, hi, paint);
+    }
+
+    /// A straight beam from `from` to `to`, `size` wide and high at the
+    /// start and `taper` of that at the end, its top kept upward.
+    pub fn beam(&mut self, from: Vec3, to: Vec3, size: Vec2, taper: f32, paint: Paint) {
+        let d = to - from;
+        let along = d.normalize();
+        let up = (Vec3::Y - along * along.y).normalize_or(Vec3::X);
+        let turn = Quat::from_mat3(&Mat3::from_cols(up.cross(along), up, along));
+        self.prism(
+            Transform::from_translation(from).with_rotation(turn),
+            &Prism {
+                profile: &rect(size.x, size.y),
+                z0: 0.0,
+                z1: d.length(),
+                taper,
+            },
+            paint,
+        );
+    }
+
     /// Adds a flat convex polygon facing `out`, whichever way it winds.
     pub fn face_outward(&mut self, verts: &[Vec3], out: Vec3, paint: Paint) {
         let turn: Vec3 = (1..verts.len() - 1)
@@ -952,7 +1001,7 @@ mod tests {
                 ring(2.0, 1.2),
                 ring(4.0, 0.0),
             ],
-            Paint::SHELL,
+            Paint::BRONZE,
         );
         b
     }
