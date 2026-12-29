@@ -13,7 +13,7 @@ pub mod scenario;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sim::{EntityId, Faction, MapSpec, Sim, generate_skirmish_map};
+use sim::{EntityId, Faction, Layer, MapSpec, Sim, Vec2, generate_skirmish_map};
 
 use crate::{AiDriver, AiPlayer, Threads};
 
@@ -63,6 +63,8 @@ pub struct Tracker {
     units: Vec<(EntityId, u8, f32)>,
     structures: Vec<(EntityId, u8, f32)>,
     lost: Vec<[f32; 2]>,
+    /// Where each player's commander last stood.
+    commanders: Vec<Option<Vec2>>,
     pub samples: Vec<Sample>,
 }
 
@@ -73,6 +75,7 @@ impl Tracker {
             units: Vec::new(),
             structures: Vec::new(),
             lost: vec![[0.0; 2]; players],
+            commanders: vec![None; players],
             samples: Vec::new(),
         };
         t.units = alive_units(sim);
@@ -91,6 +94,9 @@ impl Tracker {
             // their mass.
             let u = sim.units();
             for i in 0..u.len() {
+                if u.types()[i].is_commander() {
+                    self.commanders[usize::from(u.owners()[i])] = Some(u.positions()[i].xy());
+                }
                 let (id, d) = (u.ids()[i], u.types()[i].def());
                 let fused = !d.buildable && d.faction.is_some();
                 if fused && self.units.binary_search_by_key(&id, |x| x.0).is_err() {
@@ -108,6 +114,34 @@ impl Tracker {
             let s = self.sample(sim);
             self.samples.push(s);
         }
+    }
+
+    /// What finished the commander of a match of two that `winner` has just
+    /// won: the arm with more mass round the place where it stood.
+    pub fn finish(&self, sim: &Sim, winner: u8) -> Option<Finish> {
+        let loser = (0..self.commanders.len()).find(|&p| p != usize::from(winner))?;
+        let at = self.commanders[loser]?;
+        let u = sim.units();
+        let (mut land, mut air) = (0.0, 0.0);
+        for i in 0..u.len() {
+            let d = u.types()[i].def();
+            let armed = d.weapons.iter().any(|w| w.targets.hits(Layer::Land));
+            let near = (u.positions()[i].xy() - at).length() < FINISH_M;
+            if u.owners()[i] == winner && armed && near {
+                *(if d.layer == Layer::Air {
+                    &mut air
+                } else {
+                    &mut land
+                }) += d.mass;
+            }
+        }
+        Some(if land + air == 0.0 {
+            Finish::Far
+        } else if land >= air {
+            Finish::Land
+        } else {
+            Finish::Air
+        })
     }
 
     fn sample(&self, sim: &Sim) -> Sample {
@@ -244,10 +278,34 @@ impl Stop {
     }
 }
 
+/// Units of the winner this close to a commander that falls finished it.
+const FINISH_M: f32 = 900.0;
+
+/// What finished the losing commander: see [`Tracker::finish`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    Land,
+    Air,
+    /// Nobody near: long-range guns.
+    Far,
+}
+
+impl Finish {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::Air => "air",
+            Self::Far => "far",
+        }
+    }
+}
+
 /// What [`play_out`] found.
 #[derive(Clone, Debug)]
 pub struct Outcome {
     pub stop: Stop,
+    /// What finished the loser, in a match of two with a winner.
+    pub finish: Option<Finish>,
     pub samples: Vec<Sample>,
     pub marches: march::Marches,
     /// The final state's hash, which tells whether a change to the code
@@ -321,8 +379,15 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> 
             break Stop::Stalled { tick };
         }
     };
+    let finish = match stop {
+        Stop::Result {
+            winner: Some(w), ..
+        } if players == 2 => tracker.finish(&sim, w),
+        _ => None,
+    };
     Some(Outcome {
         stop,
+        finish,
         samples: tracker.samples,
         marches: marches.total,
         hash: sim.state_hash(),

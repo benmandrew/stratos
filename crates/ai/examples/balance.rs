@@ -33,6 +33,9 @@
 //! - `--out DIR`: write `series.csv` (each player's state every game
 //!   minute) and `results.csv` (how each match stopped) to DIR.
 //!
+//! A sweep of two players counts what finished the losing commanders: land
+//! units, aircraft, or long-range guns.
+//!
 //! A sweep ends with how the armies moved (`ai::balance::march`): the share
 //! of units stuck, and of marching units with no company.
 //!
@@ -54,7 +57,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ai::balance::march::Marches;
-use ai::balance::{MINUTE, MatchSpec, Outcome, Stop, Verdict, play_out_until};
+use ai::balance::{Finish, MINUTE, MatchSpec, Outcome, Stop, Verdict, play_out_until};
 use ai::{AiPlayer, Difficulty};
 use sim::Faction;
 
@@ -315,6 +318,15 @@ fn sweep(a: &Sweep) {
         start.elapsed()
     );
     print_wins(&a.factions, &done);
+    if a.factions.len() == 2 {
+        let by = |f: Finish| done.iter().filter(|d| d.outcome.finish == Some(f)).count();
+        println!(
+            "finished by land units {}, by aircraft {}, from afar {}",
+            by(Finish::Land),
+            by(Finish::Air),
+            by(Finish::Far)
+        );
+    }
     if let Some(v) = verdict {
         let name = a.factions[0].name();
         match v {
@@ -427,7 +439,7 @@ fn write_csv(dir: &std::path::Path, done: &[Done]) -> std::io::Result<()> {
         }
     }
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("results.csv"))?);
-    writeln!(f, "seed,stop,winner,tick,wall_s,hash,factions")?;
+    writeln!(f, "seed,stop,winner,tick,wall_s,hash,factions,finish")?;
     for d in done {
         let o = &d.outcome;
         let (kind, winner, tick) = match o.stop {
@@ -438,11 +450,12 @@ fn write_csv(dir: &std::path::Path, done: &[Done]) -> std::io::Result<()> {
         };
         writeln!(
             f,
-            "{},{kind},{winner},{tick},{:.1},{:016x},{}",
+            "{},{kind},{winner},{tick},{:.1},{:016x},{},{}",
             d.seed,
             d.wall.as_secs_f32(),
             o.hash,
-            names(d)
+            names(d),
+            o.finish.map_or("", Finish::name)
         )?;
     }
     Ok(())
