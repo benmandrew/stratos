@@ -179,10 +179,10 @@ Design in `docs/factions.md`. Models, textures and icons for new types are place
 
 ## M17: Lattice
 
-- [ ] Roster, hubs, junctions, links and automatic routes; extractors pay only while linked.
-- [ ] Riding, and assembly lines.
-- [ ] Railway gun.
-- [ ] AI and interface.
+- [x] Roster, hubs, junctions, links and automatic routes; extractors pay only while linked.
+- [x] Riding, and assembly lines.
+- [x] Railway gun.
+- [x] AI and interface.
 
 ## M18: Faction balance
 

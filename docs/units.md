@@ -1,6 +1,6 @@
 # Units
 
-Provisional values, chosen to fit the design decisions in [game-design.md](game-design.md). The source of truth is `crates/sim/src/unit_types.rs`. Speed is in m/s and build time in seconds. Damage is per hit, or per tick for beams.
+Provisional values, chosen to fit the design decisions in [game-design.md](game-design.md). The source of truth is `crates/sim/src/unit_types.rs`, and `unit_types/lattice.rs` for Lattice. The tables below are Bastion's; [Lattice](#lattice) has its own at the end. Speed is in m/s and build time in seconds. Damage is per hit, or per tick for beams.
 
 | Unit | Tier | Health | Speed | Mass | Energy | Build | Weapon: kind, range, damage, reload |
 |---|---|---|---|---|---|---|---|
@@ -90,3 +90,47 @@ Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100,
 | T1 | 300 | 60 | 500 | 200 m | 1,500 m | 10 energy/s |
 | T2 | 900 | 200 | 2,400 | 250 m | 3,000 m | 50 energy/s |
 | T3 | 1,800 | 750 | 12,000 | 300 m | 6,000 m | 200 energy/s |
+
+## Lattice
+
+The rules for rail, riding, assembly lines, and the railway gun are in [factions.md](factions.md). The source of truth is `lattice.rs` under `crates/sim/src/unit_types/` and `crates/sim/src/structure_types/`.
+
+| Unit | Tier | Health | Speed | Mass | Energy | Build | Weapon: kind, range, damage, reload |
+|---|---|---|---|---|---|---|---|
+| Rail engineer | 1 | 140 | 9 | 45 | 360 | 8 | none |
+| Outrider | 1 | 60 | 17 | 15 | 120 | 4 | none |
+| Line tank | 1 | 240 | 10 | 48 | 380 | 8 | line cannon: direct, 130 m, 16, 1 s |
+| Field gun | 1 | 160 | 8 | 72 | 580 | 11 | field gun: ballistic, 60–420 m, 60 (blast radius 15), 4 s |
+| Anti-air carrier | 1 | 200 | 10 | 56 | 450 | 8 | AA gun: direct, air only, 210 m, 12 (blast radius 4), 0.5 s |
+| Spotter plane | 1 | 50 | 140 | 26 | 520 | 6 | none |
+| Fighter | 1 | 200 | 115 | 64 | 960 | 10 | fighter guns: direct, air only, 140 m, 16, 0.5 s |
+| Rail engineer | 2 | 450 | 8 | 135 | 1,200 | 20 | none |
+| Medium tank | 2 | 1,050 | 9 | 150 | 1,300 | 22 | medium cannon: direct, 165 m, 90, 1.5 s |
+| Level bomber | 2 | 900 | 80 | 220 | 3,200 | 30 | stick of bombs: drop, 550 m, 400 (blast radius 18), 4 s |
+| Rail engineer | 3 | 1,300 | 6 | 400 | 3,900 | 45 | none |
+| Heavy tank | 3 | 4,100 | 7 | 400 | 3,800 | 55 | breech cannon: direct, 210 m, 300 (blast radius 3), 1.6 s |
+| Heavy field gun | 3 | 1,100 | 5 | 180 | 1,750 | 45 | heavy gun: ballistic, 150–950 m, 315 (blast radius 30), 8 s |
+| Heavy anti-air carrier | 3 | 2,000 | 7 | 165 | 1,600 | 34 | heavy AA gun: direct, air only, 380 m, 60 (blast radius 8), 1 s |
+| Heavy fighter | 3 | 1,450 | 130 | 160 | 3,200 | 32 | heavy fighter guns: direct, air only, 180 m, 40, 0.5 s |
+| Railway gun | 4 | 60,000 | 15 | 20,000 | 200,000 | 600 | rail cannon: slug, 3,000 m, 18,000 to all within 3 m of its line, 6 s |
+
+The railway gun's build time is for one T3 engineer. A table test counts its slug as hitting 15 targets when it measures the gun's combat value.
+
+All Lattice aircraft are fixed-wing. The fighters and the spotter plane turn at 4 g, change speed at 25 m/s², and roll in 0.4 s; the level bomber turns at 2 g, changes speed at 9 m/s², and rolls in 0.8 s. The spotter plane flies at 80 m, the fighter at 75 m, the heavy fighter at 85 m, and the level bomber at 70 m.
+
+| Structure | Mass | Energy | Work (s) | Health | Effect |
+|---|---|---|---|---|---|
+| Rail hub | 200 | 2,000 | 40 | 3,000 | units board and get off here |
+| Rail junction | 10 | 100 | 3 | 400 | links rail structures up to 200 m away |
+| Rail extractor T1 / T2 / T3 | 45 / 560 / 1,900 | 450 / 5,600 / 19,000 | 9 / upgrade 60 / upgrade 120 | 550 / 1,400 / 3,200 | 2 / 6 / 18 mass/s while linked to a hub |
+| Boiler T1 / T2 / T3 | 70 / 460 / 1,800 | 300 / 3,700 / 14,500 | 12 / 55 / 220 | 450 / 1,800 / 4,500 | 14 / 110 / 500 energy/s |
+| Mass yard | 150 | 1,500 | 15 | — | +1,000 mass capacity |
+| Energy yard | 120 | 1,200 | 15 | — | +8,000 energy capacity |
+| Assembly works T1 / T2 / T3 (land) | 210 / 800 / 2,300 | 2,100 / 8,000 / 23,000 | 60 / upgrade 80 / upgrade 160 | 3,600 / 8,000 / 18,000 | |
+| Aircraft works T1 / T2 / T3 (air) | 240 / 920 / 2,500 | 2,400 / 9,200 / 25,000 | 60 / upgrade 80 / upgrade 160 | 3,200 / 7,000 / 16,000 | |
+| Gun post T1 / T2 | 130 / 480 | 1,300 / 4,800 | 20 / 65 | 2,000 / 5,600 | direct, 165 / 225 m, 32 / 140 (blast radius 3), 1 / 1.6 s |
+| Anti-air post T1 / T2 | 100 / 360 | 1,000 / 3,600 | 16 / 50 | 1,200 / 3,600 | direct, air only, 250 / 420 m, 17 / 85 (blast radius 4 / 8), 0.5 / 1 s |
+| Signal mast T1 / T2 / T3 | 60 / 190 / 700 | 500 / 2,300 / 11,000 | 15 / 40 / 120 | 280 / 800 / 1,600 | radar 1,400 / 2,800 / 5,600 m, upkeep 10 / 45 / 180 energy/s |
+| Railway gun site (T3) | 20,000 | 200,000 | 3,600 | 20,000 | becomes a railway gun; stands within 60 m of own track |
+
+Vision radius in metres. Units: rail engineers 160 / 180 / 200, outrider 420, line tank 175, field gun 160, anti-air carrier 250, spotter plane 650, fighter 280, medium tank 215, level bomber 400, heavy tank 250, heavy field gun 200, heavy anti-air carrier 400, heavy fighter 350, railway gun 400. Structures: rail hub 180, rail junction 60, extractors 120 / 140 / 160, boilers 120 / 150 / 180, storage 100, factories 200, gun posts 205 / 265, anti-air posts 290 / 450, signal masts 200 / 250 / 300.

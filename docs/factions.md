@@ -32,7 +32,7 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - The faction is part of the match setup and cannot change once the first tick has run. Every player is Bastion unless told otherwise.
 - An order to build, queue or upgrade to another faction's type is ignored, for people and AI players alike.
 - The commander is the same for every faction.
-- Until Brood and Lattice have rosters, they build Bastion's types and their AI players play as Bastion's do.
+- Until Brood has a roster, it builds Bastion's types and its AI players play as Bastion's do.
 
 ### Provisional rules: experimentals
 
@@ -92,27 +92,45 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ## Lattice
 
+### Provisional rules: roster
+
+- 16 units over three factory tiers, listed in [units.md](units.md): engineers, an outrider, tanks, field guns, anti-air carriers, a spotter plane, fighters, and a bomber. There are no missiles, gunships, or transports, and T2 adds no field gun or anti-air carrier of its own.
+- Units give the same combat value per mass as Bastion's of the same tier, in smaller and cheaper bodies: a tank costs a fifth to a third less mass and has less health.
+- Factories are about an eighth cheaper than Bastion's, and turrets a fifth cheaper and weaker. There are no shields and no long-range artillery structures.
+
 ### Provisional rules: rail
 
-- A *hub* is a structure. The commander's start gives each Lattice player one free hub.
-- Track is a graph of hubs, junctions and extractors. A *junction* is a small, cheap structure, and a link joins two rail structures at most 200 m apart over ground that land units can cross. Track itself cannot be hit; destroying a junction cuts its links.
-- Placing an extractor or hub also places the junctions of the shortest valid route to the nearest linked rail structure, as engineer jobs. The player can place further junctions by hand, and every pair in reach links by itself, which makes loops.
+- A *hub* is a structure. The commander's start gives each Lattice player one free hub. Another costs 200 mass and 2,000 energy, and has 3,000 health.
+- Track is a graph of hubs, junctions and extractors. A *junction* is a small, cheap structure (10 mass, 400 health), and a link joins two rail structures at most 200 m apart over ground that land units can cross. Track itself cannot be hit; destroying a junction cuts its links.
+- Placing an extractor or hub also places the junctions of the shortest valid route to the nearest linked rail structure, as engineer jobs. The junctions are built first. The search for a route has a fixed limit; if it finds none, the site is built without track. The player can place further junctions by hand, and every pair in reach links by itself, which makes loops.
 - An extractor pays only while a path of finished links joins it to a finished hub.
 - Links are recomputed when rail structures change, never every tick.
 
 ### Provisional rules: riding
 
-- Land units ordered to a point far enough away that rail is quicker walk to the nearest hub, ride to the hub nearest the point, and walk on. They ride at 50 m/s. A key orders a plain march instead.
-- Each hub sends off at most 8 units a second. Riders are off the map, as a transport's passengers are.
-- If the track ahead is cut, riders take another route if one exists, else get off at the last rail structure they passed. Riders whose track is destroyed under them lose nothing but the ride.
+- Land units ordered to a point at least 400 m away go by rail if that takes at most 80% of the time to walk. They walk to a hub, ride to the hub that gets them to the point soonest, and walk on. They ride at 50 m/s. Alt with a right-click orders a plain march instead.
+- Units ordered together get off together: each waits at the last hub, still off the map, for the rest, for at most 30 s. Then they go on as one group.
+- Units with a footprint radius over 12 m cannot ride. Nor can the commander.
+- Each hub sends off at most 8 units a second, from within 60 m of it. Riders are off the map, as a transport's passengers are.
+- If the track ahead is cut, riders take another route if one exists, else get off at the last rail structure they passed. Riders whose track is destroyed under them lose nothing but the ride: they go back to the last rail structure they passed.
 
 ### Provisional rules: assembly lines
 
 - Each factory builds each successive unit of the same type 5% faster, up to twice its normal rate, with mass and energy drained at the higher rate. Building another type, or standing idle for 30 s, resets it.
+- The bonus belongs to one factory. Factories that share a queue each keep a run of their own.
 - Lattice factories upgrade through T1 to T3 as Bastion's do.
 
 ### Provisional rules: railway gun
 
 - It moves only along its owner's finished links, at 15 m/s, and stops where they end. Health 60,000, footprint radius 16 m.
-- It takes 5 s to deploy before it fires and 5 s to pack before it moves. It fires a slug every 20 s to 3,000 m, in a straight line that needs a clear line of fire. The slug deals 5,000 damage to every enemy on its line, until terrain or a shield stops it.
+- It takes 5 s to deploy before it fires and 5 s to pack before it moves. It fires a slug every 6 s to 3,000 m, in a straight line that needs a clear line of fire. The slug deals 18,000 damage to every enemy within 3 m of its line, until terrain or a shield stops it. The first draft had 5,000 damage every 20 s, a small part of what 20,000 mass of tanks deals. At these numbers the gun has the combat value of an experimental if a slug hits 15 targets.
 - If its track is destroyed under it, it cannot move until the track is rebuilt, but it can fire.
+- T3 engineers build it from a site, as the common rules say. The site must stand within 60 m of its owner's finished track, and the gun starts on the track.
+
+### Provisional rules: AI
+
+- Each factory keeps to one type, chosen by its place among the factories, so its runs are long.
+- The network grows to the deposits nearest to it, then in a chain of hubs towards the enemy, one every 1,400 m from 5 minutes in. From 8 minutes in, engineers close loops where two places are close but far apart by rail. Extractors and hubs that have been cut off are joined up again first.
+- Turrets stand at the hubs nearest the enemy and at the junctions where most track meets.
+- The army is led as Bastion's is, and rides wherever that is quicker. The AI limits its fighters and anti-air carriers by the number of enemy aircraft it sees, and stops T1 production near the unit cap.
+- It builds a railway gun from 20 minutes in, once it can afford one, and moves it to the track nearest the objective, but no nearer to the objective than 1,200 m.

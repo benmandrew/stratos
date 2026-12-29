@@ -36,6 +36,7 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | Right-click | The order that fits what is under the cursor: move, attack, guard an own unit or structure, reclaim a wreck, repair or help build, or set a factory's rally point. The order goes when the button comes up |
 | Right-drag | Move, attack-move or patrol to where the drag started, with the formation facing the way of the drag. The slots show while dragging |
 | Q, or Ctrl + right-click | Attack-move |
+| Alt + right-click | Lattice: march to the point on foot, instead of by rail |
 | P | Patrol between the units and the point; with Shift, add a point to the patrol |
 | G | Guard the unit or structure of your own that is clicked |
 | R | Area reclaim round the point |
@@ -51,6 +52,8 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | B | Bastion: step the power grid's focus through balanced, factories, shields, and guns, whatever is selected. A click on the grid button in the top bar does the same |
 
 The grid button shows the focus and the share of its full bonus reached in the last tick; balanced, it shows the shares of factories, shields, and guns. Its tooltip shows the surplus energy, how much of it the grid spends, and what each bonus gives.
+
+For a Lattice player, plain lines on the ground show the player's track: a brighter line for track linked to a hub, and a red one for track that is not. A white dot is a unit riding. While a structure of the network is being placed, lines show the track and junctions that would come with it. A selected factory shows its run of one type and the speed that gives, an unlinked extractor says that it pays nothing, and a railway gun shows how far it is deployed.
 
 The selected units' waypoints still to come show as a path coloured by order: green for a move, amber for an attack-move and violet for a patrol, whose loop is closed. Guards show a blue line to what they guard. Selected transports show their jobs: a lime ring where they load, a yellow ring where they unload, and a pink line for a ferry route, with a double ring at the drop-off. The selection panel counts the passengers aboard. A factory whose rally point is within 50 m of a ferry's pick-up point sends the units it builds to that ferry.
 
