@@ -138,6 +138,8 @@ pub struct Options {
     pub battle: bool,
     /// Show a model gallery instead of a match.
     pub gallery: Option<gallery::GallerySet>,
+    /// Write the faction samples' meshes to this folder and exit.
+    pub export_samples: Option<PathBuf>,
     /// Render this many frames offscreen and report frame times.
     pub frame_bench: Option<u32>,
     /// Keep the simulation running while the frame bench measures.
@@ -214,7 +216,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST]
               [--record PATH | --no-record] [--load PATH]
        client --replay PATH [--start-tick N] [view options]
        client --headless N [--record PATH] [--save PATH]
-       client --battle | --gallery units|structures|instanced [view options]
+       client --battle | --gallery units|structures|instanced|factions [view options]
               [--frame-bench N | --frame-bench-live N]
        Sound, with any of the above: [--mute | --no-audio] [--volume PCT]
 
@@ -303,7 +305,11 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST]
                      labelled grid in rotating team colours. SET is units
                      or structures. SET instanced draws 16,000 moving
                      units through the instanced render path instead, as
-                     icons past the strategic zoom distance.
+                     icons past the strategic zoom distance. SET factions
+                     drives sample models of the three factions in circles.
+  --export-samples DIR
+                     Write the sample models, their rigs and the texture
+                     atlas to DIR for other viewers, and exit.
   --frame-bench N    Render N frames offscreen as fast as possible after a
                      warm-up, then print the mean and worst frame times.
                      The simulation is paused while frames are timed.
@@ -364,6 +370,7 @@ impl Options {
             save: None,
             battle: false,
             gallery: None,
+            export_samples: None,
             frame_bench: None,
             frame_bench_live: false,
             zoom_bench: None,
@@ -495,14 +502,16 @@ impl Options {
                 "--load" => o.load = Some(value()?.into()),
                 "--save" => o.save = Some(value()?.into()),
                 "--battle" => o.battle = true,
+                "--export-samples" => o.export_samples = Some(value()?.into()),
                 "--gallery" => {
                     o.gallery = Some(match value()?.as_str() {
                         "units" => gallery::GallerySet::Units,
                         "structures" => gallery::GallerySet::Structures,
                         "instanced" => gallery::GallerySet::Instanced,
+                        "factions" => gallery::GallerySet::Factions,
                         v => {
                             return Err(format!(
-                                "bad gallery: {v}; use units, structures or instanced"
+                                "bad gallery: {v}; use units, structures, instanced or factions"
                             ));
                         }
                     });
@@ -1108,6 +1117,16 @@ fn main() -> AppExit {
             std::process::exit(2);
         }
     };
+
+    if let Some(dir) = &options.export_samples {
+        return match models::samples::export(dir) {
+            Ok(()) => AppExit::Success,
+            Err(e) => {
+                eprintln!("cannot write {}: {e}", dir.display());
+                AppExit::error()
+            }
+        };
+    }
 
     let t = Instant::now();
     let cache = scene_cache(&options);

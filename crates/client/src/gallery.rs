@@ -8,6 +8,9 @@
 //! their turrets turning, and some wrecks: a test and benchmark of the
 //! instanced render path. Past the strategic zoom distance they are
 //! icons.
+//!
+//! `--gallery factions` drives the sample models of the three factions
+//! round circles through the same path, tracks and legs moving.
 
 use std::sync::Arc;
 
@@ -31,6 +34,8 @@ pub enum GallerySet {
     Structures,
     /// Many units through the instanced render path.
     Instanced,
+    /// The factions' sample models, driving in circles.
+    Factions,
 }
 
 /// A 2 km flat map.
@@ -64,6 +69,7 @@ pub fn camera_distance(set: GallerySet) -> f32 {
         GallerySet::Units => 230.0,
         GallerySet::Structures => 330.0,
         GallerySet::Instanced => 300.0,
+        GallerySet::Factions => 210.0,
     }
 }
 
@@ -74,6 +80,11 @@ impl Plugin for GalleryPlugin {
         if self.0 == GallerySet::Instanced {
             app.add_systems(Startup, instanced::spawn)
                 .add_systems(FixedUpdate, instanced::step);
+            return;
+        }
+        if self.0 == GallerySet::Factions {
+            app.add_systems(Startup, factions::spawn)
+                .add_systems(FixedUpdate, factions::step);
             return;
         }
         app.insert_resource(Set(self.0))
@@ -185,7 +196,7 @@ fn spawn(
                 );
             }
         }
-        GallerySet::Instanced => {}
+        GallerySet::Instanced | GallerySet::Factions => {}
     }
 }
 
@@ -368,6 +379,129 @@ mod instanced {
                 batches.batches[k]
                     .instances
                     .push(Instance::turret(body, pivot, t0, t1));
+            }
+        }
+    }
+}
+
+/// The `--gallery factions` scene: each sample drives a circle of its
+/// own at its own speed: factories at the back, then experimentals, with
+/// ordinary units in front.
+mod factions {
+    use super::*;
+    use crate::models::rig::Motion;
+    use crate::models::samples;
+
+    struct Unit {
+        centre: Vec3,
+        circle: f32,
+        speed: f32,
+        batch: usize,
+        turret: Option<(usize, Vec3)>,
+        rig: Option<Arc<crate::models::rig::Rig>>,
+        motion: Motion,
+        angle: f32,
+        team: u32,
+    }
+
+    #[derive(Resource)]
+    pub struct Scene(Vec<Unit>, usize);
+
+    pub fn spawn(
+        mut commands: Commands,
+        game: Res<Game>,
+        models: Res<ModelAssets>,
+        mut batches: ResMut<InstanceBatches>,
+    ) {
+        let extent = game.sim.heightmap().extent();
+        let centre = Vec3::new(extent.x * 0.5, 0.0, -extent.y * 0.5);
+        let list = samples::samples();
+        // Each row, by its place in depth, and how many stand in it already.
+        let row = |s: &samples::Sample| match (s.speed > 0.0, s.radius < 15.0) {
+            (false, _) => (0, -95.0, 100.0),
+            (_, false) => (1, 0.0, 95.0),
+            (_, true) => (2, 65.0, 34.0),
+        };
+        let mut counts = [0.0_f32; 3];
+        for s in &list {
+            counts[row(s).0] += 1.0;
+        }
+        let mut placed = [0.0_f32; 3];
+        let at: Vec<Vec3> = list
+            .iter()
+            .map(|s| {
+                let (k, z, apart) = row(s);
+                let x = (placed[k] - (counts[k] - 1.0) * 0.5) * apart;
+                placed[k] += 1.0;
+                centre + Vec3::new(x, 0.0, z)
+            })
+            .collect();
+        let live = BatchKind::Model { scorch: 0.0 };
+        let units = list
+            .iter()
+            .zip(&models.samples)
+            .zip(at)
+            .enumerate()
+            .map(|(k, ((s, m), centre))| {
+                let mut add = |b: Batch| {
+                    batches.batches.push(b);
+                    batches.batches.len() - 1
+                };
+                Unit {
+                    centre,
+                    circle: if s.speed > 0.0 { s.radius * 1.3 } else { 0.0 },
+                    speed: s.speed,
+                    batch: add(Batch::new(m.body.clone(), live).rigged(m.rig.clone())),
+                    turret: m
+                        .turret
+                        .as_ref()
+                        .map(|(t, pivot)| (add(Batch::new(t.clone(), live)), *pivot)),
+                    rig: m.rig.clone(),
+                    motion: Motion::default(),
+                    angle: k as f32 * 2.1 + 4.0,
+                    team: COLOURS[k % COLOURS.len()] as u32,
+                }
+            })
+            .collect();
+        commands.insert_resource(Scene(units, batches.batches.len()));
+    }
+
+    pub fn step(mut scene: ResMut<Scene>, mut batches: ResMut<InstanceBatches>) {
+        for b in &mut batches.batches[..scene.1] {
+            b.instances.clear();
+            b.version += 1;
+        }
+        for u in &mut scene.0 {
+            let turn = if u.speed > 0.0 {
+                u.speed * 0.1 / u.circle
+            } else {
+                0.0
+            };
+            let place = |a: f32| {
+                let p = u.centre + Vec3::new(a.cos(), 0.0, -a.sin()) * u.circle;
+                (p, a + std::f32::consts::FRAC_PI_2)
+            };
+            let (p0, h0) = place(u.angle);
+            u.angle += turn;
+            let (p1, h1) = place(u.angle);
+            let mut body = Instance::body(p0, h0, p1, h1, u.team);
+            let before = u.motion;
+            if let Some(rig) = &u.rig {
+                u.motion = before.step(rig, u.speed * 0.1, turn);
+                if let Some(g) = rig.gait {
+                    body.prev.y += g.bob_at(before.phase, before.amp());
+                    body.cur.y += g.bob_at(u.motion.phase, u.motion.amp());
+                }
+            }
+            batches.batches[u.batch].instances.push(if u.rig.is_some() {
+                body.moving(before, u.motion)
+            } else {
+                body
+            });
+            if let Some((k, pivot)) = u.turret {
+                batches.batches[k]
+                    .instances
+                    .push(Instance::turret(body, pivot, 0.3, 0.3));
             }
         }
     }

@@ -26,6 +26,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use sim::{StructureKind, StructureTypeId, WreckSource};
@@ -39,6 +40,7 @@ use crate::instancing::{Attitude, Batch, BatchKind, Instance, InstanceBatches, I
 use crate::intel::Viewpoint;
 use crate::models::ModelAssets;
 use crate::models::material::{TeamMaterial, TeamMaterials};
+use crate::models::rig::{Motion, Rig};
 use crate::models::structures::PLINTH_DEPTH_M;
 use crate::{Game, to_world};
 
@@ -194,6 +196,9 @@ struct UnitDrawn {
     attitude_prev: Attitude,
     attitude: Attitude,
     vel: sim::Vec3,
+    /// Its tracks, wheels or legs before and after the tick.
+    motion_prev: Motion,
+    motion: Motion,
     /// Whether it shows its low-detail mesh.
     far: bool,
 }
@@ -430,8 +435,9 @@ fn make_batches(
     batches: &mut InstanceBatches,
 ) -> UnitBatches {
     let mut staged = Vec::new();
-    let mut add = |mesh: &Handle<Mesh>, kind, radius| {
-        batches.batches.push(Batch::new(mesh.clone(), kind));
+    let mut add = |mesh: &Handle<Mesh>, kind, radius, rig: &Option<Arc<Rig>>| {
+        let batch = Batch::new(mesh.clone(), kind).rigged(rig.clone());
+        batches.batches.push(batch);
         staged.push(Staged {
             batch: batches.batches.len() - 1,
             radius,
@@ -456,22 +462,22 @@ fn make_batches(
                         .map(|&v| Vec3::from(v).length())
                         .fold(0.0, f32::max)
                 });
-            let body = add(&m.body, live, Some(radius));
+            let body = add(&m.body, live, Some(radius), &m.rig);
             let turret = m
                 .turret
                 .as_ref()
-                .map(|(mesh, pivot)| (add(mesh, live, Some(radius)), *pivot));
+                .map(|(mesh, pivot)| (add(mesh, live, Some(radius), &None), *pivot));
             TypeBatches {
                 body,
                 turret,
-                far: add(&m.far, live, Some(radius)),
+                far: add(&m.far, live, Some(radius), &None),
             }
         })
         .collect();
     let icons = assets
         .unit_icons
         .iter()
-        .map(|mesh| add(mesh, BatchKind::Icon { px: ICON_PX }, None))
+        .map(|mesh| add(mesh, BatchKind::Icon { px: ICON_PX }, None, &None))
         .collect();
     UnitBatches {
         types,
@@ -547,9 +553,19 @@ fn fill_unit_batches(
             let def = units.types[i].def();
             let (vel, heading) = (units.vel[i], units.headings[i]);
             let now = attitude(def, vel, units.yaw_rates[i], heading, seen, dt);
+            let motion = models.units[usize::from(units.types[i].0)]
+                .rig
+                .as_ref()
+                .map_or(was.motion, |rig| {
+                    let forward = vel.x * heading.cos() + vel.y * heading.sin();
+                    let turned = turn_from(units.prev_headings[i], heading);
+                    was.motion.step(rig, forward * dt, turned)
+                });
             views.by_id.insert(
                 units.ids[i],
                 UnitDrawn {
+                    motion_prev: was.motion,
+                    motion,
                     turret_prev: was.turret,
                     turret: turn(was.turret, want, step),
                     attitude_prev: seen.map_or(now, |w| w.attitude),
@@ -592,7 +608,19 @@ fn fill_unit_batches(
             staged[far].instances.push(instance);
             continue;
         }
-        staged[body].instances.push(instance);
+        // The body dips as it walks, and its turret with it.
+        let rig = models.units[usize::from(t.0)].rig.as_ref();
+        let (before, after) = Motion::pair(drawn.motion_prev, drawn.motion);
+        let mut instance = instance;
+        if let Some(gait) = rig.and_then(|r| r.gait) {
+            instance.prev.y += gait.bob_at(before.phase, before.amp());
+            instance.cur.y += gait.bob_at(after.phase, after.amp());
+        }
+        staged[body].instances.push(if rig.is_some() {
+            instance.moving(before, after)
+        } else {
+            instance
+        });
         if let Some((k, pivot)) = turret {
             staged[k].instances.push(Instance::turret(
                 instance,
@@ -675,6 +703,11 @@ pub(crate) fn aim(sim: &sim::Sim, combat: &sim::Combat, from: sim::Vec2) -> Opti
         }
     };
     Some((at.y - from.y).atan2(at.x - from.x))
+}
+
+/// The turn from heading `a` to `b`, the shorter way.
+fn turn_from(a: f32, b: f32) -> f32 {
+    (b - a + PI).rem_euclid(TAU) - PI
 }
 
 /// `from` turned towards `to` by at most `step` radians.

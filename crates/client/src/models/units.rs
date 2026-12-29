@@ -11,11 +11,12 @@ use bevy::prelude::*;
 use sim::UnitTypeId as U;
 
 use super::mesh::{MeshBuilder, Paint, z_to_x};
+use super::rig::{Gait, Joint, Part};
 use super::{Model, fin, plate, post, v2, v3};
 
 /// A box from `from` to `to`, `w` wide and `h` tall across its length,
 /// for crane arms, legs and struts.
-fn beam(b: &mut MeshBuilder, from: Vec3, to: Vec3, w: f32, h: f32, paint: Paint) {
+pub(super) fn beam(b: &mut MeshBuilder, from: Vec3, to: Vec3, w: f32, h: f32, paint: Paint) {
     let d = to - from;
     let len = d.length();
     if len < 1e-4 {
@@ -31,37 +32,111 @@ fn block(b: &mut MeshBuilder, lo: Vec3, hi: Vec3, paint: Paint) {
     b.block(lo, hi, paint);
 }
 
-/// Two track runs, `len` long, centred on z = ±`z`, each `w` wide and `h`
-/// tall, with sprocket hubs on their outer faces.
+/// A wheel of radius `wr` centred at (x, y, z), `w` wide, its outer face
+/// away from the hull, that turns as its side of the unit moves.
+pub(super) fn wheel(b: &mut MeshBuilder, at: Vec3, wr: f32, w: f32, paint: Paint) {
+    const SIDES: usize = 12;
+    let joint = b.joint(Joint::wheel(at, wr));
+    b.attach(joint, Part::Wheel);
+    let ring = |z: f32, r: f32| -> Vec<Vec3> {
+        (0..SIDES)
+            .map(|k| {
+                let a = k as f32 / SIDES as f32 * std::f32::consts::TAU;
+                at + v3(r * a.cos(), r * a.sin(), z)
+            })
+            .collect()
+    };
+    let s = at.z.signum();
+    b.loft(&[ring(-s * w * 0.5, wr), ring(s * w * 0.5, wr)], paint);
+    // The outer face, with its vents about the axle, and a square hub.
+    let mut face = ring(s * w * 0.5, wr);
+    if s < 0.0 {
+        face.reverse();
+    }
+    // Clean wheels stay clean on the outside.
+    let outer = if matches!(paint.layer, super::mesh::Layer::Panel) {
+        paint.scaled(0.02).shaded(1.8)
+    } else {
+        Paint::DETAIL.scaled(0.5 / wr)
+    };
+    b.face(&face, None, outer);
+    b.cuboid(
+        Transform::from_translation(at + Vec3::Z * s * w * 0.5),
+        v3(wr * 0.6, wr * 0.6, wr * 0.25),
+        Paint::DARK,
+    );
+    b.detach();
+}
+
+/// Two tracks, `len` long, centred on z = ±`z`, each `w` wide and `h`
+/// tall: a belt round raised sprockets and a row of road wheels, all of
+/// which run as the unit moves.
 fn tracks(b: &mut MeshBuilder, len: f32, z: f32, w: f32, h: f32) {
-    let (x0, x1) = (-len * 0.5, len * 0.5);
-    let side = [
-        v2(x0 + h * 0.5, 0.0),
-        v2(x1 - h * 0.5, 0.0),
-        v2(x1, h * 0.55),
-        v2(x1 - h * 0.25, h),
-        v2(x0 + h * 0.25, h),
-        v2(x0, h * 0.55),
+    const POINTS: usize = 20;
+    /// Links to a metre.
+    const LINKS: f32 = 1.6;
+    let x1 = len * 0.5;
+    // The belt is the hull round four circles: sprockets, end wheels.
+    let sprocket = (x1 - 0.36 * h, 0.64 * h, 0.36 * h);
+    let end = (x1 - 1.05 * h, 0.3 * h, 0.3 * h);
+    let round = [
+        sprocket,
+        end,
+        (-sprocket.0, sprocket.1, sprocket.2),
+        (-end.0, end.1, end.2),
     ];
+    let path: Vec<Vec2> = (0..POINTS)
+        .map(|k| {
+            let a = (k as f32 + 0.5) / POINTS as f32 * std::f32::consts::TAU;
+            let d = v2(a.cos(), a.sin());
+            let far = |c: &(f32, f32, f32)| v2(c.0, c.1).dot(d) + c.2;
+            let c = round
+                .iter()
+                .max_by(|p, q| far(p).total_cmp(&far(q)))
+                .expect("circles");
+            v2(c.0, c.1) + d * c.2
+        })
+        .collect();
     for s in [-1.0, 1.0] {
-        fin(b, &side, s * z, w, Paint::TREAD.scaled(0.5));
-        for x in [x0 + h * 0.5, x1 - h * 0.5] {
-            let (z0, z1) = if s > 0.0 {
-                (z + w * 0.5, z + w * 0.5 + 0.1 * h)
-            } else {
-                (-z - w * 0.5 - 0.1 * h, -z - w * 0.5)
-            };
-            b.cylinder(
-                Transform::from_xyz(x, h * 0.5, 0.0),
-                h * 0.32,
-                z0,
-                z1,
-                1.0,
-                8,
+        let joint = b.joint(Joint::track(s, 0.0));
+        b.attach(joint, Part::Track);
+        let scale = b.belt(&path, s * z, w, LINKS, Paint::TREAD.shaded(1.6));
+        b.rig.joints[joint] = Joint::track(s, scale);
+        b.detach();
+        for out in [-1.0, 1.0] {
+            let mut side: Vec<Vec3> = path
+                .iter()
+                .map(|p| v3(p.x, p.y, s * z + out * w * 0.5))
+                .collect();
+            if out < 0.0 {
+                side.reverse();
+            }
+            b.face(&side, None, Paint::DARK);
+        }
+        let face = s * (z + w * 0.5);
+        for x in [-sprocket.0, sprocket.0] {
+            wheel(
+                b,
+                v3(x, sprocket.1, face),
+                sprocket.2 * 0.78,
+                0.12 * h,
                 Paint::DARK,
             );
         }
+        for k in 0..4 {
+            let x = end.0 * (k as f32 / 1.5 - 1.0);
+            wheel(b, v3(x, end.1, face), end.2 * 0.85, 0.12 * h, Paint::DARK);
+        }
     }
+    // For the low-detail mesh, which has no belts.
+    for s in [-1.0, 1.0] {
+        b.coarse_box(
+            v3(-x1, 0.0, s * z - w * 0.5),
+            v3(x1, h, s * z + w * 0.5),
+            Paint::TREAD,
+        );
+    }
+    b.rig.half = z;
 }
 
 /// Wheels of radius `wr` and width `w` at each of `xs`, on both sides at
@@ -69,32 +144,10 @@ fn tracks(b: &mut MeshBuilder, len: f32, z: f32, w: f32, h: f32) {
 fn wheels(b: &mut MeshBuilder, xs: &[f32], z: f32, wr: f32, w: f32) {
     for &x in xs {
         for s in [-1.0, 1.0] {
-            let c = s * z;
-            b.cylinder(
-                Transform::from_xyz(x, wr, 0.0),
-                wr,
-                c - w * 0.5,
-                c + w * 0.5,
-                1.0,
-                10,
-                Paint::TREAD.scaled(0.6),
-            );
-            let (z0, z1) = if s > 0.0 {
-                (c + w * 0.5, c + w * 0.5 + 0.08)
-            } else {
-                (c - w * 0.5 - 0.08, c - w * 0.5)
-            };
-            b.cylinder(
-                Transform::from_xyz(x, wr, 0.0),
-                wr * 0.45,
-                z0,
-                z1,
-                1.0,
-                6,
-                Paint::DETAIL,
-            );
+            wheel(b, v3(x, wr, s * z), wr, w, Paint::TREAD.scaled(0.6));
         }
     }
+    b.rig.half = z;
 }
 
 /// A hull: a side profile `len` long and `h` tall from `y0`, with a
@@ -151,7 +204,7 @@ fn turret_body(len: f32, w: f32, h: f32, paint: Paint) -> MeshBuilder {
 
 /// A gun barrel along +X from `x0`, `len` long, raised by `elev` radians,
 /// at height `y` and side offset `z`, with a muzzle brake.
-fn gun(t: &mut MeshBuilder, x0: f32, y: f32, z: f32, len: f32, radius: f32, elev: f32) {
+pub(super) fn gun(t: &mut MeshBuilder, x0: f32, y: f32, z: f32, len: f32, radius: f32, elev: f32) {
     let dir = v3(elev.cos(), elev.sin(), 0.0);
     let from = v3(x0, y, z);
     let to = from + dir * len;
@@ -429,12 +482,104 @@ fn tank_chassis(b: &mut MeshBuilder, r: f32, skirts: bool) -> f32 {
     th * 0.3 + 0.36 * r
 }
 
+/// A cast turret: a smooth, flattened dome `len` long, `w` wide and `h`
+/// tall, on a dark ring, drawn out to a mantlet at the front.
+pub(super) fn cast_turret(len: f32, w: f32, h: f32, paint: Paint) -> MeshBuilder {
+    const SIDES: usize = 14;
+    let mut t = MeshBuilder::new();
+    let ring = |y: f32, k: f32| -> Vec<Vec3> {
+        (0..SIDES)
+            .map(|i| {
+                let a = i as f32 / SIDES as f32 * std::f32::consts::TAU;
+                let (c, s) = (a.cos(), a.sin());
+                // Flatter at the sides, longer at the nose.
+                let x = if c > 0.0 { 0.56 } else { 0.44 } * len * c;
+                v3(x * k + (1.0 - k) * -0.06 * len, y * h, s * 0.5 * w * k)
+            })
+            .collect()
+    };
+    t.loft(
+        &[
+            ring(0.0, 0.86),
+            ring(0.22, 1.0),
+            ring(0.55, 0.93),
+            ring(0.85, 0.68),
+            ring(0.98, 0.36),
+            ring(1.0, 0.0),
+        ],
+        paint,
+    );
+    t.cylinder(
+        Transform::from_rotation(super::mesh::z_to_y()),
+        w * 0.42,
+        -0.25 * h,
+        0.02,
+        1.0,
+        10,
+        Paint::DARK,
+    );
+    t
+}
+
 fn light_tank(r: f32) -> Model {
     let mut b = MeshBuilder::new();
     let deck = tank_chassis(&mut b, r, false);
-    let mut t = turret_body(0.8 * r, 0.62 * r, 0.28 * r, Paint::STRIPE.scaled(0.5));
-    gun(&mut t, 0.3 * r, 0.14 * r, 0.0, 0.95 * r, 0.055 * r, 0.0);
-    Model::with_turret(b, t, v3(-0.1 * r, deck, 0.0))
+    // Engine grilles and exhausts on the rear deck, and front lights.
+    block(
+        &mut b,
+        v3(-0.86 * r, deck - 0.02 * r, -0.26 * r),
+        v3(-0.56 * r, deck + 0.05 * r, 0.26 * r),
+        Paint::DETAIL.scaled(0.45),
+    );
+    for s in [-1.0, 1.0] {
+        b.barrel(
+            v3(-0.95 * r, 0.36 * r, s * 0.3 * r),
+            v3(-0.6 * r, 0.42 * r, s * 0.3 * r),
+            0.05 * r,
+            Paint::DARK,
+        );
+        // Mudguards in team colour over the tracks.
+        let guard = [
+            v2(-0.86 * r, 0.33 * r),
+            v2(0.72 * r, 0.33 * r),
+            v2(0.95 * r, 0.27 * r),
+            v2(0.95 * r, 0.3 * r),
+            v2(0.72 * r, 0.38 * r),
+            v2(-0.86 * r, 0.38 * r),
+        ];
+        fin(
+            &mut b,
+            &guard,
+            s * 0.52 * r,
+            0.34 * r,
+            Paint::STRIPE.scaled(0.35),
+        );
+        b.cuboid(
+            Transform::from_xyz(0.86 * r, 0.31 * r, s * 0.24 * r),
+            v3(0.05 * r, 0.05 * r, 0.09 * r),
+            Paint::LIGHT,
+        );
+    }
+    let mut t = cast_turret(0.92 * r, 0.7 * r, 0.32 * r, Paint::STRIPE.scaled(0.45));
+    // A mantlet, and a hatch behind it.
+    t.cuboid(
+        Transform::from_xyz(0.44 * r, 0.14 * r, 0.0),
+        v3(0.16 * r, 0.18 * r, 0.26 * r),
+        Paint::DARK.shaded(1.8),
+    );
+    post(
+        &mut t,
+        -0.12 * r,
+        0.12 * r,
+        0.28 * r,
+        0.35 * r,
+        0.1 * r,
+        0.85,
+        6,
+        Paint::DETAIL,
+    );
+    gun(&mut t, 0.42 * r, 0.14 * r, 0.0, 0.9 * r, 0.05 * r, 0.0);
+    Model::with_turret(b, t, v3(-0.08 * r, deck, 0.0))
 }
 
 fn main_battle_tank(r: f32) -> Model {
@@ -752,12 +897,16 @@ fn legs(b: &mut MeshBuilder, hip: f32, half: f32, thick: f32) {
         let h = v3(0.0, hip, z);
         let knee = v3(0.28 * hip, 0.5 * hip, z * 1.05);
         let ankle = v3(-0.05 * hip, 0.12 * hip, z * 1.1);
+        let phase = if s > 0.0 { 0.5 } else { 0.0 };
+        let joint = b.joint(Joint::leg(h, knee, ankle, phase));
         b.cuboid(
             Transform::from_translation(h),
             Vec3::splat(thick * 1.3),
             Paint::DARK,
         );
+        b.attach(joint, Part::Thigh);
         beam(b, h, knee, thick, thick * 1.2, Paint::STRIPE.scaled(0.4));
+        b.attach(joint, Part::Shin);
         b.cuboid(
             Transform::from_translation(knee),
             Vec3::splat(thick * 1.1),
@@ -765,6 +914,7 @@ fn legs(b: &mut MeshBuilder, hip: f32, half: f32, thick: f32) {
         );
         beam(b, knee, ankle, thick * 0.9, thick * 1.1, Paint::HULL);
         // A foot: a wedge, toe forward.
+        b.attach(joint, Part::Foot);
         let foot = [
             v2(-0.6 * thick * 2.0, 0.0),
             v2(1.4 * thick * 2.0, 0.0),
@@ -772,7 +922,15 @@ fn legs(b: &mut MeshBuilder, hip: f32, half: f32, thick: f32) {
             v2(-0.4 * thick * 2.0, 0.9 * thick),
         ];
         fin(b, &foot, ankle.z, thick * 1.6, Paint::HULL);
+        b.detach();
     }
+    b.rig.half = half;
+    b.rig.gait = Some(Gait {
+        stride: 0.75 * hip,
+        duty: 0.62,
+        lift: 0.18 * hip,
+        bob: 0.03 * hip,
+    });
 }
 
 /// The assault walker, or with `siege` the siege walker's placeholder,

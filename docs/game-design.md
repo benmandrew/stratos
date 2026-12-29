@@ -46,8 +46,8 @@ The user makes the game-design decisions recorded here.
 - **AI opponents.** One AI personality first. It sees only what its own intel shows. Difficulty comes from resource multipliers and reaction delays. Distinct personalities (rusher, turtle, air-heavy) come later.
 - **Defeat.** When a commander dies, all of that player's units and structures are destroyed, leaving wrecks. Destruction starts after a short delay and is spread randomly over a window, so the base does not vanish in one tick. Defaults: a 3 s delay, then a 10 s window.
 
-- **Art style.** Clean sci-fi: simple low-poly models with hard edges, textured with panel lines, vents and light wear. Hulls are muted metal greys; the team colour is on trim, stripes and lights. Every unit and structure type has a distinct silhouette. Terrain blends grass, rock, dirt and snow by slope and height.
-- **Animation.** Turrets turn to face their target. Walker legs and tank tracks do not animate.
+- **Art style.** Clean sci-fi: low-poly models, with curved and concave forms as well as hard edges, textured with panel lines, vents and light wear. Hulls are muted metal greys; the team colour is on trim, stripes and lights. Every unit and structure type has a distinct silhouette. Terrain blends grass, rock, dirt and snow by slope and height.
+- **Animation.** Turrets turn to face their target. Walker legs step and tank tracks run as the unit moves.
 - **Sound.** Procedurally generated sounds for shots, explosions, alerts and order acknowledgements.
 - **Strategic icons.** As in Supreme Commander: the outer shape gives the general type, black markings inside give the exact type, and every icon has a black outline.
 - **Line of fire.** Direct-fire and instant-hit weapons need a clear line through the terrain to pick, keep or fire at a target. Artillery, missiles and bombs fire over terrain.

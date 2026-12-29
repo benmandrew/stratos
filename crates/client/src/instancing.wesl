@@ -35,7 +35,21 @@ struct BatchParams {
     scorch: f32,
     // Icons: height on screen in logical pixels.
     px: f32,
-    pad: vec2<f32>,
+    // 0 for a mesh without a rig, 1 for wheels and tracks, 2 for legs.
+    rig: u32,
+    pad: u32,
+    // The gait's stride, duty, lift and bob.
+    gait: vec4<f32>,
+    // See models/rig.rs.
+    joints: array<Joint, 24>,
+}
+
+// A leg's hip, knee and foot, with its phase in a.w and its side in b.w;
+// a wheel's axle, with its radius in a.w; a track's texture scale in a.w.
+struct Joint {
+    a: vec4<f32>,
+    b: vec4<f32>,
+    c: vec4<f32>,
 }
 
 @group(2) @binding(100) var<uniform> globals: Globals;
@@ -101,10 +115,15 @@ struct ModelVertex {
     @location(3) uv_b: vec2<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) color: vec4<f32>,
+    // The vertex's joint, and its part: see models/rig.rs.
+    @location(6) rig: vec2<f32>,
     // Previous position and yaw, current position and yaw, turret pivot
     // and previous turret yaw.
     @location(8) prev: vec4<f32>,
     @location(9) cur: vec4<f32>,
+    // In a batch with a rig, the left side's motion before and after the
+    // tick and the right side's, with the rest in turret_cur (the phase
+    // before) and scale (the phase after).
     @location(10) pivot: vec4<f32>,
     @location(11) turret_cur: f32,
     @location(12) team: u32,
@@ -124,9 +143,129 @@ struct ModelOutput {
     @location(6) @interpolate(flat) team: vec3<f32>,
 }
 
+// A vertex moved by its joint, in the body's frame.
+struct Posed {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    tangent: vec3<f32>,
+    uv: vec2<f32>,
+}
+
+const PART_THIGH: u32 = 1u;
+const PART_SHIN: u32 = 2u;
+const PART_FOOT: u32 = 3u;
+const PART_WHEEL: u32 = 4u;
+const PART_TRACK: u32 = 5u;
+
+// v turned by the shortest turn from the direction of `a` to that of `b`,
+// both of length 1 and not opposite.
+fn turn_between(a: vec3<f32>, b: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let axis = cross(a, b);
+    let c = dot(a, b);
+    return v * c + cross(axis, v) + axis * (dot(axis, v) / (1.0 + c));
+}
+
+// How far the body stands above its rest height: see Gait::bob_at.
+fn bob_at(phase: f32, amp: f32) -> f32 {
+    return -params.gait.w * amp * cos(2.0 * TAU * phase);
+}
+
+// The vertex as its joint moves it. As Rig::pose.
+fn pose(v: ModelVertex, f: f32) -> Posed {
+    var out = Posed(v.position, v.normal, v.tangent.xyz, v.uv);
+    let part = u32(v.rig.y + 0.5);
+    if params.rig == 0u || part == 0u {
+        return out;
+    }
+    let joint = params.joints[u32(v.rig.x + 0.5)];
+    let left = mix(v.pivot.x, v.pivot.y, f);
+    let right = mix(v.pivot.z, v.pivot.w, f);
+    let s = select(left, right, joint.b.w > 0.5);
+    if part == PART_TRACK {
+        out.uv.y += fract(s * joint.a.w);
+        return out;
+    }
+    if part == PART_WHEEL {
+        let a = -s / joint.a.w;
+        let ca = cos(a);
+        let sa = sin(a);
+        let d = v.position - joint.a.xyz;
+        out.position = joint.a.xyz + vec3(ca * d.x - sa * d.y, sa * d.x + ca * d.y, d.z);
+        out.normal = vec3(ca * v.normal.x - sa * v.normal.y, sa * v.normal.x + ca * v.normal.y, v.normal.z);
+        let t = v.tangent.xyz;
+        out.tangent = vec3(ca * t.x - sa * t.y, sa * t.x + ca * t.y, t.z);
+        return out;
+    }
+
+    // A leg. Where the foot is: planted and drawn back under the body, or
+    // swinging forward.
+    let phase = mix(v.turret_cur, v.scale, f);
+    let amp = max(abs(left), abs(right));
+    let duty = params.gait.y;
+    let cycle = fract(phase + joint.a.w);
+    var offset = vec3(0.0);
+    if cycle < duty {
+        offset.x = s * params.gait.x * (0.5 - cycle / duty);
+    } else {
+        let w = (cycle - duty) / (1.0 - duty);
+        offset.x = s * params.gait.x * (w * w * (3.0 - 2.0 * w) - 0.5);
+        offset.y = sin(w * 0.5 * TAU) * params.gait.z * amp;
+    }
+    // The body's bob is in the instance's height, a straight line through
+    // the tick; take the same off the foot.
+    offset.y -= mix(
+        bob_at(v.turret_cur, max(abs(v.pivot.x), abs(v.pivot.z))),
+        bob_at(v.scale, max(abs(v.pivot.y), abs(v.pivot.w))),
+        f,
+    );
+    if part == PART_FOOT {
+        out.position += offset;
+        return out;
+    }
+
+    // The knee, from both bones' lengths and the way the leg bends.
+    let hip = joint.a.xyz;
+    let thigh = joint.b.xyz - hip;
+    let shin = joint.c.xyz - joint.b.xyz;
+    let l1 = length(thigh);
+    let l2 = length(shin);
+    let to = joint.c.xyz + offset - hip;
+    let len = clamp(length(to), abs(l1 - l2) * 1.001 + 1e-4, (l1 + l2) * 0.999);
+    let dir = normalize(to);
+    let along = (l1 * l1 - l2 * l2 + len * len) / (2.0 * len);
+    let up = sqrt(max(l1 * l1 - along * along, 0.0));
+    let pole = normalize(thigh - dir * dot(thigh, dir));
+    let knee = dir * along + pole * up;
+    var origin = hip;
+    var a = thigh / l1;
+    var b = knee / l1;
+    var base = hip;
+    if part == PART_SHIN {
+        origin = joint.b.xyz;
+        a = shin / l2;
+        b = normalize(dir * len - knee);
+        base = hip + knee;
+    }
+    out.position = base + turn_between(a, b, v.position - origin);
+    out.normal = turn_between(a, b, v.normal);
+    out.tangent = turn_between(a, b, v.tangent.xyz);
+    return out;
+}
+
 @vertex
-fn model_vertex(v: ModelVertex) -> ModelOutput {
+fn model_vertex(vertex: ModelVertex) -> ModelOutput {
     let f = globals.fraction;
+    var v = vertex;
+    let posed = pose(vertex, f);
+    v.position = posed.position;
+    v.normal = posed.normal;
+    v.uv = posed.uv;
+    v.tangent = vec4(posed.tangent, vertex.tangent.w);
+    if params.rig != 0u {
+        // These held the motion.
+        v.pivot = vec4(0.0);
+        v.turret_cur = 0.0;
+    }
     let p = mix(v.prev.xyz, v.cur.xyz, f);
     let yaw = lerp_angle(v.prev.w, v.cur.w, f);
     let turret = lerp_angle(v.pivot.w, v.turret_cur, f);

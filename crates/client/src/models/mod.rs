@@ -5,15 +5,23 @@
 //! Models are in metres, in Bevy's frame: +Y up, the nose along +X. Land
 //! units and structures stand on the origin; aircraft are centred on it.
 
+pub mod bastion;
+pub mod brood;
+pub mod lattice;
 pub mod material;
 pub mod mesh;
+pub mod rig;
+pub mod samples;
 pub mod structures;
 pub mod texture;
 pub mod units;
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 
 use mesh::{MeshBuilder, Paint, z_to_y};
+use rig::Rig;
 
 /// A model: a body, and optionally a turret that turns about its pivot.
 pub struct Model {
@@ -135,6 +143,8 @@ pub struct ModelMeshes {
     pub whole: Handle<Mesh>,
     /// A low-detail `whole`, for distant units.
     pub far: Handle<Mesh>,
+    /// How the body's tracks, wheels or legs move, if it has any.
+    pub rig: Option<Arc<Rig>>,
 }
 
 /// Meshes for every unit and structure type, by type ID.
@@ -142,17 +152,24 @@ pub struct ModelMeshes {
 pub struct ModelAssets {
     pub units: Vec<ModelMeshes>,
     pub structures: Vec<ModelMeshes>,
+    /// Faction models without a type in the simulation yet, as
+    /// [`samples::samples`] lists them.
+    pub samples: Vec<ModelMeshes>,
     /// A unit block hanging below the origin, from y = -1 to 0, for
     /// foundations under structures on slopes.
     pub foundation: Handle<Mesh>,
 }
 
-/// Parts kept in a low-detail mesh.
-pub const FAR_PARTS: usize = 12;
+/// Parts kept in the low-detail mesh of a model of `vertices`: more for
+/// the few large models that have the larger budget.
+pub fn far_parts(vertices: usize) -> usize {
+    if vertices > 2_000 { 18 } else { 12 }
+}
 
 fn add_model(meshes: &mut Assets<Mesh>, m: Model) -> ModelMeshes {
+    let rig = (!m.body.rig.joints.is_empty()).then(|| Arc::new(m.body.rig.clone()));
     let merged = m.merged();
-    let far = meshes.add(merged.low_detail(FAR_PARTS).build());
+    let far = meshes.add(merged.low_detail(far_parts(merged.vertex_count())).build());
     let whole = meshes.add(merged.build());
     let turret = m.turret.map(|t| (meshes.add(t.mesh.build()), t.pivot));
     ModelMeshes {
@@ -160,6 +177,7 @@ fn add_model(meshes: &mut Assets<Mesh>, m: Model) -> ModelMeshes {
         turret,
         whole,
         far,
+        rig,
     }
 }
 
@@ -181,6 +199,10 @@ impl Plugin for ModelsPlugin {
                 )
             })
             .collect();
+        let samples = samples::samples()
+            .into_iter()
+            .map(|s| add_model(&mut meshes, s.model))
+            .collect();
         let mut foundation = MeshBuilder::new();
         foundation.block(
             v3(-0.5, -1.0, -0.5),
@@ -191,6 +213,7 @@ impl Plugin for ModelsPlugin {
         app.insert_resource(ModelAssets {
             units,
             structures,
+            samples,
             foundation,
         });
     }

@@ -134,6 +134,57 @@ fn vents(x: f32, y: f32) -> ([f32; 3], f32) {
     (c, h)
 }
 
+/// Scales: rows of rounded plates, each lying over the one behind it.
+/// They point along -U, so on a loft from tail to nose they lie like a
+/// lizard's.
+fn scales(x: f32, y: f32) -> ([f32; 3], f32) {
+    const ROWS: f32 = 6.0;
+    const COLS: f32 = 6.0;
+    // The front-most scale over this point: try the rows from the front.
+    let row = (x * ROWS).floor() as i32;
+    for ahead in (0..3).rev() {
+        let r = row + ahead;
+        let shift = if r.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+        let c = (y * COLS + shift).floor();
+        // Offsets from the scale's middle, in rows and columns.
+        let dv = y * COLS + shift - c - 0.5;
+        let du = x * ROWS - r as f32;
+        // A rounded edge, 1.35 rows behind the scale's front.
+        let edge = 1.35 * (1.0 - (2.0 * dv).powi(2)).max(0.0).sqrt() - 0.35 + du - 0.0;
+        if edge <= 0.0 || du > 1.0 {
+            continue;
+        }
+        let id = unit(
+            r.rem_euclid(ROWS as i32) as u32,
+            (c as i32).rem_euclid(COLS as i32) as u32,
+            21,
+        );
+        let rim = groove(edge, 0.16);
+        // A ridge down the middle, and wear on the raised edge.
+        let ridge = (1.0 - dv.abs() * 5.0).max(0.0);
+        let worn = if edge < 0.3 && edge > 0.14 { 1.25 } else { 1.0 };
+        let v = (0.45 + 0.5 * rim) * (0.85 + 0.15 * id) * worn + 0.08 * ridge;
+        let h = 0.35 + 0.65 * (1.0 - (edge * 0.6).min(1.0)) * rim + 0.12 * ridge;
+        return ([v.min(1.0); 3], h);
+    }
+    ([0.3; 3], 0.0)
+}
+
+/// Clean panels: a square grid of thin seams, one panel in a few with a
+/// small dark label, and hardly any wear.
+fn panels(x: f32, y: f32) -> ([f32; 3], f32) {
+    let (d, col, row) = grid(x, y, 3, 3, false);
+    let seam = groove(d, 1.5);
+    let tint = 0.97 + 0.03 * unit(col, row, 31);
+    let (lx, ly) = ((x * 3.0).fract(), (y * 3.0).fract());
+    let label = unit(col, row, 32) < 0.35
+        && (0.12..0.4).contains(&lx)
+        && (0.14..0.3).contains(&ly)
+        && (lx * 40.0).fract() < 0.65;
+    let v = tint * (0.5 + 0.5 * seam) * if label { 0.45 } else { 1.0 };
+    ([v; 3], seam)
+}
+
 /// The base level of `layer`.
 pub fn pattern(layer: Layer) -> Pattern {
     let n = (SIZE * SIZE) as usize;
@@ -177,6 +228,14 @@ pub fn pattern(layer: Layer) -> Pattern {
                     let pin = if (x * 4.0).fract() < 0.1 { 0.6 } else { 1.0 };
                     let v = (0.55 + 0.45 * (s * 0.5 + 0.5)) * pin;
                     ([v, v, v], 0.0, 0.5 + 0.5 * s)
+                }
+                Layer::Scale => {
+                    let (c, h) = scales(x, y);
+                    (c, 0.0, h)
+                }
+                Layer::Panel => {
+                    let (c, h) = panels(x, y);
+                    (c, 0.0, h)
                 }
                 Layer::Glow => ([1.0; 3], 1.0, 0.5),
             };
@@ -286,6 +345,20 @@ pub fn atlas_bytes() -> (Vec<u8>, Vec<u8>) {
     (albedo, normal)
 }
 
+/// The largest mips of both arrays, layer after layer, for exports.
+pub fn base_levels() -> (Vec<u8>, Vec<u8>) {
+    let (albedo, normal) = atlas_bytes();
+    let base = (SIZE * SIZE * 4) as usize;
+    let layer = albedo.len() / LAYERS as usize;
+    let take = |bytes: &[u8]| {
+        bytes
+            .chunks(layer)
+            .flat_map(|l| l[..base].to_vec())
+            .collect()
+    };
+    (take(&albedo), take(&normal))
+}
+
 pub fn layer_of(k: u32) -> Layer {
     match k {
         0 => Layer::Plate,
@@ -293,6 +366,8 @@ pub fn layer_of(k: u32) -> Layer {
         2 => Layer::Stripe,
         3 => Layer::Trim,
         4 => Layer::Tread,
+        6 => Layer::Scale,
+        7 => Layer::Panel,
         _ => Layer::Glow,
     }
 }

@@ -42,6 +42,8 @@
 //! instance; there is no frustum culling. The camera needs no special
 //! components.
 
+use std::sync::Arc;
+
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d};
 use bevy::ecs::query::ROQueryItem;
@@ -78,6 +80,8 @@ use bevy::render::{
 };
 
 use crate::models::material::TeamAtlas;
+use crate::models::mesh::ATTRIBUTE_RIG;
+use crate::models::rig::{JOINTS, Joint, Motion, Rig};
 use crate::view::{PLAYER_COLOURS, PLAYERS};
 
 /// Per-frame globals, written by the client every frame.
@@ -125,6 +129,9 @@ pub struct Batch {
     pub kind: BatchKind,
     pub instances: Vec<Instance>,
     pub version: u64,
+    /// How the mesh's joints move. Its instances then carry a [`Motion`]
+    /// in place of a turret: see [`Instance::moving`].
+    pub rig: Option<Arc<Rig>>,
 }
 
 impl Batch {
@@ -134,7 +141,13 @@ impl Batch {
             kind,
             instances: Vec::new(),
             version: 0,
+            rig: None,
         }
+    }
+
+    /// The same, its joints moved by `rig`.
+    pub fn rigged(self, rig: Option<Arc<Rig>>) -> Self {
+        Self { rig, ..self }
     }
 }
 
@@ -235,6 +248,19 @@ impl Instance {
         let [c, d] = cur.pack();
         Self {
             attitude: [a, b, c, d],
+            ..self
+        }
+    }
+
+    /// The same body, its joints at `prev`, then `cur`, for a batch with a
+    /// rig. A body has no turret, so the motion takes the turret's fields.
+    pub fn moving(self, prev: Motion, cur: Motion) -> Self {
+        let (prev, cur) = Motion::pair(prev, cur);
+        Self {
+            pivot: Vec3::new(prev.left, cur.left, prev.right),
+            turret_prev: cur.right,
+            turret_cur: prev.phase,
+            scale: cur.phase,
             ..self
         }
     }
@@ -450,7 +476,36 @@ struct GpuGlobals {
 struct BatchParams {
     scorch: f32,
     px: f32,
-    _pad: Vec2,
+    /// 0 for a mesh without a rig, 1 for wheels and tracks, 2 for legs.
+    rig: u32,
+    _pad: u32,
+    /// The gait's stride, duty, lift and bob.
+    gait: Vec4,
+    joints: [Joint; JOINTS],
+}
+
+impl BatchParams {
+    fn new(kind: BatchKind, rig: Option<&Rig>) -> Self {
+        let mut p = match kind {
+            BatchKind::Model { scorch } => Self {
+                scorch,
+                ..default()
+            },
+            BatchKind::Icon { px } => Self { px, ..default() },
+            BatchKind::Line => Self::default(),
+        };
+        if let Some(rig) = rig {
+            p.rig = 1;
+            if let Some(g) = rig.gait {
+                p.rig = 2;
+                p.gait = Vec4::new(g.stride, g.duty, g.lift, g.bob);
+            }
+            for (to, from) in p.joints.iter_mut().zip(&rig.joints) {
+                *to = *from;
+            }
+        }
+        p
+    }
 }
 
 /// Marks the render-world entity that stands for batch `.0` in a phase.
@@ -463,6 +518,7 @@ struct RenderBatch {
     version: Option<u64>,
     mesh: AssetId<Mesh>,
     kind: BatchKind,
+    rig: Option<Arc<Rig>>,
     /// Instances extracted this frame, waiting to be uploaded.
     staged: Option<Vec<Instance>>,
     buffer: Option<Buffer>,
@@ -508,6 +564,7 @@ fn extract(
                 version: None,
                 mesh: b.mesh.id(),
                 kind: b.kind,
+                rig: None,
                 staged: None,
                 buffer: None,
                 len: 0,
@@ -517,6 +574,7 @@ fn extract(
         let r = &mut render.batches[k];
         r.mesh = b.mesh.id();
         r.kind = b.kind;
+        r.rig.clone_from(&b.rig);
         if r.version != Some(b.version) {
             r.version = Some(b.version);
             r.staged = Some(b.instances.clone());
@@ -557,14 +615,7 @@ fn prepare_buffers(
                 queue.write_buffer(buffer, 0, bytes);
             }
         }
-        let params = match b.kind {
-            BatchKind::Model { scorch } => BatchParams {
-                scorch,
-                ..default()
-            },
-            BatchKind::Icon { px } => BatchParams { px, ..default() },
-            BatchKind::Line => BatchParams::default(),
-        };
+        let params = BatchParams::new(b.kind, b.rig.as_deref());
         b.params_offset = render.params.push(&params);
     }
     render.params.write_buffer(&device, &queue);
@@ -678,6 +729,8 @@ impl From<BatchKind> for Shading {
 
 /// Where the instance attributes start, after the mesh's (0 to 7).
 const INSTANCE_LOCATION: u32 = 8;
+/// Where the rig attribute goes, among the mesh's.
+const RIG_LOCATION: u32 = 6;
 
 impl SpecializedMeshPipeline for InstancePipeline {
     type Key = InstanceKey;
@@ -730,6 +783,13 @@ impl SpecializedMeshPipeline for InstancePipeline {
                 attribute(VertexFormat::Snorm8x4, 60, 6),
             ]
         };
+        if key.shader == Shading::Model {
+            // The mesh pipeline knows nothing of the rig attribute.
+            let rig = layout
+                .0
+                .get_layout(&[ATTRIBUTE_RIG.at_shader_location(RIG_LOCATION)])?;
+            d.vertex.buffers[0].attributes.extend(rig.attributes);
+        }
         d.vertex.buffers.push(VertexBufferLayout {
             array_stride: size_of::<Instance>() as u64,
             step_mode: VertexStepMode::Instance,
