@@ -28,7 +28,7 @@ What Lattice's T3 extractor gives moves both of its pairings, over the same seed
 | T3 rail extractor | Lattice against Bastion | Brood against Lattice |
 |---|---|---|
 | 18 mass/s | 27–17–84 (61%) | 39–44–45 (47%) |
-| 17 mass/s, chosen | 28–16–84 (64%) | 41–35–52 (54%) |
+| 17 mass/s, chosen then | 28–16–84 (64%) | 41–35–52 (54%) |
 | 16.5 mass/s | 7–7–50 | 43–28–57 (61%) |
 | 16 mass/s | 26–31–71 (46%) | not measured |
 
@@ -106,7 +106,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
 - A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.4 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one. The first draft gave 1.5 mass/s, which paid for a nest in under three minutes.
-- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.5 mass/s, and 2.85 at T2, against Bastion's 2, 6 and 18.
+- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.8 mass/s, and 3.42 at T2, against Bastion's 2, 6 and 18.
 - Every Brood land combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m of its edge at 2 mass/s. Its owner gains half of what it takes. It never leaves its path to do so. Aircraft do not eat.
 
 ### Provisional rules: fusing
@@ -128,12 +128,12 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
-- Against Bastion, on seeds 1 to 96 (10 km, 90 minutes) with each in turn as player 1, Brood wins 45, Bastion 50, and 97 stall. That is 47% for Brood, with a standard error of about 5 points, and fits the aim of Bastion slightly ahead. What a T2 siphon gives sets the result: over the same matches Brood wins 41% at 2.75 mass/s and 52% at 2.9. Small samples mislead here: before Bastion's lanes, one setting gave 14 wins to 15 on seeds 1 to 32 and 19 to 8 on seeds 33 to 64. All but 2 of Brood's wins come within an hour, and Bastion, with about 4 times Brood's income by then, wins from 64 minutes on.
+- Against Bastion, before the bomber raids (see the start of this file for the result since), on seeds 1 to 96 (10 km, 90 minutes) with each in turn as player 1, Brood wins 45, Bastion 50, and 97 stall. That is 47% for Brood, with a standard error of about 5 points, and fits the aim of Bastion slightly ahead. What a T2 siphon gives sets the result: over the same matches Brood wins 41% at 2.75 mass/s and 52% at 2.9. Small samples mislead here: before Bastion's lanes, one setting gave 14 wins to 15 on seeds 1 to 32 and 19 to 8 on seeds 33 to 64. All but 2 of Brood's wins come within an hour, and Bastion, with about 4 times Brood's income by then, wins from 64 minutes on.
 - Against Lattice it fights by rules of its own, because Lattice's income runs away from 30 to 45 minutes, when its extractors reach T3. Brood has to win before that. With the shared waves it had the larger army for 45 minutes and won no match: the army gathered 6.5 km from Lattice, walked for 5 to 8 minutes, and died a few units at a time.
 - *Outpost.* Against Lattice the army gathers 3 km from the enemy start. The first 3 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds none of those.
 - *Strike.* Once 2,500 mass waits at the outpost, it goes for the enemy base in one mass. While at least 1,500 mass is still fighting there, groups of 800 follow. Two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
 - *Raids.* From 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next. Raids alone won no match on seeds 1 to 12.
-- Against Lattice, before track kept clear of buildings (see the start of this file for the result since), on seeds 1 to 64 (10 km, 90 minutes) with each in turn as player 1, Brood wins 41, Lattice 35, and 52 reach no result. That is 54% for Brood, with a standard error of about 6 points. All but two of Brood's wins come between 24 and 41 minutes. The number of nests kept at home sets the result, and steeply: with Lattice's T3 extractor at 18 mass/s, Brood wins 47% with 3, 79% with 2, and on seeds 33 to 64 it wins 21% with 4. Anything that slows or speeds Brood's opening can therefore move this match-up a long way.
+- Against Lattice, before track kept clear of buildings and before the bomber raids (see the start of this file for the result since), on seeds 1 to 64 (10 km, 90 minutes) with each in turn as player 1, Brood wins 41, Lattice 35, and 52 reach no result. That is 54% for Brood, with a standard error of about 6 points. All but two of Brood's wins come between 24 and 41 minutes. The number of nests kept at home sets the result, and steeply: with Lattice's T3 extractor at 18 mass/s, Brood wins 47% with 3, 79% with 2, and on seeds 33 to 64 it wins 21% with 4. Anything that slows or speeds Brood's opening can therefore move this match-up a long way.
 - Colossi are rare against Lattice, because the strikes take the T3 units first. In 8 matches at 18 mass/s, played to a result, one Brood AI fused a colossus: seed 13 as player 2, at 42 minutes. It lived for 18 minutes. The AI holds back T3 units for one only above 60 mass/s of income and with no enemy land unit near its base.
 
 ## Lattice

@@ -119,7 +119,7 @@ Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70
 
 | Structure | Mass | Energy | Work (s) | Health | Effect |
 |---|---|---|---|---|---|
-| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.5 / 2.85 mass/s |
+| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.8 / 3.42 mass/s |
 | Power cell T1 / T2 | 70 / 440 | 280 / 3,600 | 11 / upgrade 50 | 350 / 1,500 | 15 / 120 energy/s |
 | Mass vat | 150 | 1,500 | 15 | 700 | +1,000 mass capacity |
 | Energy vat | 120 | 1,200 | 15 | 700 | +8,000 energy capacity |
@@ -161,7 +161,7 @@ All Lattice aircraft are fixed-wing. The fighters and the spotter plane turn at 
 |---|---|---|---|---|---|
 | Rail hub | 200 | 2,000 | 40 | 3,000 | units board and get off here |
 | Rail junction | 10 | 100 | 3 | 400 | links rail structures up to 200 m away |
-| Rail extractor T1 / T2 / T3 | 45 / 560 / 1,900 | 450 / 5,600 / 19,000 | 9 / upgrade 60 / upgrade 120 | 550 / 1,400 / 3,200 | 2 / 6 / 17 mass/s while linked to a hub |
+| Rail extractor T1 / T2 / T3 | 45 / 560 / 1,900 | 450 / 5,600 / 19,000 | 9 / upgrade 60 / upgrade 120 | 550 / 1,400 / 3,200 | 2 / 6 / 18 mass/s while linked to a hub |
 | Boiler T1 / T2 / T3 | 70 / 460 / 1,800 | 300 / 3,700 / 14,500 | 12 / 55 / 220 | 450 / 1,800 / 4,500 | 14 / 110 / 500 energy/s |
 | Mass yard | 150 | 1,500 | 15 | — | +1,000 mass capacity |
 | Energy yard | 120 | 1,200 | 15 | — | +8,000 energy capacity |

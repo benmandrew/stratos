@@ -12,17 +12,17 @@ Each milestone ends with comprehensive tests, a review, and signed commits. This
 
 ## M19: Large battles
 
-The code is written, reviewed, and unit tested, and the maps are done. No match has been run with the final code, so the values below are first guesses. Routes, formations, battle lines, AI groups, judgement, and fronts, and the effects all wait for this tuning.
+The code is written, reviewed, and unit tested, and the maps are done. The march pace and the massed attacks are tuned; the other values are first guesses.
 
 ### Tuning
 
-- [ ] **Marches.** `cargo run --release -p ai --example balance -- sweep --seeds 1-8 --minutes 40 --no-stop --factions bastion`, then the same with `brood`. The share of marching units that are alone should be at most 14.2% for Bastion and 19.0% for Brood, half of what it was on the old maps. The stuck share was 0.08 to 0.21%, and should not rise.
-- [ ] **Massed attacks.** `balance -- scenarios`. A massed wave against a base should trade at least 0.96, its value before formations. The first version of formations traded 0.69; since then, blocks break up on contact, which has not been measured.
-- [ ] **AI thresholds.** The strength ratios for an assault and a withdrawal are in `crates/ai/src/brain/judge.rs`, and the flank and artillery timings in `brain/assault.rs`. Check that the AI still attacks, that withdrawals save units, and that flanks arrive with the main group.
+- [ ] **Marches.** `cargo run --release -p ai --example balance -- sweep --seeds 1-8 --minutes 40 --factions bastion`, then the same with `brood`. After the march tuning, 14.3% of Bastion's marching units and 9.5% of Brood's are alone, against targets of 14.2% and 19.0%. The stuck share is 2.37% and 1.86%, all of it in crowds, against 0.08 to 0.21% on the old maps, and has not been brought down.
+- [x] **Massed attacks.** `balance -- scenarios`. A massed wave against a base trades 1.04, against a target of 0.96, and one strung out trades 0.41.
+- [ ] **AI thresholds.** The strength ratios for an assault and a withdrawal are in `crates/ai/src/brain/judge.rs`, and the flank and artillery timings in `brain/assault.rs`. Other values for the ratios and the assault times changed the share of decided matches by at most 3 points over 96 matches, so they stay. Still to check: that withdrawals save units, and that flanks arrive with the main group.
 - [ ] **Narrow gaps.** Check that large armies use more than one gap. The cost of a crowd counts the queue at sector edges only, so two gaps in the middle of one sector look alike.
 - [ ] **Effects.** Look at track marks, dust, smoke columns, burning wrecks, recoil, and debris in the battle scene and on slopes, and measure the frame with `client dev bench 300 --scene battle`, before and after.
 - [ ] **Speed.** Tick benchmarks (`cargo run --release -p sim --example bench`, with and without `--economy`) against `c4f729f`. Route costs made the search within a sector use 64 buckets in place of 16, and its cost has not been measured.
-- [ ] **Full test suite.** `cargo nextest run --workspace --cargo-profile fast --profile full`. The match-length tests have not run on the new maps and AI, and may need other seeds.
+- [x] **Full test suite.** `cargo nextest run --workspace --cargo-profile fast --profile full` passes on the new maps and AI.
 
 ## Faction balance
 

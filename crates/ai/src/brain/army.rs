@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use sim::rng::unit_f32;
 use sim::{
-    CommandKind, EXPERIMENTAL_TIER, Layer, OrderInfo, OwnUnitInfo, StructureKind, Target,
+    CommandKind, EXPERIMENTAL_TIER, Faction, Layer, OrderInfo, OwnUnitInfo, StructureKind, Target,
     UnitHandle, UnitTypeId as U, Vec2,
 };
 
@@ -102,9 +102,15 @@ pub(super) fn wave_min(tick: u32) -> usize {
     (8 + tick / 600).min(40) as usize
 }
 
-/// Minimum strike aircraft for an air strike.
-fn air_wave_min(tick: u32) -> usize {
-    (3 + tick / 1_800).min(10) as usize
+/// Minimum strike aircraft for an air strike. Bastion and Lattice save up
+/// for raids large enough to get through to the enemy commander and kill it.
+/// Brood, which breeds few aircraft, strikes with what it has.
+fn air_wave_min(faction: Faction, tick: u32) -> usize {
+    let few = 3 + tick / 1_800;
+    match faction {
+        Faction::Brood => few.min(10) as usize,
+        Faction::Bastion | Faction::Lattice => (8 * few).min(200) as usize,
+    }
 }
 
 fn idle(u: &OwnUnitInfo) -> bool {
@@ -472,7 +478,8 @@ impl Brain<'_> {
     }
 
     /// Fighters guard the base and escort strikes; bombers and gunships
-    /// gather, then strike the enemy's economy.
+    /// gather, then raid the enemy commander or, as Brood, strike the enemy's
+    /// economy.
     fn air(&mut self, objective: Vec2, threat: Option<Vec2>) {
         let s = self.s;
         let air_rally = self.air_rally();
@@ -544,12 +551,14 @@ impl Brain<'_> {
                 target,
             });
         }
-        if strike_window && strike_home.len() >= air_wave_min(self.tick) {
-            // In an assault, straight for the enemy commander, or where it
-            // should be: on a plain move, so that the strike is not drawn
-            // off by every target on the way, and goes for the commander
-            // once it sees it. Otherwise at the enemy's economy.
-            let assault = self.assault();
+        if strike_window && strike_home.len() >= air_wave_min(s.factions.get(self.me), self.tick) {
+            // In an assault, and in every raid of a faction that saves up for
+            // one, straight for the enemy commander, or where it should be:
+            // on a plain move, so that the strike is not drawn off by every
+            // target on the way, and goes for the commander once it sees it.
+            // Otherwise at the enemy's economy.
+            let raid = s.factions.get(self.me) != Faction::Brood;
+            let assault = raid || self.assault();
             let target = if assault {
                 self.watch_centre()
             } else {
@@ -655,5 +664,39 @@ mod tests {
         assert_eq!(orders(3, close), ["stage"]);
         assert_eq!(orders(12, close), ["push"]);
         assert!(orders(12, stage).is_empty());
+    }
+
+    /// Bombers wait until there are enough of them for a raid, and then all
+    /// go at once, on a plain move to where the enemy commander should be.
+    #[test]
+    fn bombers_save_up_for_a_raid() {
+        // A strike window of player 0.
+        let tick = 20 * AIR_WAVE_PERIOD;
+        let need = air_wave_min(Faction::Bastion, tick);
+        let post = Brain::new(&view(tick, Vec::new())).unwrap().air_rally();
+        let sent = |n: usize| {
+            let mut s = view(
+                tick,
+                block(0, U::LIGHT_BOMBER, n, post - Vec2::new(90.0, 90.0)),
+            );
+            for u in &mut s.units {
+                (u.move_target, u.engaged) = (None, false);
+            }
+            let mut b = Brain::new(&s).unwrap();
+            b.air(Vec2::new(2_000.0, 3_000.0), None);
+            let commander = b.watch_centre();
+            (b.out.iter())
+                .map(|c| match c {
+                    CommandKind::Move { units, target } => {
+                        assert_eq!(*target, commander);
+                        units.len()
+                    }
+                    c => panic!("{c:?}"),
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(sent(need - 1), 0);
+        assert_eq!(sent(need), need);
+        assert!(air_wave_min(Faction::Brood, tick) < need);
     }
 }
