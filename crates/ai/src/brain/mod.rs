@@ -31,6 +31,7 @@ mod bastion;
 mod brood;
 mod economy;
 mod lattice;
+mod raid;
 mod scout;
 mod transport;
 

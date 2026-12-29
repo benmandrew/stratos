@@ -7,13 +7,16 @@
 //! nests as long as the economy carries them, and, late, sets of T3 units
 //! that fuse into a colossus. Units that wait at the rally point or the
 //! staging point also walk to the wrecks beside them, and eat.
+//!
+//! Against Lattice the army fights by the rules of [`super::raid`] instead,
+//! and the nests, their mix and the defences here follow them.
 
 use std::collections::BTreeMap;
 
 use sim::brood::{COLOSSUS_COUNT, FUSE_COUNT, NEST_SPACING_M, RALLY_M};
 use sim::{
-    CommandKind, Footprint, Layer, OwnUnitInfo, StructureKind, StructureTypeId as S, UNIT_CAP,
-    UnitHandle, UnitTypeId as U, Vec2,
+    CommandKind, Footprint, Layer, OwnStructureInfo, OwnUnitInfo, StructureKind,
+    StructureTypeId as S, UNIT_CAP, UnitHandle, UnitTypeId as U, Vec2,
 };
 
 use super::army::{Role, role};
@@ -28,6 +31,12 @@ const MIX: [(U, u32); 5] = [
     (U::WASP, 1),
     (U::STINGER, 1),
 ];
+/// The same against Lattice: mostly spitters. The lobbers and bombards they
+/// fuse into outrange its tanks and gun posts, and beat an equal mass of
+/// them for almost no loss until its T3 field guns come. Its aircraft
+/// are mostly fighters, which cannot hit the ground and shoot down any
+/// aircraft of Brood's.
+const MIX_AGAINST_LATTICE: [(U, u32); 3] = [(U::RAIDER, 4), (U::SPITTER, 12), (U::NEEDLER, 2)];
 /// The weight of anti-air types is multiplied by this while the enemy
 /// comes by air.
 const AA_BOOST: u32 = 3;
@@ -47,7 +56,7 @@ const ARMY_TICK: u32 = 900;
 /// Units queued per nest.
 const QUEUE_PER_NEST: usize = 2;
 /// How far the group fuses at the rally point, from each tick on.
-const AUTO_FUSE: [(u8, u32); 3] = [(0, 0), (2, 3_600), (3, 12_000)];
+pub(super) const AUTO_FUSE: [(u8, u32); 3] = [(0, 0), (2, 3_600), (3, 12_000)];
 /// Nests wanted: one, then one more each this many ticks, up to the most.
 /// Rich players build more while mass piles up.
 const NEST_TICKS: u32 = 700;
@@ -57,6 +66,13 @@ const MAX_NESTS: usize = 60;
 const NEST_GRID_M: f32 = NEST_SPACING_M + 10.0;
 /// The nest grid reaches this many steps from the base.
 const NEST_REACH: i32 = 14;
+/// Against Lattice, from this tick on and with this many nests at home,
+/// nests go up behind the outpost instead, this far back from it.
+const FRONT_NEST_TICK: u32 = 1_500;
+const HOME_NESTS: usize = 2;
+const FRONT_NEST_BACK_M: f32 = 200.0;
+/// Nests this close to the base are at home.
+const NEST_HOME_M: f32 = 1_500.0;
 /// Extractors are built on deposits this far from the base, from each
 /// tick on: earlier and further than Bastion's.
 const EXPANSION: [(f32, u32); 4] = [
@@ -70,6 +86,8 @@ const UPGRADES: [Upgrade; 3] = [
     (S::POWER_CELL_T1, 4_200, usize::MAX),
     (S::SPINE_TURRET_T1, 7_200, 6),
 ];
+/// Against Lattice the turrets stay T1: their mass goes to the army.
+const UPGRADES_AGAINST_LATTICE: [Upgrade; 2] = [UPGRADES[0], UPGRADES[1]];
 /// Radar and turrets wanted from each tick on: (type, count, tick).
 const DEFENCES: [(S, usize, u32); 7] = [
     (S::FEELER, 1, 1_200),
@@ -80,6 +98,9 @@ const DEFENCES: [(S, usize, u32); 7] = [
     (S::NEEDLE_TURRET, 8, 10_800),
     (S::SPINE_TURRET_T1, 8, 12_000),
 ];
+/// Against Lattice, which stays at home while it is under attack, turrets
+/// come this much later.
+const DEFENCES_LATER_TICKS: u32 = 9_000;
 /// Energy per unit of mass that Brood's types cost, with a share ahead of
 /// it and a margin.
 const ENERGY_PER_MASS: f32 = 8.5;
@@ -98,9 +119,16 @@ const FEED_RADIUS_M: f32 = 400.0;
 const FEEDERS: usize = 16;
 
 pub(super) fn plan(b: &mut Brain) {
-    let saving = b.start_upgrades(&UPGRADES);
+    let upgrades: &[Upgrade] = if b.against_lattice() {
+        &UPGRADES_AGAINST_LATTICE
+    } else {
+        &UPGRADES
+    };
+    let saving = b.start_upgrades(upgrades);
     b.run_nests(saving);
     b.task_engineers(|b, _, here, reach, id| b.next_brood_build(here, reach, id));
+    b.raid();
+    b.strike();
     b.fuse_colossus();
     b.fuse_waiting();
     b.feed();
@@ -110,7 +138,7 @@ pub(super) fn plan(b: &mut Brain) {
 impl Brain<'_> {
     /// Keeps the nests in one group with a rally point, its auto-fuse tier
     /// and its queue up to date.
-    fn run_nests(&mut self, saving: bool) {
+    pub(super) fn run_nests(&mut self, saving: bool) {
         let pending = |f: fn(&CommandKind) -> bool| self.s.pending.iter().any(|c| f(&c.kind));
         let pending_admin = pending(|c| {
             matches!(
@@ -146,16 +174,22 @@ impl Brain<'_> {
                     group_of: main.info.handle,
                 });
             }
-            let unrallied: Vec<_> = nests
+            // Nests at the front rally to the outpost.
+            let post = self.outpost_site().unwrap_or(self.rally);
+            let (front, home): (Vec<&OwnStructureInfo>, Vec<&OwnStructureInfo>) = nests
                 .iter()
                 .filter(|s| s.factory.rally.is_none())
-                .map(|s| s.info.handle)
-                .collect();
-            if !unrallied.is_empty() {
-                self.push(CommandKind::SetRally {
-                    structures: unrallied,
-                    pos: self.clamp(self.rally),
+                .partition(|s| {
+                    let at = s.info.footprint.centre();
+                    (at - post).length() < (at - self.rally).length()
                 });
+            for (nests, pos) in [(home, self.rally), (front, post)] {
+                if !nests.is_empty() {
+                    self.push(CommandKind::SetRally {
+                        structures: nests.iter().map(|s| s.info.handle).collect(),
+                        pos: self.clamp(pos),
+                    });
+                }
             }
             let tier = scheduled(&AUTO_FUSE, self.tick);
             if group.auto_fuse != tier {
@@ -205,10 +239,15 @@ impl Brain<'_> {
             } else {
                 QUEUE_PER_NEST
             };
+        let lattice = self.against_lattice();
+        let mix: &[(U, u32)] = if lattice { &MIX_AGAINST_LATTICE } else { &MIX };
         let enemy = &self.s.enemy_units;
         let flying = enemy
             .iter()
-            .filter(|u| u.unit_type.def().layer == Layer::Air)
+            .map(|u| u.unit_type.def())
+            .filter(|d| d.layer == Layer::Air)
+            // Lattice's fighters are no threat to an army without aircraft.
+            .filter(|d| !lattice || d.weapons.iter().any(|w| w.targets.hits(Layer::Land)))
             .count();
         let boost = if flying >= 6 && 3 * flying >= enemy.len() {
             AA_BOOST
@@ -220,14 +259,14 @@ impl Brain<'_> {
             U::NEEDLER | U::WASP => w * boost,
             _ => w,
         };
-        let total: u32 = MIX.iter().map(|&(t, w)| weight(t, w)).sum();
+        let total: u32 = mix.iter().map(|&(t, w)| weight(t, w)).sum();
         let missing = (per_nest * finished).saturating_sub(group.queue.len());
         if missing > 0 && self.tick >= 2 * ARMY_TICK && have(U::GNAT) < MAX_GNATS {
             add(U::GNAT, 1);
         }
         for k in 0..missing {
             let mut r = (self.rand(k as u64, stream::MIX) % u64::from(total)) as u32;
-            for (t, w) in MIX.map(|(t, w)| (t, weight(t, w))) {
+            for (t, w) in mix.iter().map(|&(t, w)| (t, weight(t, w))) {
                 if r < w {
                     add(t, 1);
                     break;
@@ -245,8 +284,10 @@ impl Brain<'_> {
     }
 
     /// The free spot for a nest nearest the base, on a grid that lets
-    /// every nest pay.
-    fn nest_site(&self, max_reach: f32) -> Option<(S, Vec2, Footprint)> {
+    /// every nest pay. Against Lattice, all but the first nests go up
+    /// behind the outpost, so that the army is born at the front. The
+    /// commander, which stays home, builds none of those.
+    pub(super) fn nest_site(&self, max_reach: f32) -> Option<(S, Vec2, Footprint)> {
         let nest = |t: S| t.def().kind == StructureKind::Nest;
         let own: Vec<Vec2> = self
             .structures()
@@ -260,7 +301,17 @@ impl Brain<'_> {
                     .map(|p| p.1.centre()),
             )
             .collect();
-        let anchor = self.base + self.forward * 110.0;
+        let home = |o: &&Vec2| (**o - self.base).length() < NEST_HOME_M;
+        let front = self.outpost_site().filter(|_| {
+            self.tick >= FRONT_NEST_TICK && own.iter().filter(home).count() >= HOME_NESTS
+        });
+        if front.is_some() && max_reach.is_finite() {
+            return None;
+        }
+        let anchor = match front {
+            Some(post) => post - self.forward * FRONT_NEST_BACK_M,
+            None => self.base + self.forward * 110.0,
+        };
         self.offsets(NEST_REACH).into_iter().find_map(|offset| {
             let pos = anchor + offset * NEST_GRID_M;
             if (pos - self.base).length() > max_reach {
@@ -313,7 +364,13 @@ impl Brain<'_> {
         if let Some((pos, fp)) = self.site(S::SIPHON_T1, here, reach, entity) {
             return Some((S::SIPHON_T1, pos, fp));
         }
+        let later = if self.against_lattice() {
+            DEFENCES_LATER_TICKS
+        } else {
+            0
+        };
         for &(t, n, after) in &DEFENCES {
+            let after = if t == S::FEELER { after } else { after + later };
             // An upgraded turret still counts.
             let have = self.count(t)
                 + if t == S::SPINE_TURRET_T1 {
