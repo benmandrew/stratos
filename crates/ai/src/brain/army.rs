@@ -76,8 +76,10 @@ pub(super) fn role(t: U) -> Role {
         return Role::None;
     }
     match t {
-        U::SCOUT => Role::Scout,
-        U::AIR_SCOUT => Role::AirScout,
+        U::SCOUT | U::LATTICE_OUTRIDER => Role::Scout,
+        U::AIR_SCOUT | U::LATTICE_SPOTTER => Role::AirScout,
+        // A railway gun goes where its track goes: see `lattice`.
+        _ if d.rail_bound => Role::None,
         _ if d.weapons.is_empty() => Role::None,
         _ if d.layer == Layer::Air && is_anti_air(t) => Role::Fighter,
         _ if d.layer == Layer::Air => Role::Strike,
@@ -136,7 +138,7 @@ impl Brain<'_> {
     /// Where the armies go: a seen enemy commander; else, in an assault,
     /// the enemy base; else the known enemy structure nearest the rally
     /// point. The choice holds for one wave period.
-    fn objective(&self) -> Vec2 {
+    pub(super) fn objective(&self) -> Vec2 {
         let s = self.s;
         let nearest = |from: Vec2, points: &mut dyn Iterator<Item = Vec2>| {
             points.min_by(|a, b| {
@@ -197,7 +199,9 @@ impl Brain<'_> {
             .s
             .units
             .iter()
-            .filter(|u| role(u.info.unit_type) == Role::Land)
+            .map(|u| u.info.unit_type)
+            .chain(self.s.riders.iter().map(|r| r.unit.unit_type))
+            .filter(|&t| role(t) == Role::Land)
             .count();
         if army >= ASSAULT_ARMY {
             return true;
@@ -389,7 +393,11 @@ impl Brain<'_> {
     /// gone on long enough.
     fn launch_assault(&mut self, objective: Vec2, stage: Vec2) {
         let base = self.base;
-        let mut out = 0;
+        // Units on their way there by rail are in the field too.
+        let mut out = (self.s.riders.iter())
+            .filter(|r| role(r.unit.unit_type) == Role::Land)
+            .filter(|r| (r.goal - stage).length() < STAGE_RADIUS_M)
+            .count();
         let mut fast = Vec::new();
         let mut slow = Vec::new();
         let mut giants = Vec::new();

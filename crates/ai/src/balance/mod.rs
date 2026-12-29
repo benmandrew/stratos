@@ -26,7 +26,7 @@ pub const THREAT_RADIUS: f32 = 3_000.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayerSample {
     pub standing: bool,
-    /// Mass cost of its units, carried ones included and the commander
+    /// Mass cost of its units, carried and riding ones included and the commander
     /// left out.
     pub army: f32,
     /// Mass cost of its complete structures.
@@ -130,6 +130,9 @@ impl Tracker {
                 players[usize::from(t.owner)].army += c.unit_type.def().mass;
             }
         }
+        for (owner, r) in sim.riding() {
+            players[usize::from(owner)].army += r.unit_type.def().mass;
+        }
         for &(_, owner, mass) in &self.structures {
             players[usize::from(owner)].base += mass;
         }
@@ -153,6 +156,10 @@ fn alive_units(sim: &Sim) -> Vec<(EntityId, u8, f32)> {
                 .map(|c| (c.id, t.owner, c.unit_type.def().mass)),
         );
     }
+    v.extend(
+        sim.riding()
+            .map(|(owner, r)| (r.id, owner, r.unit_type.def().mass)),
+    );
     v.sort_unstable_by_key(|e| e.0);
     v
 }

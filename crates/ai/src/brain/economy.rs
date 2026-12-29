@@ -47,10 +47,14 @@ const QUEUE_PER_FACTORY: usize = 2;
 const MAX_SCOUTS: usize = 3;
 const MAX_AIR_SCOUTS: usize = 2;
 
-/// Upgrades in priority order, the next factory tier first: (from type,
-/// earliest tick, most structures of the kind at the higher tier). Ticks
-/// are at 10 per second.
-const UPGRADES: [(S, u32, usize); 6] = [
+/// An upgrade wanted: (from type, earliest tick, most structures of the
+/// kind at the higher tier). Ticks are at 10 per second.
+pub(super) type Upgrade = (S, u32, usize);
+/// What an engineer builds next: see [`Brain::next_build`].
+pub(super) type NextBuild = fn(&Brain, u8, Vec2, f32, u64) -> Option<(S, Vec2, Footprint)>;
+
+/// Upgrades in priority order, the next factory tier first.
+const UPGRADES: [Upgrade; 6] = [
     (S::LAND_FACTORY_T2, 5_400, 2),
     (S::AIR_FACTORY_T2, 6_600, 1),
     (S::MASS_EXTRACTOR_T1, 1_500, usize::MAX),
@@ -204,7 +208,7 @@ pub(super) fn is_anti_air(t: U) -> bool {
 
 /// The first entry of a timetable whose tick has passed, counting from the
 /// end, as a value.
-fn scheduled<T: Copy + Default>(table: &[(T, u32)], tick: u32) -> T {
+pub(super) fn scheduled<T: Copy + Default>(table: &[(T, u32)], tick: u32) -> T {
     table
         .iter()
         .rev()
@@ -212,7 +216,7 @@ fn scheduled<T: Copy + Default>(table: &[(T, u32)], tick: u32) -> T {
         .map_or_else(T::default, |&(v, _)| v)
 }
 
-fn complete(s: &OwnStructureInfo) -> bool {
+pub(super) fn complete(s: &OwnStructureInfo) -> bool {
     s.info.build >= 1.0
 }
 
@@ -223,13 +227,13 @@ fn upgrading(s: &OwnStructureInfo) -> bool {
 impl Brain<'_> {
     /// The strategic layer, in order: upgrades, factories, engineers.
     pub(super) fn economy(&mut self) {
-        let saving = self.start_upgrades();
+        let saving = self.start_upgrades(&UPGRADES);
         self.run_factories(saving);
-        self.task_engineers();
+        self.task_engineers(|b, tier, here, reach, id| b.next_build(tier, here, reach, id));
     }
 
     /// Structures of a type, finished or not, plus planned ones.
-    fn count(&self, t: S) -> usize {
+    pub(super) fn count(&self, t: S) -> usize {
         self.structures()
             .iter()
             .filter(|s| s.info.stype == t)
@@ -238,7 +242,7 @@ impl Brain<'_> {
     }
 
     /// Structures of a kind, finished or not, plus planned ones.
-    fn count_kind(&self, k: StructureKind) -> usize {
+    pub(super) fn count_kind(&self, k: StructureKind) -> usize {
         self.structures()
             .iter()
             .filter(|s| s.info.stype.def().kind == k)
@@ -249,7 +253,7 @@ impl Brain<'_> {
     /// Mass and energy income per second once every site and planned
     /// build is finished, with the income multiplier, and the energy
     /// upkeep of those structures.
-    fn projected_income(&self) -> (f32, f32, f32) {
+    pub(super) fn projected_income(&self) -> (f32, f32, f32) {
         let (mut m, mut e, mut upkeep) = (0.0, 0.0, 0.0);
         for u in &self.s.units {
             let d = u.info.unit_type.def();
@@ -276,7 +280,13 @@ impl Brain<'_> {
     /// to leave lanes between structures. `entity` keys the random choice
     /// among the nearest deposits, so that one the AI cannot see is taken
     /// does not hold an engineer for good.
-    fn site(&self, t: S, near: Vec2, reach: f32, entity: u64) -> Option<(Vec2, Footprint)> {
+    pub(super) fn site(
+        &self,
+        t: S,
+        near: Vec2,
+        reach: f32,
+        entity: u64,
+    ) -> Option<(Vec2, Footprint)> {
         let def = t.def();
         let map = &self.s.map;
         if def.kind == StructureKind::MassExtractor {
@@ -353,7 +363,7 @@ impl Brain<'_> {
     }
 
     /// Whether the army is as large as the unit cap lets it grow.
-    fn at_cap(&self) -> bool {
+    pub(super) fn at_cap(&self) -> bool {
         self.s.economy.units + NEAR_CAP >= UNIT_CAP
     }
 
@@ -385,7 +395,7 @@ impl Brain<'_> {
     /// while the economy keeps up and has mass in store. Returns whether a
     /// factory upgrade, or an extractor upgrade in a grown base, is due
     /// but waits for mass, so that production holds back.
-    fn start_upgrades(&mut self) -> bool {
+    pub(super) fn start_upgrades(&mut self, upgrades: &[Upgrade]) -> bool {
         let tick = self.tick;
         let e = self.s.economy;
         let pending: Vec<_> = self
@@ -412,7 +422,7 @@ impl Brain<'_> {
         if running > allowed {
             return false;
         }
-        for &(from, after, most) in &UPGRADES {
+        for &(from, after, most) in upgrades {
             if tick < after {
                 continue;
             }
@@ -678,7 +688,7 @@ impl Brain<'_> {
     /// Gives each idle engineer a job: help to finish a site, start the
     /// most urgent structure, or else repair, help at any site or
     /// reclaim, so that no engineer stands idle while work is in reach.
-    fn task_engineers(&mut self) {
+    pub(super) fn task_engineers(&mut self, next_build: NextBuild) {
         let s = self.s;
         let st = &s.structures;
         // Unfinished sites and the engineers on each.
@@ -825,9 +835,9 @@ impl Brain<'_> {
                 });
                 continue;
             }
-            if let Some((structure_type, pos, fp)) = self
-                .next_build(tier, here, reach, u.info.id.0)
-                .filter(|b| home(b.1) && afford(b.0))
+            if let Some((structure_type, pos, fp)) =
+                next_build(self, tier, here, reach, u.info.id.0)
+                    .filter(|b| home(b.1) && afford(b.0))
             {
                 self.plan(structure_type, fp);
                 // A far extractor: by transport, if one is free; the

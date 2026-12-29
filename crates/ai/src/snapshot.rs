@@ -8,9 +8,10 @@
 use std::sync::Arc;
 
 use sim::{
-    Blip, Command, Factions, FactoryGroup, Footprint, Ghost, Heightmap, MapInfo, MatchState,
-    NavGrid, OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, PowerGrid, StructureInfo,
-    StructureTypeId, UnitInfo, Vec2, WreckInfo, site_footprint,
+    Blip, Command, Factions, FactoryGroup, Footprint, Ghost, Heightmap, LineInfo, MapInfo,
+    MatchState, NavGrid, OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, PowerGrid,
+    RailView, RiderInfo, StructureHandle, StructureInfo, StructureTypeId, UnitInfo, Vec2,
+    WreckInfo, site_footprint,
 };
 
 /// Public data fixed for the match: the heightmap, start positions and
@@ -49,6 +50,11 @@ impl MapData {
     /// extractors on deposits. Structures are left to the caller.
     pub fn site(&self, stype: StructureTypeId, pos: Vec2) -> Option<Footprint> {
         site_footprint(&self.terrain, &self.heightmap, &self.info, stype, pos)
+    }
+
+    /// The terrain-only navigation grid, for planning track.
+    pub fn terrain(&self) -> &NavGrid {
+        &self.terrain
     }
 
     /// The centre of the cell nearest `p`, within [`LANDING_SEARCH`]
@@ -101,6 +107,11 @@ pub struct Snapshot {
     pub income_multiplier: f32,
     /// The own power grid, if the player is Bastion.
     pub power_grid: Option<PowerGrid>,
+    /// The own rail network, and the units and runs of production on it;
+    /// empty unless the player is Lattice.
+    pub rail: RailView,
+    pub riders: Vec<RiderInfo>,
+    pub lines: Vec<(StructureHandle, LineInfo)>,
     /// Own units and structures, by ID.
     pub units: Vec<OwnUnitInfo>,
     pub structures: Vec<OwnStructureInfo>,
@@ -142,6 +153,11 @@ impl Snapshot {
             economy: view.economy().copied().unwrap_or(PlayerEconomy::START),
             income_multiplier: view.income_multiplier(),
             power_grid: view.power_grid().copied(),
+            rail: view.rail(),
+            riders: view.riders().collect(),
+            lines: (structures.iter())
+                .filter_map(|s| Some((s.info.handle, view.assembly_line(s.info.handle)?)))
+                .collect(),
             units,
             structures,
             groups: view.own_factory_groups().cloned().collect(),

@@ -7,7 +7,7 @@
 use std::f32::consts::TAU;
 
 use sim::rng::unit_f32;
-use sim::{CommandKind, Layer, UnitTypeId as U, Vec2, Weapon};
+use sim::{CommandKind, Layer, Vec2, Weapon};
 
 use super::army::{Role, role};
 use super::{Brain, stream};
@@ -178,7 +178,7 @@ impl Brain<'_> {
         let watcher = s
             .units
             .iter()
-            .find(|u| u.info.unit_type == U::AIR_SCOUT)
+            .find(|u| role(u.info.unit_type) == Role::AirScout)
             .map(|u| u.info.handle);
         if let Some(u) = watcher.and_then(|h| self.free_units().find(|u| u.info.handle == h)) {
             let here = u.info.pos.xy();

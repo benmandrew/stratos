@@ -1,8 +1,838 @@
-//! Lattice's strategy. Empty until Lattice has a roster: while
-//! [`Faction::roster_or_fallback`](sim::Faction::roster_or_fallback) sends
-//! it to Bastion's types, it plays with Bastion's strategy too, and
-//! [`plan`] is not called.
+//! Lattice's strategy: a rail network over the map, factories that each
+//! keep to one type, and an army that rides to the front.
+//!
+//! The army layer is the shared one: its orders ride by themselves
+//! wherever rail is quicker. This module runs the base and the network.
+//!
+//! - Every factory is a line of its own, and builds the type its place in
+//!   the list gives it, so that its runs are long.
+//! - The simulation lays the track of a new extractor or hub. The AI adds
+//!   three kinds of its own: junctions that join a part cut off to the
+//!   rest again, junctions that close a loop where two places are close
+//!   but far apart by rail, and a chain of hubs towards the enemy.
+//! - Turrets stand at the forward hubs, and at the junctions where most
+//!   track meets.
+//! - Late in the match, a railway gun is built by the track, and follows
+//!   it towards the objective.
 
-use super::Brain;
+use sim::{
+    CommandKind, Footprint, Job, Layer, OwnStructureInfo, OwnUnitInfo, SITE_TRACK_M, StructureKind,
+    StructureTypeId as S, UNIT_CAP, UnitTypeId as U, Vec2, is_rail, plan_track, track_fits,
+};
 
-pub(super) fn plan(_b: &mut Brain) {}
+use super::economy::{Upgrade, complete, scheduled};
+use super::{Brain, stream};
+
+/// What the land factories build, by tier: the factory at place `k` keeps
+/// to entry `k`, round and round.
+const LAND_LINES: [[U; 6]; 3] = [
+    [
+        U::LATTICE_LINE_TANK,
+        U::LATTICE_LINE_TANK,
+        U::LATTICE_FIELD_GUN,
+        U::LATTICE_LINE_TANK,
+        U::LATTICE_AA_CARRIER,
+        U::LATTICE_LINE_TANK,
+    ],
+    [
+        U::LATTICE_MEDIUM_TANK,
+        U::LATTICE_MEDIUM_TANK,
+        U::LATTICE_MEDIUM_TANK,
+        U::LATTICE_MEDIUM_TANK,
+        U::LATTICE_AA_CARRIER,
+        U::LATTICE_MEDIUM_TANK,
+    ],
+    [
+        U::LATTICE_HEAVY_TANK,
+        U::LATTICE_HEAVY_TANK,
+        U::LATTICE_HEAVY_GUN,
+        U::LATTICE_HEAVY_TANK,
+        U::LATTICE_HEAVY_AA_CARRIER,
+        U::LATTICE_HEAVY_TANK,
+    ],
+];
+const AIR_LINES: [[U; 3]; 3] = [
+    [U::LATTICE_FIGHTER; 3],
+    [
+        U::LATTICE_LEVEL_BOMBER,
+        U::LATTICE_FIGHTER,
+        U::LATTICE_LEVEL_BOMBER,
+    ],
+    [
+        U::LATTICE_HEAVY_FIGHTER,
+        U::LATTICE_LEVEL_BOMBER,
+        U::LATTICE_HEAVY_FIGHTER,
+    ],
+];
+/// The anti-air unit of each tier.
+const ANTI_AIR: [U; 3] = [
+    U::LATTICE_AA_CARRIER,
+    U::LATTICE_AA_CARRIER,
+    U::LATTICE_HEAVY_AA_CARRIER,
+];
+/// While the enemy comes by air, one land factory in this many turns to
+/// anti-air.
+const AA_EVERY: usize = 3;
+/// The most fighters, and the most anti-air units on the ground: this
+/// many, and this many more for each enemy aircraft in vision. A line
+/// that has made enough turns to bombers or to tanks.
+const FIGHTERS: (usize, usize) = (30, 2);
+const FLAK: (usize, usize) = (20, 1);
+/// From this many units on, T1 factories build no more army: the rest of
+/// the unit cap is for better units.
+const T1_UNITS: u32 = 1_400;
+/// Units queued per factory.
+const QUEUE: usize = 2;
+const MAX_OUTRIDERS: usize = 3;
+const MAX_SPOTTERS: usize = 2;
+/// Engineers wanted of each tier: (base, extra per minute, most). Track
+/// needs many hands.
+const ENGINEERS: [(U, u32, u32, u32); 3] = [
+    (U::LATTICE_ENGINEER_T1, 5, 1, 16),
+    (U::LATTICE_ENGINEER_T2, 3, 0, 3),
+    (U::LATTICE_ENGINEER_T3, 4, 0, 4),
+];
+/// Factories build only engineers until this tick.
+const ARMY_TICK: u32 = 1_200;
+
+const UPGRADES: [Upgrade; 6] = [
+    (S::LATTICE_LAND_FACTORY_T2, 5_400, 2),
+    (S::LATTICE_AIR_FACTORY_T2, 7_200, 1),
+    (S::LATTICE_MASS_EXTRACTOR_T1, 1_500, usize::MAX),
+    (S::LATTICE_LAND_FACTORY_T1, 2_400, 5),
+    (S::LATTICE_AIR_FACTORY_T1, 4_200, 1),
+    (S::LATTICE_MASS_EXTRACTOR_T2, 5_400, usize::MAX),
+];
+/// Factories wanted from each tick on.
+const LAND_FACTORIES: [(usize, u32); 6] = [
+    (1, 0),
+    (2, 1_800),
+    (3, 3_600),
+    (4, 5_400),
+    (6, 7_200),
+    (8, 9_000),
+];
+const AIR_FACTORIES: [(usize, u32); 4] = [(1, 3_600), (2, 7_200), (3, 10_800), (4, 15_000)];
+/// Rich players build more land factories, up to this many.
+const MAX_LAND_FACTORIES: usize = 40;
+/// Mass income wanted for each land factory: a line at full speed drains
+/// twice what a common factory does.
+const MASS_PER_FACTORY: f32 = 4.0;
+/// Radar and turrets at home, wanted from each tick on: (type, count,
+/// tick). The network's own turrets come on top.
+const DEFENCES: [(S, usize, u32); 7] = [
+    (S::LATTICE_RADAR_T1, 1, 1_200),
+    (S::LATTICE_POINT_DEFENCE_T1, 2, 3_600),
+    (S::LATTICE_ANTI_AIR_T1, 2, 3_600),
+    (S::LATTICE_RADAR_T2, 1, 5_400),
+    (S::LATTICE_POINT_DEFENCE_T2, 3, 6_600),
+    (S::LATTICE_ANTI_AIR_T2, 3, 6_600),
+    (S::LATTICE_RADAR_T3, 1, 8_400),
+];
+/// Extractors are built on deposits this far from the base, from each
+/// tick on.
+const EXPANSION: [(f32, u32); 4] = [
+    (600.0, 0),
+    (2_000.0, 1_500),
+    (3_600.0, 4_500),
+    (6_000.0, 9_000),
+];
+/// An extractor's site costs as much as this many metres of an engineer's
+/// walk for each metre of new track.
+const TRACK_COST: f32 = 2.0;
+/// Energy per unit of mass that Lattice's types cost, with a share ahead
+/// of it and a margin.
+const ENERGY_PER_MASS: f32 = 9.5;
+const ENERGY_AHEAD: f32 = 1.2;
+const ENERGY_MARGIN: f32 = 30.0;
+
+/// Hubs stand on the way to the enemy at the rally point and each this
+/// many metres further on, the next one from each this many ticks on.
+const HUB_STEP_M: f32 = 1_400.0;
+const HUB_FROM: u32 = 3_000;
+const HUB_TICKS: u32 = 2_400;
+/// No hub is planned nearer to the enemy start than this.
+const HUB_STOP_M: f32 = 2_000.0;
+/// A hub this close to a wanted place does for it.
+const HUB_NEAR_M: f32 = 350.0;
+/// Turrets wanted at each forward hub from each tick on, of either kind,
+/// and at each of the busiest junctions.
+const HUB_TURRETS: [(usize, u32); 3] = [(1, 6_000), (2, 9_000), (4, 15_000)];
+const JUNCTION_TURRETS: [(usize, u32); 2] = [(1, 9_000), (2, 18_000)];
+/// A junction is worth turrets with this many links; at most this many
+/// junctions get them.
+const BUSY_LINKS: usize = 4;
+const GUARDED_JUNCTIONS: usize = 8;
+/// A turret this close to a hub or junction guards it.
+const GUARD_M: f32 = 90.0;
+
+/// The most engineers sent to lay track at once, as a share of them all.
+const TRACK_CREW: usize = 4;
+/// Loops are planned from this tick on, once in this many ticks, for two
+/// places at most this far apart whose way by rail is this much longer.
+const LOOP_FROM: u32 = 4_800;
+const LOOP_TICKS: u32 = 300;
+const LOOP_REACH_M: f32 = 900.0;
+const LOOP_DETOUR: f32 = 3.0;
+
+/// The railway gun is begun from this tick, mass income and energy income
+/// on, with the mass store this full or the army at the unit cap.
+const GUN_FROM: u32 = 12_000;
+const GUN_INCOME: (f32, f32) = (60.0, 600.0);
+const GUN_STORE: f32 = 0.7;
+/// Its site stands within this distance of the base.
+const GUN_HOME_M: f32 = 1_500.0;
+/// The gun stops on the track nearest the objective, but no nearer than
+/// this, and gets a new order when that place moves this far.
+const GUN_KEEP_M: f32 = 1_200.0;
+const GUN_RETARGET_M: f32 = 200.0;
+
+/// The network as it will stand once every site and every order is done.
+struct Track {
+    at: Vec<Vec2>,
+    kind: Vec<StructureKind>,
+    links: Vec<Vec<usize>>,
+    /// Whether a hub is in reach.
+    linked: Vec<bool>,
+}
+
+impl Track {
+    fn new(b: &Brain) -> Self {
+        let own = b.structures().iter();
+        let sites = own
+            .map(|s| (s.info.stype, s.info.footprint))
+            .chain(b.planned.iter().copied())
+            .filter(|(t, _)| is_rail(t.def()));
+        let mut nodes: Vec<(Vec2, StructureKind)> =
+            sites.map(|(t, fp)| (fp.centre(), t.def().kind)).collect();
+        // A site and the job that builds it are one node.
+        nodes.sort_by(|a, b| a.0.y.total_cmp(&b.0.y).then(a.0.x.total_cmp(&b.0.x)));
+        nodes.dedup_by_key(|n| n.0);
+        let (at, kind): (Vec<_>, Vec<_>) = nodes.into_iter().unzip();
+        let n = at.len();
+        let mut links = vec![Vec::new(); n];
+        for i in 0..n {
+            for j in i + 1..n {
+                if track_fits(b.s.map.terrain(), at[i], at[j]) {
+                    links[i].push(j);
+                    links[j].push(i);
+                }
+            }
+        }
+        let mut linked: Vec<bool> = kind.iter().map(|k| *k == StructureKind::RailHub).collect();
+        let mut open: Vec<usize> = (0..n).filter(|&i| linked[i]).collect();
+        while let Some(i) = open.pop() {
+            for &j in &links[i] {
+                if !linked[j] {
+                    linked[j] = true;
+                    open.push(j);
+                }
+            }
+        }
+        Self {
+            at,
+            kind,
+            links,
+            linked,
+        }
+    }
+
+    /// Metres of track from node `from` to every node, up to `reach`.
+    fn distances(&self, from: usize, reach: f32) -> Vec<f32> {
+        let mut d = vec![f32::INFINITY; self.at.len()];
+        let mut done = vec![false; self.at.len()];
+        d[from] = 0.0;
+        while let Some(i) = (0..d.len())
+            .filter(|&i| !done[i] && d[i] <= reach)
+            .min_by(|&a, &b| d[a].total_cmp(&d[b]).then(a.cmp(&b)))
+        {
+            done[i] = true;
+            for &j in &self.links[i] {
+                d[j] = d[j].min(d[i] + (self.at[j] - self.at[i]).length());
+            }
+        }
+        d
+    }
+
+    /// Metres to the nearest linked node.
+    fn gap(&self, p: Vec2) -> f32 {
+        (0..self.at.len())
+            .filter(|&k| self.linked[k])
+            .map(|k| (self.at[k] - p).length())
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
+pub(super) fn plan(b: &mut Brain) {
+    let saving = b.start_upgrades(&UPGRADES);
+    b.run_lines(saving);
+    b.lay_track();
+    b.task_engineers(|b, tier, here, reach, id| b.next_rail_build(tier, here, reach, id));
+    b.drive_guns();
+    b.army();
+}
+
+fn is_junction(t: S) -> bool {
+    t.def().kind == StructureKind::RailJunction
+}
+
+impl Brain<'_> {
+    /// Units of a type, riders included.
+    fn have(&self, t: U) -> usize {
+        let walking = self.s.units.iter().filter(|u| u.info.unit_type == t);
+        let riding = self.s.riders.iter().filter(|r| r.unit.unit_type == t);
+        walking.count() + riding.count()
+    }
+
+    /// Tops up each factory's own queue: engineers and eyes first, from
+    /// the factory with the least to lose, then the type of its line.
+    fn run_lines(&mut self, saving: bool) {
+        let s = self.s;
+        let pending = |f: fn(&CommandKind) -> bool| s.pending.iter().any(|c| f(&c.kind));
+        let e = s.economy;
+        let enemy = &s.enemy_units;
+        let flying = (enemy.iter())
+            .filter(|u| u.unit_type.def().layer == Layer::Air)
+            .count();
+        let air_raid = flying >= 6 && 3 * flying >= enemy.len();
+        if !pending(|c| matches!(c, CommandKind::SetRally { .. })) {
+            for layer in [Layer::Land, Layer::Air] {
+                let unrallied: Vec<_> = (self.structures().iter())
+                    .filter(|s| s.info.stype.def().kind.builds() == Some(layer))
+                    .filter(|s| s.factory.rally.is_none())
+                    .map(|s| s.info.handle)
+                    .collect();
+                if !unrallied.is_empty() {
+                    let side = Vec2::new(-self.forward.y, self.forward.x);
+                    let offset = if layer == Layer::Air { 150.0 } else { -60.0 };
+                    let pos = self.clamp(self.rally + side * offset);
+                    self.push(CommandKind::SetRally {
+                        structures: unrallied,
+                        pos,
+                    });
+                }
+            }
+        }
+        if pending(|c| matches!(c, CommandKind::QueueUnits { .. })) {
+            return;
+        }
+        let fighters = self.have(U::LATTICE_FIGHTER) + self.have(U::LATTICE_HEAVY_FIGHTER);
+        let flak = self.have(U::LATTICE_AA_CARRIER) + self.have(U::LATTICE_HEAVY_AA_CARRIER);
+        let army =
+            !(self.tick < ARMY_TICK || saving || e.efficiency < 0.7 || e.units + 20 >= UNIT_CAP);
+        for layer in [Layer::Land, Layer::Air] {
+            let rows: Vec<&OwnStructureInfo> = (self.structures().iter())
+                .filter(|s| s.info.stype.def().kind.builds() == Some(layer))
+                .filter(|s| complete(s))
+                .collect();
+            let queue = |s: &OwnStructureInfo| {
+                let g = s.factory.group;
+                self.s.groups.iter().find(|x| x.id == g).map(|x| &x.queue)
+            };
+            let coming = |t: U| {
+                let queued: usize = (rows.iter())
+                    .filter_map(|s| queue(s))
+                    .map(|q| q.iter().filter(|&&x| x == t).count())
+                    .sum();
+                let making = rows.iter().filter(|s| s.factory.current == Some(t));
+                queued + making.count()
+            };
+            // The factory whose run is shortest, of tier `tier` or more.
+            let built = |s: &OwnStructureInfo| {
+                let line = self.s.lines.iter().find(|l| l.0 == s.info.handle);
+                line.map_or(0, |l| l.1.built)
+            };
+            let spare = |tier: u8| {
+                (0..rows.len())
+                    .filter(|&k| rows[k].info.stype.def().tier >= tier)
+                    .filter(|&k| rows[k].upgrade.is_none())
+                    .min_by_key(|&k| (rows[k].info.stype.def().tier, built(rows[k]), k))
+            };
+            let mut extra: Vec<(usize, U, u32)> = Vec::new();
+            if layer == Layer::Land {
+                for &(t, base, per_min, most) in &ENGINEERS {
+                    let want = (base + per_min * self.tick / 600).min(most) as usize;
+                    let on_way = coming(t);
+                    let short = want.saturating_sub(self.have(t) + on_way);
+                    let n = short.min(2usize.saturating_sub(on_way));
+                    if n > 0
+                        && let Some(k) = spare(t.def().tier)
+                    {
+                        extra.push((k, t, n as u32));
+                    }
+                }
+            }
+            let (eyes, most) = match layer {
+                Layer::Land => (U::LATTICE_OUTRIDER, MAX_OUTRIDERS),
+                Layer::Air => (U::LATTICE_SPOTTER, MAX_SPOTTERS),
+            };
+            if army
+                && coming(eyes) == 0
+                && self.have(eyes) < most
+                && let Some(k) = spare(1)
+            {
+                extra.push((k, eyes, 1));
+            }
+            let mut orders = Vec::new();
+            for (k, s) in rows.iter().enumerate() {
+                let own = extra.iter().filter(|x| x.0 == k);
+                orders.extend(own.map(|x| (s.info.handle, x.1, x.2)));
+                let queued = queue(s).map_or(0, |q| q.len());
+                if !army || s.upgrade.is_some() || queued >= QUEUE {
+                    continue;
+                }
+                let tier = usize::from(s.info.stype.def().tier.clamp(1, 3)) - 1;
+                let t = match layer {
+                    Layer::Land if air_raid && k % AA_EVERY == AA_EVERY - 1 => ANTI_AIR[tier],
+                    Layer::Land => LAND_LINES[tier][k % LAND_LINES[tier].len()],
+                    Layer::Air => AIR_LINES[tier][k % AIR_LINES[tier].len()],
+                };
+                let enough = |have: usize, most: (usize, usize)| have >= most.0 + most.1 * flying;
+                let t = match layer {
+                    _ if tier == 0 && e.units >= T1_UNITS => continue,
+                    Layer::Air if enough(fighters, FIGHTERS) && tier > 0 => U::LATTICE_LEVEL_BOMBER,
+                    Layer::Air if enough(fighters, FIGHTERS) => continue,
+                    Layer::Land if ANTI_AIR.contains(&t) && enough(flak, FLAK) => {
+                        LAND_LINES[tier][0]
+                    }
+                    _ => t,
+                };
+                let n = if e.efficiency < 0.95 && queued > 0 {
+                    0
+                } else {
+                    QUEUE - queued
+                };
+                if n > 0 {
+                    orders.push((s.info.handle, t, n as u32));
+                }
+            }
+            for (factory, unit_type, count) in orders {
+                self.push(CommandKind::QueueUnits {
+                    factories: vec![factory],
+                    unit_type,
+                    count,
+                });
+            }
+        }
+    }
+
+    /// The nearest engineer to a point with nothing to do.
+    fn idle_engineer(&self, at: Vec2) -> Option<&OwnUnitInfo> {
+        self.free_units()
+            .filter(|u| {
+                let t = u.info.unit_type;
+                t.def().is_engineer() && !t.is_commander() && u.jobs.is_empty()
+            })
+            .min_by(|a, b| {
+                let d = |u: &OwnUnitInfo| (u.info.pos.xy() - at).length_squared();
+                d(a).total_cmp(&d(b)).then(a.info.id.cmp(&b.info.id))
+            })
+    }
+
+    /// Sends an engineer to lay the track that is missing: first to join
+    /// a cut-off extractor or hub to the network again, then to close a
+    /// loop.
+    fn lay_track(&mut self) {
+        let engineers = (self.s.units.iter())
+            .filter(|u| u.info.unit_type.def().is_engineer())
+            .count();
+        let laying = (self.s.units.iter())
+            .filter(
+                |u| matches!(u.jobs.first(), Some(Job::Build { stype, .. }) if is_junction(*stype)),
+            )
+            .count();
+        let coming = (self.s.pending.iter()).any(|c| {
+            matches!(c.kind, CommandKind::Build { structure_type, .. } if is_junction(structure_type))
+        });
+        if coming || laying * TRACK_CREW >= engineers {
+            return;
+        }
+        let net = Track::new(self);
+        let n = net.at.len();
+        let main: Vec<Vec2> = (0..n)
+            .filter(|&k| net.linked[k])
+            .map(|k| net.at[k])
+            .collect();
+        // Start with another one each time, so that one that cannot be
+        // reached does not hold up the rest.
+        let turn = (self.tick / crate::THINK_PERIOD) as usize;
+        let cut: Vec<usize> = (0..n)
+            .filter(|&k| !net.linked[k] && net.kind[k] != StructureKind::RailJunction)
+            .filter(|&k| !self.threatened(net.at[k]))
+            .collect();
+        if !cut.is_empty() {
+            let from = net.at[cut[turn % cut.len()]];
+            self.join(from, &main);
+            return;
+        }
+        let period = LOOP_TICKS / crate::THINK_PERIOD;
+        if self.tick < LOOP_FROM || !(turn as u32 + u32::from(self.me)).is_multiple_of(period) {
+            return;
+        }
+        if let Some((a, b)) = self.loop_to_close(&net, turn / period as usize) {
+            self.join(a, &[b]);
+        }
+    }
+
+    /// Orders the junctions between a point and the nearest of `targets`.
+    fn join(&mut self, from: Vec2, targets: &[Vec2]) {
+        let map = &self.s.map;
+        let site = |p: Vec2| map.site(S::LATTICE_JUNCTION, p).filter(|fp| self.clear(fp));
+        let Some(route) = plan_track(map.terrain(), |p| site(p).is_some(), from, targets) else {
+            return;
+        };
+        let Some(engineer) = self
+            .idle_engineer(from)
+            .map(|u| (u.info.handle, u.info.pos.xy()))
+        else {
+            return;
+        };
+        let mut route: Vec<(Vec2, Footprint)> = route
+            .into_iter()
+            .filter_map(|p| Some((p, site(p)?)))
+            .collect();
+        if let (Some(a), Some(b)) = (route.first(), route.last())
+            && (b.0 - engineer.1).length() < (a.0 - engineer.1).length()
+        {
+            route.reverse();
+        }
+        for (k, (pos, fp)) in route.into_iter().enumerate() {
+            self.plan(S::LATTICE_JUNCTION, fp);
+            self.push(CommandKind::Build {
+                units: vec![engineer.0],
+                structure_type: S::LATTICE_JUNCTION,
+                pos,
+                queue: k > 0,
+            });
+        }
+        self.mark_busy(&[engineer.0]);
+    }
+
+    /// Two places near each other but far apart by rail, so that one cut
+    /// would part them: extractors or hubs, looked at from another one
+    /// each time.
+    fn loop_to_close(&self, net: &Track, turn: usize) -> Option<(Vec2, Vec2)> {
+        let ends: Vec<usize> = (0..net.at.len())
+            .filter(|&k| net.linked[k] && net.kind[k] != StructureKind::RailJunction)
+            .collect();
+        let from = *ends.get(turn % ends.len().max(1))?;
+        let a = net.at[from];
+        let by_rail = net.distances(from, LOOP_DETOUR * LOOP_REACH_M);
+        ends.iter()
+            .filter(|&&k| k != from)
+            .map(|&k| ((net.at[k] - a).length(), k))
+            .filter(|&(d, k)| d <= LOOP_REACH_M && by_rail[k] > LOOP_DETOUR * d.max(300.0))
+            .filter(|&(_, k)| !self.threatened(net.at[k]))
+            .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))
+            .map(|(_, k)| (a, net.at[k]))
+    }
+
+    /// The first place on the way to the enemy that is due a hub and has
+    /// none.
+    fn hub_site(&self) -> Option<(S, Vec2, Footprint)> {
+        let due = self.tick.checked_sub(HUB_FROM)? / HUB_TICKS;
+        let hubs: Vec<Vec2> = (self.structures().iter())
+            .map(|s| (s.info.stype, s.info.footprint))
+            .chain(self.planned.iter().copied())
+            .filter(|(t, _)| *t == S::LATTICE_HUB)
+            .map(|(_, fp)| fp.centre())
+            .collect();
+        let first = (self.rally - self.base).length();
+        for k in 0..=due {
+            let far = first + k as f32 * HUB_STEP_M;
+            let at = self.base + self.forward * far;
+            if (at - self.enemy_base).length() < HUB_STOP_M || self.threatened(at) {
+                return None;
+            }
+            if hubs.iter().any(|&h| (h - at).length() < HUB_NEAR_M) {
+                continue;
+            }
+            // Beside the straight line, in reach of the base by land.
+            let side = Vec2::new(-self.forward.y, self.forward.x);
+            for (i, j) in [
+                (0, 1),
+                (0, -1),
+                (1, 0),
+                (-1, 0),
+                (0, 3),
+                (0, -3),
+                (2, 2),
+                (-2, 2),
+                (2, -2),
+                (-2, -2),
+            ] {
+                let pos = at + self.forward * (i as f32 * 80.0) + side * (j as f32 * 80.0);
+                if let Some(fp) = self.s.map.site(S::LATTICE_HUB, pos)
+                    && self.clear(&fp)
+                    && self.s.map.joined(pos, self.base, 2)
+                {
+                    return Some((S::LATTICE_HUB, pos, fp));
+                }
+            }
+        }
+        None
+    }
+
+    /// A free spot for a structure round a point, `gap` metres from it or
+    /// a little further.
+    fn beside(&self, t: S, at: Vec2, gap: f32, reach: f32) -> Option<(S, Vec2, Footprint)> {
+        const BEARINGS: usize = 12;
+        let toward = libm::atan2f(self.forward.y, self.forward.x);
+        [gap, gap + 15.0, gap + 30.0].into_iter().find_map(|r| {
+            // First on the enemy's side, then round both ways.
+            (0..BEARINGS).find_map(|k| {
+                let turn = k.div_ceil(2) as f32 * if k % 2 == 0 { 1.0 } else { -1.0 };
+                let angle = toward + turn * std::f32::consts::TAU / BEARINGS as f32;
+                let pos = at + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * r;
+                let fp = self.s.map.site(t, pos)?;
+                let near = (fp.centre() - at).length() <= reach;
+                (near && self.clear(&fp)).then_some((t, pos, fp))
+            })
+        })
+    }
+
+    /// The next turret for the network: at the forward hubs, then at the
+    /// junctions where most track meets.
+    fn guard_site(&self, tier: u8) -> Option<(S, Vec2, Footprint)> {
+        let turrets: Vec<(Vec2, bool)> = (self.structures().iter())
+            .map(|s| (s.info.stype, s.info.footprint))
+            .chain(self.planned.iter().copied())
+            .filter(|(t, _)| t.def().kind == StructureKind::Turret)
+            .map(|(t, fp)| (fp.centre(), t.def().weapons[0].targets.hits(Layer::Land)))
+            .collect();
+        let want = |at: Vec2, n: usize| {
+            let near = |land: bool| {
+                (turrets.iter())
+                    .filter(|t| t.1 == land && (t.0 - at).length() < GUARD_M)
+                    .count()
+            };
+            let (guns, flak) = (near(true), near(false));
+            if guns + flak >= n || self.threatened(at) {
+                return None;
+            }
+            // Every fourth turret of a place is anti-air.
+            let t = match (4 * flak < guns, tier >= 2) {
+                (true, true) => S::LATTICE_ANTI_AIR_T2,
+                (true, false) => S::LATTICE_ANTI_AIR_T1,
+                (false, true) => S::LATTICE_POINT_DEFENCE_T2,
+                (false, false) => S::LATTICE_POINT_DEFENCE_T1,
+            };
+            self.beside(t, at, 40.0, GUARD_M - 5.0)
+        };
+        let rail = &self.s.rail;
+        let at_hubs = scheduled(&HUB_TURRETS, self.tick);
+        let hubs = rail.nodes.iter().filter(|n| n.hub && n.linked);
+        for h in hubs.filter(|n| (n.pos - self.base).length() > 400.0) {
+            if let Some(b) = want(h.pos, at_hubs) {
+                return Some(b);
+            }
+        }
+        let at_junctions = scheduled(&JUNCTION_TURRETS, self.tick);
+        let mut links = vec![0; rail.nodes.len()];
+        for &(a, b) in &rail.links {
+            links[a as usize] += 1;
+            links[b as usize] += 1;
+        }
+        let mut busy: Vec<usize> = (0..rail.nodes.len())
+            .filter(|&k| links[k] >= BUSY_LINKS && !rail.nodes[k].hub && rail.nodes[k].linked)
+            .filter(|&k| (rail.nodes[k].pos - self.base).length() > 800.0)
+            .collect();
+        busy.sort_by_key(|&k| (std::cmp::Reverse(links[k]), k));
+        busy.truncate(GUARDED_JUNCTIONS);
+        busy.into_iter()
+            .find_map(|k| want(rail.nodes[k].pos, at_junctions))
+    }
+
+    /// The deposit that is worth an extractor most: near the engineer, and
+    /// nearer still to the network.
+    fn deposit(&self, here: Vec2, reach: f32, entity: u64) -> Option<(S, Vec2, Footprint)> {
+        let t = S::LATTICE_MASS_EXTRACTOR_T1;
+        let map = &self.s.map;
+        let net = Track::new(self);
+        let mut options: Vec<(f32, Vec2, Footprint)> = (map.info.deposits.iter())
+            .filter(|&&d| (d - self.base).length() <= reach && !self.threatened(d))
+            .filter_map(|&d| {
+                let fp = map.site(t, d)?;
+                let cost = (d - here).length() + TRACK_COST * net.gap(d);
+                (self.clear(&fp) && map.joined(d, self.base, 1)).then_some((cost, d, fp))
+            })
+            .collect();
+        options.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.y.total_cmp(&b.1.y))
+                .then(a.1.x.total_cmp(&b.1.x))
+        });
+        let few = options.len().min(3) as u64;
+        let k = self.rand(entity, stream::EXTRACTOR).checked_rem(few)?;
+        let (_, d, fp) = options[k as usize];
+        Some((t, d, fp))
+    }
+
+    /// The most urgent structure for an engineer of `tier` at `here`, as
+    /// [`Brain::next_build`] is for Bastion.
+    fn next_rail_build(
+        &self,
+        tier: u8,
+        here: Vec2,
+        max_reach: f32,
+        entity: u64,
+    ) -> Option<(S, Vec2, Footprint)> {
+        let e = &self.s.economy;
+        let tick = self.tick;
+        let try_build = |t: S| {
+            if t.def().tier > tier {
+                return None;
+            }
+            self.site(t, here, 0.0, entity)
+                .map(|(pos, fp)| (t, pos, fp))
+        };
+        let lands = self.count_kind(StructureKind::LandFactory);
+        if lands == 0 {
+            return try_build(S::LATTICE_LAND_FACTORY_T1);
+        }
+        let (mass, energy, upkeep) = self.projected_income();
+        let generator = if tier >= 3 && mass >= 30.0 {
+            S::LATTICE_ENERGY_GENERATOR_T3
+        } else if tier >= 2 && mass >= 10.0 {
+            S::LATTICE_ENERGY_GENERATOR_T2
+        } else {
+            S::LATTICE_ENERGY_GENERATOR_T1
+        };
+        let want = ENERGY_AHEAD * ENERGY_PER_MASS * mass + upkeep + ENERGY_MARGIN;
+        let need = ENERGY_PER_MASS * e.mass_income + upkeep;
+        let empty = e.energy < 0.2 * e.energy_capacity;
+        if energy < want
+            && empty
+            && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        // With no hub no extractor pays.
+        if self.count(S::LATTICE_HUB) == 0
+            && let Some(b) = try_build(S::LATTICE_HUB)
+        {
+            return Some(b);
+        }
+        if e.mass >= 0.85 * e.mass_capacity
+            && e.mass_income >= 10.0
+            && self.count(S::LATTICE_MASS_STORAGE) < 4
+            && let Some(b) = try_build(S::LATTICE_MASS_STORAGE)
+        {
+            return Some(b);
+        }
+        let reach = scheduled(&EXPANSION, tick).min(max_reach);
+        if let Some(b) = self.deposit(here, reach, entity) {
+            return Some(b);
+        }
+        let short = e.energy_demand > e.energy_income && e.energy < 0.9 * e.energy_capacity;
+        if ((short && energy < want) || energy < need)
+            && let Some(b) = try_build(generator)
+        {
+            return Some(b);
+        }
+        let field = max_reach.is_infinite();
+        if field && let Some(b) = self.hub_site() {
+            return Some(b);
+        }
+        if (e.mass >= GUN_STORE * e.mass_capacity || self.at_cap())
+            && let Some(b) = self.gun_site(tier)
+        {
+            return Some(b);
+        }
+        let rich =
+            e.mass_income >= 40.0 && e.mass >= 0.8 * e.mass_capacity && lands < MAX_LAND_FACTORIES;
+        if ((lands < scheduled(&LAND_FACTORIES, tick) && mass >= MASS_PER_FACTORY * lands as f32)
+            || rich)
+            && let Some(b) = try_build(S::LATTICE_LAND_FACTORY_T1)
+        {
+            return Some(b);
+        }
+        if self.count_kind(StructureKind::AirFactory) < scheduled(&AIR_FACTORIES, tick)
+            && let Some(b) = try_build(S::LATTICE_AIR_FACTORY_T1)
+        {
+            return Some(b);
+        }
+        if e.energy >= 0.85 * e.energy_capacity
+            && e.energy_income >= 300.0
+            && self.count(S::LATTICE_ENERGY_STORAGE) < 2
+            && let Some(b) = try_build(S::LATTICE_ENERGY_STORAGE)
+        {
+            return Some(b);
+        }
+        for &(t, n, after) in &DEFENCES {
+            if tick >= after
+                && self.count(t) < n
+                && let Some(b) = try_build(t)
+            {
+                return Some(b);
+            }
+        }
+        if field && let Some(b) = self.guard_site(tier) {
+            return Some(b);
+        }
+        if e.mass >= 0.6 * e.mass_capacity
+            && e.energy < 0.9 * e.energy_capacity
+            && energy < 1.3 * ENERGY_PER_MASS * mass + upkeep
+        {
+            return try_build(generator);
+        }
+        None
+    }
+
+    /// Where to build a railway gun: beside linked track near home, on the
+    /// enemy's side. One site at a time.
+    fn gun_site(&self, tier: u8) -> Option<(S, Vec2, Footprint)> {
+        let t = S::LATTICE_RAILWAY_GUN_SITE;
+        let e = &self.s.economy;
+        if tier < t.def().tier
+            || self.tick < GUN_FROM
+            || e.mass_income < GUN_INCOME.0
+            || e.energy_income < GUN_INCOME.1
+            || self.count_kind(StructureKind::Assembly) > 0
+        {
+            return None;
+        }
+        let front = self.base + self.forward * 700.0;
+        let mut nodes: Vec<Vec2> = (self.s.rail.nodes.iter())
+            .filter(|n| n.linked && (n.pos - self.base).length() < GUN_HOME_M)
+            .map(|n| n.pos)
+            .collect();
+        nodes.sort_by(|a, b| {
+            let d = |p: &Vec2| (*p - front).length_squared();
+            d(a).total_cmp(&d(b)).then(a.y.total_cmp(&b.y))
+        });
+        let gap = t.def().size_m() / 2.0 + 15.0;
+        nodes
+            .into_iter()
+            .find_map(|at| self.beside(t, at, gap, SITE_TRACK_M - 5.0))
+    }
+
+    /// Railway guns follow the track to its nearest point to the
+    /// objective, and fire on what they meet.
+    fn drive_guns(&mut self) {
+        let guns: Vec<_> = self
+            .free_units()
+            .filter(|u| u.info.unit_type.def().rail_bound)
+            .map(|u| (u.info.handle, u.info.pos.xy(), u.move_target))
+            .collect();
+        if guns.is_empty() {
+            return;
+        }
+        let objective = self.objective();
+        let far = |p: Vec2| (p - objective).length();
+        let goal = (self.s.rail.nodes.iter())
+            .filter(|n| n.linked && far(n.pos) >= GUN_KEEP_M)
+            .min_by(|a, b| far(a.pos).total_cmp(&far(b.pos)));
+        let Some(goal) = goal.map(|n| n.pos) else {
+            return;
+        };
+        for (unit, here, target) in guns {
+            if (target.unwrap_or(here) - goal).length() > GUN_RETARGET_M {
+                self.push(CommandKind::AttackMove {
+                    units: vec![unit],
+                    target: goal,
+                });
+            }
+        }
+    }
+}
