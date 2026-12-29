@@ -1086,11 +1086,11 @@ fn turret_guns(st: &StructView, j: usize) -> Vec3 {
 
 /// What aircraft `i` fights on its way to `dest`, given what it fought
 /// last tick. It starts on a target in its sight that its first weapon can
-/// hit, and keeps it, out of range and sight too, until it dies, its owner loses it, or it goes
-/// further than the leash from where the aircraft left its route, or from
-/// what the aircraft guards. The aircraft then takes the next target
-/// within the leash of the same point, or flies on. It has left its route
-/// until it is as near to `dest` again as where it left.
+/// hit, and keeps it, out of range and sight too, until it dies, its owner
+/// loses it, or it goes further than the leash from where the aircraft left
+/// its route, or from what the aircraft guards. The aircraft then takes the
+/// next target within the leash of the same point, or flies on. It has left
+/// its route until it is as near to `dest` again as where it left.
 fn fight_on_the_way(
     world: &World,
     i: usize,
