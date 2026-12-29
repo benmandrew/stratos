@@ -156,6 +156,7 @@ fn command_units(c: &CommandKind) -> &[UnitHandle] {
         | CommandKind::PatrolReclaim { units, .. }
         | CommandKind::Load { units, .. }
         | CommandKind::SendToFerry { units, .. }
+        | CommandKind::Fuse { units }
         | CommandKind::DebugKill { units } => units,
         CommandKind::Unload { transports, .. } | CommandKind::Ferry { transports, .. } => {
             transports
@@ -167,6 +168,7 @@ fn command_units(c: &CommandKind) -> &[UnitHandle] {
         | CommandKind::JoinGroup { .. }
         | CommandKind::LeaveGroup { .. }
         | CommandKind::SetRally { .. }
+        | CommandKind::SetAutoFuse { .. }
         | CommandKind::Upgrade { .. }
         | CommandKind::Cancel { .. }
         | CommandKind::SetGridFocus { .. }
@@ -210,11 +212,11 @@ impl<'a> Brain<'a> {
             .iter()
             .flat_map(|c| command_units(&c.kind).iter().copied())
             .collect();
-        // Units waiting to board a transport are spoken for too.
+        // Units waiting to board a transport, or fusing, are spoken for too.
         busy.extend(
             s.units
                 .iter()
-                .filter(|u| u.board.is_some())
+                .filter(|u| u.board.is_some() || u.fusing.is_some())
                 .map(|u| u.info.handle),
         );
         busy.sort_unstable();
@@ -278,8 +280,8 @@ impl<'a> Brain<'a> {
         self.busy.sort_unstable();
     }
 
-    /// Own units that no pending command names, and that wait to board no
-    /// transport.
+    /// Own units that no pending command names, and that neither wait to
+    /// board a transport nor fuse.
     fn free_units(&self) -> impl Iterator<Item = &'a OwnUnitInfo> + '_ {
         self.s.units.iter().filter(|u| !self.is_busy(u.info.handle))
     }

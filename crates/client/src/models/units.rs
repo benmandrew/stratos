@@ -1515,6 +1515,8 @@ pub fn unit_model(t: U) -> Model {
     let def = t.def();
     let r = def.radius;
     match t {
+        U::RAIDER => return super::brood::raider(r),
+        U::COLOSSUS => return super::brood::colossus(r),
         U::LATTICE_LINE_TANK => return super::lattice::tank(r),
         U::LATTICE_RAILWAY_GUN => return super::lattice::railway_gun(r),
         _ => {}

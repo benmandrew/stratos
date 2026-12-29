@@ -1,6 +1,6 @@
 //! Sample models for the look of the three factions, for
-//! `--gallery factions` and `--export-samples`. Bastion's and
-//! Lattice's are types of the simulation; Brood's are not yet.
+//! `--gallery factions` and `--export-samples`. Each is a type of the
+//! simulation.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use sim::{StructureTypeId, UnitTypeId};
 
 use super::mesh::{ATTRIBUTE_RIG, MeshBuilder};
-use super::{Model, brood, far_parts, structures, texture, units};
+use super::{Model, far_parts, structures, texture, units};
 
 /// A model, and how it moves in the gallery.
 pub struct Sample {
@@ -35,30 +35,25 @@ pub fn samples() -> Vec<Sample> {
             model: units::unit_model(t),
         }
     };
-    let new = |faction, name, radius, speed, model: fn(f32) -> Model| Sample {
-        faction,
-        name,
-        radius,
-        speed,
-        model: model(radius),
-    };
-    let works = StructureTypeId::LATTICE_LAND_FACTORY_T1;
-    let lattice_factory = Sample {
-        faction: "Lattice",
-        name: works.def().name,
-        radius: works.def().size_m() * 0.5,
-        speed: 0.0,
-        model: structures::structure_model(works),
+    let structure = |faction, t: StructureTypeId| {
+        let def = t.def();
+        Sample {
+            faction,
+            name: def.name,
+            radius: def.size_m() * 0.5,
+            speed: 0.0,
+            model: structures::structure_model(t),
+        }
     };
     vec![
         unit("Bastion", UnitTypeId::LIGHT_TANK),
-        new("Brood", "Raider", 4.0, 16.0, brood::raider),
+        unit("Brood", UnitTypeId::RAIDER),
         unit("Lattice", UnitTypeId::LATTICE_LINE_TANK),
         unit("Bastion", UnitTypeId::SIEGE_WALKER),
-        new("Brood", "Colossus", 18.0, 6.0, brood::colossus),
+        unit("Brood", UnitTypeId::COLOSSUS),
         unit("Lattice", UnitTypeId::LATTICE_RAILWAY_GUN),
-        new("Brood", "Nest", 24.0, 0.0, brood::nest),
-        lattice_factory,
+        structure("Brood", StructureTypeId::NEST),
+        structure("Lattice", StructureTypeId::LATTICE_LAND_FACTORY_T1),
     ]
 }
 

@@ -244,6 +244,16 @@ pub enum CommandKind {
     /// Set where the player's power grid sends surplus energy, from this
     /// tick on. Ignored if the player is not Bastion.
     SetGridFocus { focus: GridFocus },
+    /// Units fuse into the next type of their line: they part into sets of
+    /// four of one type, or twelve T3 land units, and each set gathers and
+    /// fuses. Units left over are left alone. See [`crate::brood`].
+    Fuse { units: Vec<UnitHandle> },
+    /// The groups of the listed nests fuse their units at the rally point
+    /// up to `tier`; below 2 turns it off.
+    SetAutoFuse {
+        factories: Vec<StructureHandle>,
+        tier: u8,
+    },
     /// Debug: place a finished structure of a type for the player, centred
     /// on `pos`, with the same checks as [`Build`](Self::Build) but no
     /// engineer, cost or tier.

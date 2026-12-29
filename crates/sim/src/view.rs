@@ -104,6 +104,9 @@ pub struct OwnUnitInfo {
     pub carry_jobs: Vec<CarryJob>,
     /// What a land unit waits to board, if anything.
     pub board: Option<Board>,
+    /// How far a set the unit gathers or fuses in has come, 0 to 1: 0
+    /// while it gathers. See [`crate::brood`].
+    pub fusing: Option<f32>,
 }
 
 /// One of the player's own structures, with the production state that
@@ -322,6 +325,10 @@ impl<'a> PlayerView<'a> {
                     cargo: carried.map_or_else(Vec::new, |e| e.cargo.clone()),
                     carry_jobs: carried.map_or_else(Vec::new, |e| e.jobs.clone()),
                     board: group.and_then(|g| g.board),
+                    fusing: self
+                        .sim
+                        .brood
+                        .progress(u.mv[i].group, self.sim.current_tick()),
                 }
             })
     }

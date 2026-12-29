@@ -23,6 +23,9 @@ pub struct FactoryGroup {
     pub queue: Vec<UnitTypeId>,
     /// Whether taken items go back on the end of the queue.
     pub repeat: bool,
+    /// The highest tier the group's units fuse to at the rally point, or
+    /// 0 if they do not; see [`crate::brood`].
+    pub auto_fuse: u8,
 }
 
 /// All live factory groups, sorted by ID.
@@ -65,6 +68,7 @@ impl FactoryGroups {
             owner,
             queue: Vec::new(),
             repeat: false,
+            auto_fuse: 0,
         });
         id
     }
@@ -83,7 +87,10 @@ impl FactoryGroups {
         h.write_u64(self.list.len() as u64);
         for g in &self.list {
             h.write_u32x2(g.id, u32::from(g.owner));
-            h.write_u32x2(g.queue.len() as u32, u32::from(g.repeat));
+            h.write_u32x2(
+                g.queue.len() as u32,
+                u32::from(g.repeat) | u32::from(g.auto_fuse) << 1,
+            );
             h.write_column(&g.queue, |h, t| h.write_u8(t.0));
         }
     }

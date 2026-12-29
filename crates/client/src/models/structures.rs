@@ -585,6 +585,11 @@ pub fn structure_model(t: S) -> Model {
             m
         }
         StructureKind::LandFactory => land_factory(s, h, tier),
+        StructureKind::Nest => {
+            let mut m = super::brood::nest(s * 0.5);
+            plinth(&mut m.body, s, 0.0);
+            m
+        }
         StructureKind::AirFactory => air_factory(s, h, tier),
         StructureKind::Turret => {
             let anti_air = def

@@ -153,6 +153,8 @@ pub struct Group {
     /// For units sent to a transport or a ferry, what they wait to
     /// board. Members wait at their slots.
     pub board: Option<Board>,
+    /// Whether the members gather to fuse; see [`crate::brood`].
+    pub fuse: bool,
 }
 
 impl Group {
@@ -164,7 +166,7 @@ impl Group {
     /// Whether members that reach their slots stay in the group and wait:
     /// for the next waypoint, or by what they guard.
     pub fn keeps_members(&self) -> bool {
-        self.has_next() || self.guard.is_some() || self.board.is_some()
+        self.has_next() || self.guard.is_some() || self.board.is_some() || self.fuse
     }
 
     /// The waypoints still to come, from the current one, and then, for a
@@ -231,6 +233,7 @@ impl Groups {
             hit: None,
             reply: None,
             board: None,
+            fuse: false,
         });
         id
     }
@@ -279,6 +282,7 @@ impl Groups {
                 }
                 Some(Board::Rail) => h.write_u8(2),
             }
+            h.write_u8(u8::from(g.fuse));
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {
                 h.write_u8(r.class);

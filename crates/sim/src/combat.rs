@@ -47,7 +47,7 @@ use crate::spatial::{SpatialGrid, StructureGrid, max_step};
 use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, ShieldState, StructureHandle, Structures};
 use crate::unit_types::{GRAVITY, Layer, Targets, UnitType, UnitTypeId, Weapon, WeaponKind};
-use crate::units::{Combat, EntityId, Order, Target, UnitHandle, Units};
+use crate::units::{Combat, EntityId, Order, Target, UnitHandle, Units, move_flags};
 
 /// Each shooter looks for new targets once in this many ticks, on the tick
 /// where `(tick + entity ID) % SCAN_PERIOD == 0`.
@@ -848,6 +848,7 @@ impl Sim {
             unit_type,
             order,
             combat,
+            mv,
             slots,
             shield,
             ..
@@ -867,7 +868,7 @@ impl Sim {
             st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
-        let order = &*order;
+        let (order, mv) = (&*order, &*mv);
         combat
             .par_iter_mut()
             .enumerate()
@@ -875,6 +876,10 @@ impl Sim {
             .for_each(|(i, c)| {
                 let t = world.types[i].def();
                 if t.weapons.is_empty() {
+                    return;
+                }
+                if mv[i].has(move_flags::FUSING) {
+                    c.hold();
                     return;
                 }
                 let forced = match order[i] {

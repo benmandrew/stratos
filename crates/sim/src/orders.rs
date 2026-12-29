@@ -208,8 +208,9 @@ impl Sim {
         if g.plan.len() >= MAX_WAYPOINTS {
             return;
         }
-        // Units waiting to board go on instead.
+        // Units waiting to board or to fuse go on instead.
         g.board = None;
+        g.fuse = false;
         // An order from the player ends return fire.
         g.reply = None;
         if g.loop_start != NO_LOOP {

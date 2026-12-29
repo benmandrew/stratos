@@ -66,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 11;
+pub const SAVE_VERSION: u32 = 12;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -544,12 +544,16 @@ impl Sim {
             | move_flags::CHECK_LINE
             | move_flags::WAITING
             | move_flags::LAND
-            | move_flags::EXTEND;
+            | move_flags::EXTEND
+            | move_flags::FUSING;
         for (i, m) in u.mv.iter().enumerate() {
             let t = u.unit_type[i].def();
             let air = t.layer == Layer::Air;
-            let air_flags =
-                m.flags & !(move_flags::WAITING | move_flags::LAND | move_flags::EXTEND);
+            let air_flags = m.flags
+                & !(move_flags::WAITING
+                    | move_flags::LAND
+                    | move_flags::EXTEND
+                    | move_flags::FUSING);
             let lands = m.flags & move_flags::LAND != 0;
             let extends = m.flags & move_flags::EXTEND != 0;
             if m.flags & !known != 0
@@ -1099,6 +1103,7 @@ persist_struct!(Group {
     hit,
     reply,
     board,
+    fuse,
 });
 persist_enum!(Board {
     0 => Transport { 0: a },
@@ -1199,7 +1204,8 @@ persist_struct!(FactoryGroup {
     id,
     owner,
     queue,
-    repeat
+    repeat,
+    auto_fuse
 });
 persist_struct!(FactoryGroups { list, next_id });
 
@@ -1318,6 +1324,8 @@ persist_enum!(CommandKind {
     28 => Ferry { transports: a, pickup: b, dropoff: c },
     29 => SendToFerry { units: a, transport: b },
     31 => SetGridFocus { focus: a },
+    34 => Fuse { units: a },
+    35 => SetAutoFuse { factories: a, tier: b },
     // Lattice: 40 to 49.
     40 => March { units: a, target: b, kind: c, queue: d, facing: e },
 });

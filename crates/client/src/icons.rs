@@ -84,12 +84,27 @@ pub struct Icon {
     pub tier: u8,
 }
 
-/// The type of Bastion's whose model and icon a Lattice type borrows, as a
-/// placeholder until Lattice has its own. Every other type stands for
-/// itself.
+/// The type of Bastion's whose model and icon a type of Brood or Lattice
+/// borrows, as a placeholder until it has its own. Every other type stands
+/// for itself.
 pub fn stand_in(t: UnitTypeId) -> UnitTypeId {
     use UnitTypeId as U;
     match t {
+        U::DRONE => U::ENGINEER_T1,
+        U::GNAT => U::AIR_SCOUT,
+        U::RAIDER => U::LIGHT_TANK,
+        U::SPITTER => U::LIGHT_ARTILLERY,
+        U::NEEDLER => U::MOBILE_AA,
+        U::WASP => U::INTERCEPTOR,
+        U::MAULER => U::MAIN_BATTLE_TANK,
+        U::LOBBER => U::LIGHT_ARTILLERY,
+        U::THORN => U::MOBILE_FLAK,
+        U::STINGER => U::GUNSHIP,
+        U::RAVAGER => U::ASSAULT_WALKER,
+        U::BOMBARD => U::HEAVY_ARTILLERY,
+        U::HORNET => U::AIR_SUPERIORITY,
+        U::LOCUST => U::HEAVY_GUNSHIP,
+        U::COLOSSUS => U::SIEGE_WALKER,
         U::LATTICE_ENGINEER_T1 => U::ENGINEER_T1,
         U::LATTICE_OUTRIDER => U::SCOUT,
         U::LATTICE_LINE_TANK => U::LIGHT_TANK,
@@ -138,7 +153,7 @@ pub fn unit_icon(t: UnitTypeId) -> Icon {
     Icon {
         shape,
         mark,
-        tier: if def.buildable { def.tier } else { 0 },
+        tier: if t.is_commander() { 0 } else { def.tier },
     }
 }
 
@@ -154,12 +169,16 @@ pub fn structure_icon(t: StructureTypeId) -> Icon {
         StructureKind::EnergyGenerator => (S::Structure, M::Energy),
         StructureKind::MassStorage => (S::Structure, M::MassStorage),
         StructureKind::EnergyStorage => (S::Structure, M::EnergyStorage),
-        StructureKind::LandFactory => (S::Factory, M::LandFactory),
+        StructureKind::LandFactory | StructureKind::Nest => (S::Factory, M::LandFactory),
         StructureKind::AirFactory => (S::Factory, M::AirFactory),
         StructureKind::Turret
             if matches!(
                 t,
-                T::ANTI_AIR_T1 | T::ANTI_AIR_T2 | T::LATTICE_ANTI_AIR_T1 | T::LATTICE_ANTI_AIR_T2
+                T::ANTI_AIR_T1
+                    | T::ANTI_AIR_T2
+                    | T::LATTICE_ANTI_AIR_T1
+                    | T::LATTICE_ANTI_AIR_T2
+                    | T::NEEDLE_TURRET
             ) =>
         {
             (S::Structure, M::AntiAir)
@@ -546,6 +565,7 @@ mod tests {
         }
     }
 
+    /// Within a faction, as for units.
     #[test]
     fn every_structure_type_has_its_own_icon() {
         let mut seen = HashMap::new();

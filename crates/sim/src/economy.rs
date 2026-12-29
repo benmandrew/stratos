@@ -262,7 +262,7 @@ impl Sim {
         let u = &self.units;
         for i in 0..u.len() {
             let t = u.unit_type[i].def();
-            if t.buildable {
+            if !u.unit_type[i].is_commander() {
                 continue;
             }
             let p = usize::from(u.owner[i]);
@@ -343,6 +343,7 @@ impl Sim {
             }
             mass_in[p] += take / dt;
         }
+        crate::brood::eat_wrecks(self, &mut mass_in, dt);
         for (target, source, wreck) in empty {
             self.events.push(Event {
                 target,
@@ -727,7 +728,7 @@ impl Sim {
                 // tier, then ID.
                 let pick = free.iter().position(|&j| {
                     let t = s.stype[j].def();
-                    t.kind.builds() == Some(ud.layer) && t.tier >= ud.tier
+                    t.kind.makes(ud.layer) && t.tier >= ud.tier
                 });
                 let Some(at) = pick else {
                     q += 1;

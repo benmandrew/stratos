@@ -173,8 +173,8 @@ impl Weapon {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitType {
     pub name: &'static str,
-    /// Tech tier: 1 to 3 from factories, or [`EXPERIMENTAL_TIER`] from a
-    /// site.
+    /// Tech tier: 1 to 3 from factories or by fusing, or
+    /// [`EXPERIMENTAL_TIER`] from a site or by fusing.
     pub tier: u8,
     pub layer: Layer,
     /// Footprint radius, in metres. Also the radius of the bounding sphere
@@ -211,8 +211,9 @@ pub struct UnitType {
     /// Radius in which the unit gives its owner radar, in metres; zero for
     /// most types.
     pub radar: f32,
-    /// Whether it can be built: every type but the commander. Factories
-    /// build those below tier 4; see [`UnitType::factory_built`].
+    /// Whether it can be built: every type but the commander and those
+    /// reached only by fusing. Factories build those below tier 4; see
+    /// [`UnitType::factory_built`].
     pub buildable: bool,
     /// Whether the unit moves only on its owner's track: see `lattice`.
     pub rail_bound: bool,
@@ -231,6 +232,9 @@ pub struct UnitType {
     /// it is up it takes the damage of every hit in place of the unit, and
     /// a shot it stops has no blast. It needs no energy.
     pub shield: Option<ShieldStats>,
+    /// The next type in the unit's line, which several of them fuse into;
+    /// see [`crate::brood`].
+    pub fuses_into: Option<UnitTypeId>,
 }
 
 /// Standard gravity, in metres per second squared, for sideways forces
@@ -273,10 +277,10 @@ impl UnitType {
 
     /// Transport slots the unit takes, by footprint radius: 1, 2 or 4.
     /// Zero for units that cannot board: aircraft, the commander, which
-    /// factories cannot build, and land units too large for a transport,
-    /// such as the assault walker and every tier 4 unit.
+    /// no faction owns, and land units too large for a transport, such as
+    /// the assault walker and every tier 4 unit.
     pub fn cargo_slots(&self) -> u8 {
-        if self.layer != Layer::Land || !self.buildable {
+        if self.layer != Layer::Land || self.faction.is_none() {
             0
         } else if self.radius <= SMALL_CARGO_M {
             1
@@ -661,6 +665,7 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         capacity: 0,
         faction: Some(Faction::Bastion),
         shield: None,
+        fuses_into: None,
     }
 }
 
@@ -1315,6 +1320,23 @@ mod tests {
         );
     }
 
+    /// Every tier 4 type comes from an assembly site, except those that
+    /// other units fuse into, which nothing can build. No lower tier has a
+    /// site, and none of them can board a transport.
+    #[test]
+    fn tier_4_comes_from_a_site_or_from_fusing() {
+        for id in (0..UNIT_TYPES.len() as u8).map(UnitTypeId) {
+            let t = id.def();
+            let fused = UNIT_TYPES.iter().any(|f| f.fuses_into == Some(id));
+            assert!(!(fused && t.buildable), "{}", t.name);
+            let site = id.assembly_site().is_some();
+            assert_eq!(site, t.tier == EXPERIMENTAL_TIER && !fused, "{}", t.name);
+            if t.tier == EXPERIMENTAL_TIER {
+                assert!(!t.factory_built() && t.cargo_slots() == 0, "{}", t.name);
+            }
+        }
+    }
+
     #[test]
     fn higher_tiers_give_more_combat_value_per_mass() {
         let value = |id: UnitTypeId| id.def().combat_value_per_mass();
@@ -1350,6 +1372,11 @@ mod tests {
         // weapons that hit only aircraft left out.
         let light = value(UnitTypeId::LIGHT_TANK);
         for t in UNIT_TYPES.iter().filter(|t| t.tier == EXPERIMENTAL_TIER) {
+            // Brood's numbers are measured against its own T1.
+            let light = match t.faction {
+                Some(Faction::Brood) => value(UnitTypeId::RAIDER),
+                _ => light,
+            };
             let ground: f32 = (t.weapons.iter())
                 .filter(|w| w.targets.hits(Layer::Land))
                 .map(|w| match w.kind {

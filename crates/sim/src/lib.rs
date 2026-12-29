@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod bastion;
-mod brood;
+pub mod brood;
 mod codec;
 pub mod combat;
 pub mod commands;

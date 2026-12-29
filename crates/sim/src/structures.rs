@@ -413,7 +413,7 @@ impl Structures {
             }
             if let Some(u) = f.current {
                 let ut = u.def();
-                if t.kind.builds() != Some(ut.layer) || ut.tier > t.tier {
+                if !t.kind.makes(ut.layer) || ut.tier > t.tier {
                     return Err(format!("factory {i} ({}) builds {}", t.name, ut.name));
                 }
             }

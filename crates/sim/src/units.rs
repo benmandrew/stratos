@@ -142,6 +142,17 @@ pub struct Combat {
     pub engaged: bool,
 }
 
+impl Combat {
+    /// Drops every target, so that the weapons only reload.
+    pub(crate) fn hold(&mut self) {
+        for w in &mut self.weapons {
+            w.target = None;
+            w.beam = 0;
+        }
+        self.engaged = false;
+    }
+}
+
 /// Bits of [`MoveState::flags`].
 pub mod move_flags {
     /// The unit needs a route from where it stands. Phase 2 plans one.
@@ -162,6 +173,8 @@ pub mod move_flags {
     /// A fixed-wing aircraft has passed its target and flies on, straight,
     /// before it turns back for another pass.
     pub const EXTEND: u8 = 32;
+    /// The unit is fusing: it holds its fire. Set with [`WAITING`].
+    pub const FUSING: u8 = 64;
 }
 
 /// Structure-of-arrays unit storage.

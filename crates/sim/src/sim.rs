@@ -701,16 +701,19 @@ impl Sim {
                 let id = self.factory_groups.push(player);
                 let mut queue = Vec::new();
                 let mut repeat = false;
+                let mut auto_fuse = 0;
                 for g in old {
                     if let Some(group) = self.factory_groups.get_mut(g) {
                         queue.append(&mut group.queue);
                         repeat |= group.repeat;
+                        auto_fuse = group.auto_fuse.max(auto_fuse);
                     }
                 }
                 queue.truncate(MAX_QUEUE);
                 let group = self.factory_groups.get_mut(id).expect("just pushed");
                 group.queue = queue;
                 group.repeat = repeat;
+                group.auto_fuse = auto_fuse;
                 for j in rows {
                     self.structures.factory[j].group = id;
                 }
@@ -774,6 +777,12 @@ impl Sim {
                 self.order_to_ferry(player, units, *transport)
             }
             CommandKind::SetGridFocus { focus } => self.set_grid_focus(player, *focus),
+            CommandKind::Fuse { units } => crate::brood::order_fuse(self, player, units),
+            CommandKind::SetAutoFuse { factories, tier } => {
+                for g in self.own_groups(player, factories) {
+                    crate::brood::set_auto_fuse(self, g, *tier);
+                }
+            }
             CommandKind::DebugStructure {
                 structure_type,
                 pos,
@@ -918,9 +927,7 @@ impl Sim {
         let mut groups = self.own_groups(player, factories);
         let s = &self.structures;
         groups.retain(|&g| {
-            (0..s.len()).any(|j| {
-                s.factory[j].group == g && s.stype[j].def().kind.builds() == Some(ut.layer)
-            })
+            (0..s.len()).any(|j| s.factory[j].group == g && s.stype[j].def().kind.makes(ut.layer))
         });
         if groups.is_empty() {
             return;
@@ -1534,6 +1541,7 @@ impl Sim {
         let t = self.units.unit_type[i];
         let owner = self.units.owner[i];
         let vel = (p - self.units.prev_pos[i]) / TICK_SECONDS;
+        let raiders = crate::brood::split_count(self, owner, t);
         if t.def().is_transport() {
             self.kill_cargo(self.units.id[i], p, vel, self.units.heading[i]);
         }
@@ -1557,7 +1565,7 @@ impl Sim {
                 p.xy().extend(ground),
                 self.units.heading[i],
                 WreckSource::Unit(t),
-                t.def().mass * WRECK_MASS_FRACTION,
+                t.def().mass * WRECK_MASS_FRACTION - crate::brood::split_mass(raiders),
             );
         }
         if let Some(pe) = self.economy.player_mut(owner) {
@@ -1569,6 +1577,7 @@ impl Sim {
         self.units.remove(unit);
         self.stats.died += 1;
         self.stats.lost[usize::from(owner)] += 1;
+        crate::brood::split(self, owner, p.xy(), raiders);
     }
 
     /// Phase 6: replaces a finished site by the unit it assembles, with
@@ -1776,7 +1785,7 @@ impl Sim {
         }
     }
 
-    fn spawn(
+    pub(crate) fn spawn(
         &mut self,
         owner: u8,
         unit_type: UnitTypeId,
@@ -2053,6 +2062,7 @@ impl Sim {
         self.check_economy()?;
         self.check_match()?;
         self.check_transports()?;
+        crate::brood::validate(self)?;
         let extent = self.heightmap.extent();
         let max_z = f32::from(u16::MAX) * METRES_PER_UNIT;
         let inside = |p: Vec3| {
@@ -2124,11 +2134,12 @@ impl Sim {
                 }
             }
         }
-        let expected = self.stats.spawned - self.stats.died;
+        let merged = self.brood.merged.iter().sum::<u64>();
+        let expected = (self.stats.spawned - self.stats.died).saturating_sub(merged);
         let carried = self.transports.passengers() + self.lattice.riders().count();
         if (u.len() + carried) as u64 != expected {
             return Err(format!(
-                "{} units and {carried} carried, but {} spawned and {} died",
+                "{} units and {carried} carried, but {} spawned, {} died and {merged} fused",
                 u.len(),
                 self.stats.spawned,
                 self.stats.died

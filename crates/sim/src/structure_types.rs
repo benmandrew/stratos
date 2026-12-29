@@ -48,6 +48,8 @@ pub enum StructureKind {
     EnergyStorage,
     LandFactory,
     AirFactory,
+    /// Brood's factory, for land and air units.
+    Nest,
     /// A defensive turret, with weapons.
     Turret,
     /// Radar: shows enemies as blips over a wide area, at an energy
@@ -70,10 +72,15 @@ pub enum StructureKind {
 
 impl StructureKind {
     pub fn is_factory(self) -> bool {
-        matches!(self, Self::LandFactory | Self::AirFactory)
+        matches!(self, Self::LandFactory | Self::AirFactory | Self::Nest)
     }
 
-    /// The layer of units a factory builds.
+    /// Whether a factory builds units of a layer.
+    pub fn makes(self, layer: Layer) -> bool {
+        self == Self::Nest || self.builds() == Some(layer)
+    }
+
+    /// The layer of units a factory builds, if it is only one.
     pub fn builds(self) -> Option<Layer> {
         match self {
             Self::LandFactory => Some(Layer::Land),

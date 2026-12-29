@@ -62,7 +62,7 @@ impl Faction {
     pub fn roster_or_fallback(self) -> Self {
         match self {
             Self::Bastion => Self::Bastion,
-            Self::Brood => Self::Bastion,
+            Self::Brood => Self::Brood,
             Self::Lattice => Self::Lattice,
         }
     }
@@ -287,7 +287,7 @@ mod tests {
             }
             let structure_type = f
                 .structures()
-                .find(|t| t.def().kind.builds() == Some(unit_type.def().layer))
+                .find(|t| t.def().kind.makes(unit_type.def().layer))
                 .unwrap();
             for (k, d) in [(80.0, 80.0), (-80.0, 80.0), (80.0, -80.0), (-80.0, -80.0)]
                 .into_iter()
@@ -346,8 +346,11 @@ mod tests {
             sim.tick();
         }
         // Until the mechanics count for themselves, stand in for them.
+        // Four fusions remove 16 units, which were spawned first.
         sim.lattice.uses[0] = 3;
         sim.brood.uses[1] = 4;
+        sim.brood.merged[1] = 16;
+        sim.stats.spawned += 16;
         sim.bastion.uses[2] = 5;
         let bytes = sim.save(&SaveInfo::default());
         let (mut back, _) = Sim::load(&bytes, None).expect("the save loads");
