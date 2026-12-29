@@ -43,12 +43,12 @@ const LAND_LINES: [[U; 6]; 3] = [
         U::LATTICE_MEDIUM_TANK,
     ],
     [
-        U::LATTICE_HEAVY_TANK,
+        U::LATTICE_HEAVY_GUN,
         U::LATTICE_HEAVY_TANK,
         U::LATTICE_HEAVY_GUN,
         U::LATTICE_HEAVY_TANK,
         U::LATTICE_HEAVY_AA_CARRIER,
-        U::LATTICE_HEAVY_TANK,
+        U::LATTICE_HEAVY_GUN,
     ],
 ];
 const AIR_LINES: [[U; 3]; 3] = [
@@ -80,7 +80,7 @@ const FIGHTERS: (usize, usize) = (30, 2);
 const FLAK: (usize, usize) = (20, 1);
 /// From this many units on, T1 factories build no more army: the rest of
 /// the unit cap is for better units.
-const T1_UNITS: u32 = 1_400;
+const T1_UNITS: u32 = 300;
 /// Units queued per factory.
 const QUEUE: usize = 2;
 const MAX_OUTRIDERS: usize = 3;

@@ -107,11 +107,11 @@ const HEAVY_GUN: Weapon = Weapon {
     ..weapon("heavy gun", WeaponKind::Ballistic, Targets::LAND)
 };
 const HEAVY_AA_GUN: Weapon = Weapon {
-    range: 380.0,
-    reload: 1.0,
-    damage: 60.0,
+    range: 400.0,
+    reload: 2.0,
+    damage: 130.0,
     damage_radius: 8.0,
-    speed: 400.0,
+    speed: 600.0,
     spread: 0.02,
     ..weapon("heavy AA gun", WeaponKind::Direct, Targets::AIR)
 };
@@ -326,7 +326,7 @@ pub(super) const TYPES: &[UnitType] = &[
         energy: 1_600.0,
         build_time: 34.0,
         weapons: &[HEAVY_AA_GUN],
-        vision: 400.0,
+        vision: 420.0,
         ..unit("heavy anti-air carrier", 3, Layer::Land)
     },
     // Air superiority with guns alone; cannot hit ground units.

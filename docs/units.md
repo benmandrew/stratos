@@ -149,7 +149,7 @@ The rules for rail, riding, assembly lines, and the railway gun are in [factions
 | Rail engineer | 3 | 1,300 | 6 | 400 | 3,900 | 45 | none |
 | Heavy tank | 3 | 4,100 | 7 | 400 | 3,800 | 55 | breech cannon: direct, 210 m, 300 (blast radius 3), 1.6 s |
 | Heavy field gun | 3 | 1,100 | 5 | 180 | 1,750 | 45 | heavy gun: ballistic, 150–950 m, 315 (blast radius 30), 8 s |
-| Heavy anti-air carrier | 3 | 2,000 | 7 | 165 | 1,600 | 34 | heavy AA gun: direct, air only, 380 m, 60 (blast radius 8), 1 s |
+| Heavy anti-air carrier | 3 | 2,000 | 7 | 165 | 1,600 | 34 | heavy AA gun: direct, air only, 400 m, 130 (blast radius 8), 2 s |
 | Heavy fighter | 3 | 1,450 | 130 | 160 | 3,200 | 32 | heavy fighter guns: direct, air only, 180 m, 40, 0.5 s |
 | Railway gun | 4 | 60,000 | 15 | 20,000 | 200,000 | 600 | rail cannon: slug, 3,000 m, 60,000 to all within 12 m of its line, 20 s |
 
@@ -172,4 +172,4 @@ All Lattice aircraft are fixed-wing. The fighters and the spotter plane turn at 
 | Signal mast T1 / T2 / T3 | 60 / 190 / 700 | 500 / 2,300 / 11,000 | 15 / 40 / 120 | 280 / 800 / 1,600 | radar 1,400 / 2,800 / 5,600 m, upkeep 10 / 45 / 180 energy/s |
 | Railway gun site (T3) | 20,000 | 200,000 | 3,600 | 20,000 | becomes a railway gun; stands within 60 m of own track |
 
-Vision radius in metres. Units: rail engineers 160 / 180 / 200, outrider 420, line tank 175, field gun 160, anti-air carrier 250, spotter plane 650, fighter 280, medium tank 215, level bomber 400, heavy tank 250, heavy field gun 200, heavy anti-air carrier 400, heavy fighter 350, railway gun 400. Structures: rail hub 180, rail junction 60, extractors 120 / 140 / 160, boilers 120 / 150 / 180, storage 100, factories 200, gun posts 205 / 265, anti-air posts 290 / 450, signal masts 200 / 250 / 300.
+Vision radius in metres. Units: rail engineers 160 / 180 / 200, outrider 420, line tank 175, field gun 160, anti-air carrier 250, spotter plane 650, fighter 280, medium tank 215, level bomber 400, heavy tank 250, heavy field gun 200, heavy anti-air carrier 420, heavy fighter 350, railway gun 400. Structures: rail hub 180, rail junction 60, extractors 120 / 140 / 160, boilers 120 / 150 / 180, storage 100, factories 200, gun posts 205 / 265, anti-air posts 290 / 450, signal masts 200 / 250 / 300.

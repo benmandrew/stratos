@@ -149,9 +149,9 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ### Provisional rules: AI
 
-- Each factory keeps to one type, chosen by its place among the factories, so its runs are long.
+- Each factory keeps to one type, chosen by its place among the factories, so its runs are long. Half of the T3 land factories build heavy field guns, a third heavy tanks, and a sixth heavy anti-air carriers. T1 factories stop building combat units once the player has 300 units.
 - The network grows to the deposits nearest to it, then in a chain of hubs towards the enemy, one every 1,400 m from 5 minutes in. From 8 minutes in, engineers close loops where two places are close but far apart by rail. Extractors and hubs that have been cut off are joined up again first.
 - It leaves 30 m clear round each structure of its base, where there is room, and round each turret at a hub or junction, so that every unit its factories build can walk out. A hub goes without a turret that has no room. Before, up to a quarter of a Lattice army stood walled in by its own base.
 - Turrets stand at the hubs nearest the enemy and at the junctions where most track meets.
-- The army is led as Bastion's is, and rides wherever that is quicker. The AI limits its fighters and anti-air carriers by the number of enemy aircraft it sees, and stops T1 production near the unit cap.
+- The army is led as Bastion's is, and rides wherever that is quicker. The AI limits its fighters and anti-air carriers by the number of enemy aircraft it sees.
 - It builds a railway gun from 20 minutes in, once it can afford one, and moves it to the track nearest the objective, but no nearer to the objective than 1,200 m.
