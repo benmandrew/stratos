@@ -84,7 +84,7 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## Next
 
-M12 is in progress; see its wave plan. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
+M14 to M18 add the factions; M12 has one open item, the length of AI matches. Review the Provisional design calls in `docs/game-design.md` with the user at any point.
 
 ## M10: Line of fire
 
@@ -156,6 +156,39 @@ Aircraft fly with momentum, at about 2.5 times their old speeds, and turn on rad
 - [x] Client: aircraft bank into turns and pitch with climbs and acceleration; engine trails.
 - [x] Combat: hover aircraft are led linearly; AA weapons checked against the faster aircraft.
 - [x] Tests, benchmarks before and after, AI match lengths, docs.
+
+## M14: Factions and experimentals, foundations
+
+Design in `docs/factions.md`. Models, textures and icons for new types are placeholders that reuse existing ones: the user restyles the factions in another session.
+
+- [ ] A faction per player in the match setup, state hash, saves, replays, views and AI snapshot; type tables, build menus and command checks by faction; `--factions` in the client, `ai_match` and `balance`.
+- [ ] Tier 4 units, built from a site by co-building engineers.
+- [ ] Siege walker, with a personal shield, used by the AI.
+- [ ] 8-player matches on seeds 1 to 4 (20 km, 120 minutes) measured again. Before: winners at 94 and 107 minutes on seeds 1 and 2, none on 3 and 4, where two capped armies stand off.
+
+## M15: Bastion power grid
+
+- [ ] Focus command, surplus split, bonuses, interface and AI use.
+
+## M16: Brood
+
+- [ ] Roster, nests, drones and economy.
+- [ ] Fusing, auto-fuse and wreck eating.
+- [ ] Colossus.
+- [ ] AI and interface.
+
+## M17: Lattice
+
+- [ ] Roster, hubs, junctions, links and automatic routes; extractors pay only while linked.
+- [ ] Riding, and assembly lines.
+- [ ] Railway gun.
+- [ ] AI and interface.
+
+## M18: Faction balance
+
+- [ ] Sweeps over the six pairings, then tuning towards 45 to 55%.
+- [ ] Tick and frame benchmarks with all three factions.
+- [ ] Review of the whole.
 
 ## Log
 

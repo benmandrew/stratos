@@ -23,3 +23,5 @@ Each milestone in `PLAN.md` ends with comprehensive tests, a review, signed comm
 
 @docs/architecture.md
 @docs/game-design.md
+
+The rules of the three factions are in `docs/factions.md`; read it before work on a faction.

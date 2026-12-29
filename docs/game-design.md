@@ -27,12 +27,14 @@ The user makes the game-design decisions recorded here.
 - **Resources.** Mass and energy, as in Supreme Commander. Mass extractors sit on fixed deposits; energy generators go anywhere.
 - **Intel.** Three levels per player: vision, radar and nothing. Radar shows an unidentified blip until vision identifies the unit. The strategic view draws own units, identified enemies and radar blips with different icons.
 - **Win condition.** Each player has a commander unit, a strong builder and fighter. A player whose commander dies loses.
-- **Factions.** One.
+- **Factions.** Three, with distinct macro play: Bastion, the industrial fortress the game started with; Brood, self-replicating machines that spread nests and fuse units into higher tiers; and Lattice, a logistics empire of rail lines and assembly lines. Counters are soft: Lattice over Bastion, Brood over Lattice, Bastion over Brood, each aiming at 45 to 55% wins. [factions.md](factions.md) holds the rules.
+- **New factions' tiers.** Brood units reach higher tiers by fusing in the field, in place of factory tiers. Lattice keeps factory tiers.
+- **Experimental units.** A fourth tier of very large units at about 20,000 mass, one per faction: Bastion's siege walker, Brood's colossus and Lattice's railway gun. Engineers build them in the open; the colossus is fused.
 - **Storage.** Storage structures raise each player's mass and energy caps. There are no mass fabricators and no adjacency bonuses.
 - **Radar targeting.** Artillery and missiles can fire at radar blips, with extra spread. Direct-fire units need vision.
 - **Unit roster.** T1 keeps roles that stay useful late in a match: scouts, fast raiders, cheap anti-air and engineers. The unit cap counts every unit as 1, whatever its tier.
 - **Match length.** A typical 8-player match on a 20 km map lasts about 45 minutes. Build times, costs and economy growth are tuned to this.
-- **Roster size.** 4 to 5 land units and 2 to 3 air units per tier, so 18 to 24 units in all.
+- **Roster size.** 4 to 5 land units and 2 to 3 air units per tier, so 18 to 24 units in all, for Bastion. Brood and Lattice have about 12 units each, plus an experimental.
 - **Tier efficiency.** Higher tiers give more combat value per unit of mass: about 1.3× for T2 and 1.7× for T3, relative to T1. Each upgrade then pays back its cost, and the unit cap pushes late armies upward. T1 stays useful through its roles.
 - **T1 roster.** Land: engineer, scout, light tank, light artillery, mobile anti-air. Air: air scout, interceptor, light bomber. The commander is unique per player and outside the roster. Names are placeholders.
 - **T2 roster.** Land: engineer, main battle tank, mobile missile launcher, mobile flak. Air: gunship, transport.
@@ -65,7 +67,7 @@ The user makes the game-design decisions recorded here.
 
 ## Provisional
 
-Design calls Claude made while the user was away, for review.
+Design calls Claude made while the user was away, for review. Those on the factions are in [factions.md](factions.md), under "Provisional rules".
 
 - **No friendly fire.** Direct hits pass through friendly units, and area damage hits enemy units only, with one exception: a crashing aircraft's blast hurts units of every side (see Crash damage and Crash blast).
 - **Wreck value.** A wreck holds 80% of the unit's mass cost.
@@ -126,8 +128,7 @@ Design calls Claude made while the user was away, for review.
 
 ## Future work
 
-- Experimental units: a fourth tier of very large units built by engineers.
 - Naval, hover and amphibious units.
-- More factions.
+- A mobile rail hub, the Railhead, as Lattice's second experimental.
 - Nukes and anti-nuke defences.
 - More AI personalities.

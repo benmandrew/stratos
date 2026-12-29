@@ -1,0 +1,98 @@
+# Factions
+
+The factions, their matchups and their experimentals were agreed with the user. The numbers and the rules under each "Provisional rules" heading are Claude's design calls, for review. Names are placeholders.
+
+## Overview
+
+| | Bastion | Brood | Lattice |
+|---|---|---|---|
+| Theme | Industrial fortress | Self-replicating machines | Automated logistics empire |
+| Base | A few dense fortresses | Scattered nests | A network across the map |
+| Main decision | Where surplus energy goes | When to fuse | What to mass-produce, and where to lay track |
+| Army | Tough, slow, mostly T3 | Expendable, always changing | Large batches of the same unit |
+| Weakness | Slow to move, can be gone around | Area damage and early turrets | Its lines can be cut |
+| Experimental | Siege walker | Colossus | Railway gun |
+
+## Matchups
+
+The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `cargo run --release -p ai --example balance` measures this, and no test asserts it.
+
+- **Lattice over Bastion.** Lattice out-produces a fortress and moves attacks between fronts by rail. Bastion answers with long-range guns aimed at hubs.
+- **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
+- **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
+
+## Common rules
+
+- Each player has one faction for the whole match, chosen at the start. Every player can see every other player's faction.
+- The factions share roles, such as engineers, scouts and anti-air, with separate stats. Shields and long-range artillery structures are Bastion's alone.
+- All factions keep mass and energy, wrecks, intel, commanders and the unit cap.
+
+### Provisional rules: experimentals
+
+- Experimentals are tier 4, cost about 20,000 mass and 200,000 energy, and count as one unit toward the cap.
+- T3 engineers build Bastion's and Lattice's experimentals in the open, from a site that several engineers can work on. The site can be seen, attacked and cancelled like a structure's. When it is complete, the unit stands in its place.
+- An experimental cannot board a transport. Its wreck holds 80% of its mass, as others do.
+
+## Bastion
+
+The faction the game started with. It keeps its roster, factory tiers, shared queues, shields and long-range guns.
+
+### Provisional rules: power grid
+
+- The player sets the grid's *focus*: balanced, factories, shields or guns. The change takes effect at once.
+- *Surplus energy* is the income that would overflow a full store. The grid spends only surplus, so it can never stall the economy.
+- Surplus sent to factories raises their build rate by up to 50%, and they use mass at the higher rate. Sent to shields, it raises regeneration by up to 3×. Sent to guns, it shortens the reload of turrets and long-range artillery by up to a third.
+- The share of the full bonus is the surplus divided by the demand of everything in focus. Balanced splits the surplus evenly between the three.
+
+### Provisional rules: siege walker
+
+- Health 100,000, speed 4 m/s, footprint radius 18 m. A personal shield of 20,000 regenerates 100/s, and absorbs shots as a generator's bubble does.
+- Two siege cannons reach 400 m with a blast. Anti-air flak covers it to 250 m.
+
+## Brood
+
+### Provisional rules: economy
+
+- Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
+- A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 1.5 mass/s, if no other finished nest of the player stands within 150 m, so a wide base earns more than a dense one.
+- Brood extractors upgrade once, to T2. Its generators reach T2.
+- Every Brood combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m at 2 mass/s for its owner. It never leaves its path to do so.
+
+### Provisional rules: fusing
+
+- Four units of one type fuse into one of the next type in its line. Fusing costs nothing but time: the units gather, then take 5 s, during which they cannot fire and can be hit.
+- The fused unit holds the sum of the four units' mass, and its combat value follows the tier table: about 1.3× per mass at T2 and 1.7× at T3. Its health starts at the mean health share of the four.
+- A player orders a selection to fuse, or sets a nest group to *auto-fuse*, which fuses its units at the rally point up to a chosen tier.
+- Fusing frees unit-cap slots: 4 become 1.
+
+### Provisional rules: colossus
+
+- Fused from 12 T3 land units of any type, in 20 s. Health 120,000, speed 6 m/s, footprint radius 18 m, with heavy claws (a short-range blast) and a spine volley against land and air.
+- On death it splits into 16 T1 raiders and leaves a wreck with the rest of its mass.
+
+## Lattice
+
+### Provisional rules: rail
+
+- A *hub* is a structure. The commander's start gives each Lattice player one free hub.
+- Track is a graph of hubs, junctions and extractors. A *junction* is a small, cheap structure, and a link joins two rail structures at most 200 m apart over ground that land units can cross. Track itself cannot be hit; destroying a junction cuts its links.
+- Placing an extractor or hub also places the junctions of the shortest valid route to the nearest linked rail structure, as engineer jobs. The player can place further junctions by hand, and every pair in reach links by itself, which makes loops.
+- An extractor pays only while a path of finished links joins it to a finished hub.
+- Links are recomputed when rail structures change, never every tick.
+
+### Provisional rules: riding
+
+- Land units ordered to a point far enough away that rail is quicker walk to the nearest hub, ride to the hub nearest the point, and walk on. They ride at 50 m/s. A key orders a plain march instead.
+- Each hub sends off at most 8 units a second. Riders are off the map, as a transport's passengers are.
+- If the track ahead is cut, riders take another route if one exists, else get off at the last rail structure they passed. Riders whose track is destroyed under them lose nothing but the ride.
+
+### Provisional rules: assembly lines
+
+- Each factory builds each successive unit of the same type 5% faster, up to twice its normal rate, with mass and energy drained at the higher rate. Building another type, or standing idle for 30 s, resets it.
+- Lattice factories upgrade through T1 to T3 as Bastion's do.
+
+### Provisional rules: railway gun
+
+- It moves only along its owner's finished links, at 15 m/s, and stops where they end. Health 60,000, footprint radius 16 m.
+- It takes 5 s to deploy before it fires and 5 s to pack before it moves. It fires a slug every 20 s to 3,000 m, in a straight line that needs a clear line of fire. The slug deals 5,000 damage to every enemy on its line, until terrain or a shield stops it.
+- If its track is destroyed under it, it cannot move until the track is rebuilt, but it can fire.
