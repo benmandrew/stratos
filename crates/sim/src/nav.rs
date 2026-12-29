@@ -350,6 +350,9 @@ pub struct NavGrid {
     sectors: Vec<[SectorClass; CLASSES]>,
     /// Portals per class, per edge.
     portals: [Vec<Vec<Portal>>; CLASSES],
+    /// Per class and edge, the pairs of regions its portals join, on the
+    /// edge's `a` and `b` sides, sorted and without repeats.
+    links: [Vec<Vec<[u8; 2]>>; CLASSES],
 }
 
 impl NavGrid {
@@ -366,6 +369,7 @@ impl NavGrid {
             srows: 0,
             sectors: Vec::new(),
             portals: Default::default(),
+            links: Default::default(),
         }
     }
 
@@ -410,6 +414,7 @@ impl NavGrid {
             srows: rows.div_ceil(SECTOR),
             sectors: Vec::new(),
             portals: Default::default(),
+            links: Default::default(),
         };
         for &fp in footprints {
             nav.mark_structure(fp, true);
@@ -434,6 +439,10 @@ impl NavGrid {
             .map(|s| std::array::from_fn(|c| self.build_sector_class(s, c as u8 + 1)))
             .collect();
         for c in 0..CLASSES {
+            self.links[c] = (0..edges)
+                .into_par_iter()
+                .map(|e| self.compute_links(e, c))
+                .collect();
             self.compute_components(c);
         }
     }
@@ -977,8 +986,26 @@ impl NavGrid {
         })
     }
 
+    /// The pairs of regions that the portals of edge `e` join.
+    fn compute_links(&self, e: u32, c: usize) -> Vec<[u8; 2]> {
+        let edge = self.edge(e);
+        let region_on = |s: u32, p: &Portal, a_side: bool| {
+            let (x, y) = edge.cell(p.mid(), a_side);
+            let r = self.sector_rect(s);
+            let local = ((y - r.y0) * SECTOR + (x - r.x0)) as usize;
+            self.sectors[s as usize][c].region(local)
+        };
+        let mut links: Vec<_> = (self.portals[c][e as usize].iter())
+            .map(|p| [region_on(edge.a, p, true), region_on(edge.b, p, false)])
+            .collect();
+        links.sort_unstable();
+        links.dedup();
+        links
+    }
+
     /// Labels every (sector, region) with a map-wide component, for
-    /// class `c + 1`.
+    /// class `c + 1`. The labels depend only on each sector's count of
+    /// regions and on `links`.
     /// Each component takes the lowest index among its members, so labels
     /// do not depend on the order of unions.
     fn compute_components(&mut self, c: usize) {
@@ -997,17 +1024,11 @@ impl NavGrid {
             }
             x
         }
-        for (e, portals) in self.portals[c].iter().enumerate() {
+        for (e, links) in self.links[c].iter().enumerate() {
             let edge = self.edge(e as u32);
-            for p in portals {
-                let region_on = |s: u32, a_side: bool| {
-                    let (x, y) = edge.cell(p.mid(), a_side);
-                    let r = self.sector_rect(s);
-                    let local = ((y - r.y0) * SECTOR + (x - r.x0)) as usize;
-                    base[s as usize] + u32::from(self.sectors[s as usize][c].region(local))
-                };
-                let ra = find(&mut parent, region_on(edge.a, true));
-                let rb = find(&mut parent, region_on(edge.b, false));
+            for &[a, b] in links {
+                let ra = find(&mut parent, base[edge.a as usize] + u32::from(a));
+                let rb = find(&mut parent, base[edge.b as usize] + u32::from(b));
                 if ra != rb {
                     let (lo, hi) = (ra.min(rb), ra.max(rb));
                     parent[hi as usize] = lo;
@@ -1091,7 +1112,8 @@ impl NavGrid {
     /// The second half of [`Self::refresh`]: finds the portals of the
     /// `touched` sectors (sorted, without repeats) again, then rebuilds the
     /// regions and distances of each sector and class whose cells or edge
-    /// portals changed, and the map-wide components of those classes.
+    /// portals changed, and the map-wide components of the classes whose
+    /// regions join differently.
     pub(crate) fn rebuild_sectors(&mut self, touched: &[u32]) {
         if touched.is_empty() {
             return;
@@ -1135,13 +1157,27 @@ impl NavGrid {
             .par_iter()
             .map(|&(c, s)| self.build_sector_class(s, c as u8 + 1))
             .collect();
-        for (&(c, s), sc) in rebuild.iter().zip(fresh) {
-            self.sectors[s as usize][c] = sc;
+        let mut relabel = [false; CLASSES];
+        for (&(c, s), mut sc) in rebuild.iter().zip(fresh) {
+            let old = &mut self.sectors[s as usize][c];
+            relabel[c] |= sc.region_count != old.region_count;
+            sc.components = std::mem::take(&mut old.components);
+            *old = sc;
         }
-        for c in 0..CLASSES {
-            if rebuild.iter().any(|r| r.0 == c) {
-                self.compute_components(c);
+        let mut edges: Vec<(usize, u32)> = (rebuild.iter())
+            .flat_map(|&(c, s)| self.sector_edges(s).map(move |(e, _)| (c, e)))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for (c, e) in edges {
+            let links = self.compute_links(e, c);
+            if self.links[c][e as usize] != links {
+                self.links[c][e as usize] = links;
+                relabel[c] = true;
             }
+        }
+        for c in (0..CLASSES).filter(|&c| relabel[c]) {
+            self.compute_components(c);
         }
     }
 
@@ -1855,6 +1891,49 @@ mod tests {
         nav.mark_structure(fp, false);
         nav.refresh(&[fp]);
         assert_eq!(nav.clearance, nav.full_clearance());
+    }
+
+    #[test]
+    fn random_refreshes_match_full_rebuilds() {
+        // Walls that open and close as structures come and go, so regions
+        // split, join and swap neighbours.
+        for seed in 0..3 {
+            let mut nav = flat(100);
+            for y in 0..100 {
+                for x in [20, 45, 70] {
+                    if y % 25 != seed as u32 {
+                        nav.flags[(y * 100 + x) as usize] = cell_flags::TERRAIN;
+                    }
+                }
+            }
+            nav.rebuild_all();
+            let mut standing: Vec<Footprint> = Vec::new();
+            for k in 0..30 {
+                let r = |s: u64, n: u64| (rand_u64(seed, k, s, 0) % n) as u32;
+                let fp = if !standing.is_empty() && r(0, 5) < 2 {
+                    let fp = standing.swap_remove(r(1, standing.len() as u64) as usize);
+                    nav.mark_structure(fp, false);
+                    fp
+                } else {
+                    let (w, h) = [(3, 3), (1, 30), (30, 1), (6, 2)][r(2, 4) as usize];
+                    let (x0, y0) = (r(3, 100 - w), r(4, 100 - h));
+                    let (w, h) = (w as u32, h as u32);
+                    let fp = Footprint { x0, y0, w, h };
+                    if standing.iter().any(|o| {
+                        x0 < o.x0 + o.w && o.x0 < x0 + w && y0 < o.y0 + o.h && o.y0 < y0 + h
+                    }) {
+                        continue;
+                    }
+                    standing.push(fp);
+                    nav.mark_structure(fp, true);
+                    fp
+                };
+                nav.refresh(&[fp]);
+                let mut fresh = nav.clone();
+                fresh.rebuild_all();
+                assert!(nav == fresh, "seed {seed}, change {k}");
+            }
+        }
     }
 
     #[test]
