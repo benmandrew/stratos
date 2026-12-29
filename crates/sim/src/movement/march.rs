@@ -139,7 +139,7 @@ pub(super) struct Station {
 
 /// Which row of the block a unit type stands in: 0 for direct fire, then
 /// anti-air, then long range, and last the unarmed.
-fn rank(t: &UnitType) -> u8 {
+pub(super) fn rank(t: &UnitType) -> u8 {
     let ground = |w: &&crate::unit_types::Weapon| w.targets.hits(Layer::Land);
     let front = |w: &crate::unit_types::Weapon| {
         w.range <= FRONT_RANGE_M
@@ -331,9 +331,16 @@ impl Sim {
     /// Phase 2, after the members' routes: a route for each anchor that
     /// needs one, shared with the members where it can be.
     pub(crate) fn plan_marches(&mut self) {
+        let due =
+            |g: &Group| (g.march.as_ref()).is_some_and(|m| m.lead.has(move_flags::NEED_ROUTE));
+        if !self.groups.list.iter().any(due) {
+            return;
+        }
+        let crowds = self.crowds();
         let nav = &self.nav;
         let mut ended = Vec::new();
         for g in &mut self.groups.list {
+            let crowd = crowds.on_way(g);
             let Some(march) = &mut g.march else {
                 continue;
             };
@@ -351,7 +358,7 @@ impl Sim {
                     class: march.class,
                     sector,
                     region,
-                    path: nav.find_path(march.anchor, g.goal, march.class),
+                    path: nav.find_path_in_crowd(march.anchor, g.goal, march.class, &crowd),
                 });
                 g.routes.len() - 1
             });

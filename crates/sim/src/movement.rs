@@ -22,13 +22,15 @@ use rayon::prelude::*;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
-use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, SNAP_RADIUS};
+use crate::nav::{FlowField, FlowKey, FlowSample, FlowTarget, NavGrid, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
 use crate::structures::Structures;
 use crate::unit_types::{Layer, UnitType, UnitTypeId};
-use crate::units::{Combat, Fight, MoveState, NO_GROUP, NO_ROUTE, Order, Units, move_flags};
+use crate::units::{
+    Combat, EntityId, Fight, MoveState, NO_GROUP, NO_ROUTE, Order, Target, Units, move_flags,
+};
 
 /// Gap between neighbouring formation slots, beyond the footprints.
 pub const LAND_GAP_M: f32 = 4.0;
@@ -81,6 +83,17 @@ const STUCK_GIVE_UP: u16 = 150 * STUCK_UP;
 /// holds more than [`FLOW_CACHE_SOFT_CAP`].
 const FLOW_CACHE_KEEP_TICKS: u32 = 300;
 const FLOW_CACHE_SOFT_CAP: usize = 4_096;
+
+/// How fast a land unit's hull turns to the way it goes, and to its target
+/// in a fight, in radians per second. It moves the way it steers at once.
+const HULL_TURN: f32 = 5.0;
+const FIGHT_TURN: f32 = 1.2;
+/// A front-line unit in a fight drives forward at this speed for
+/// [`JOCKEY_TICKS`], stops for as long, drives back and stops again.
+const JOCKEY_SPEED: f32 = 2.0;
+const JOCKEY_TICKS: u32 = 15;
+/// Larger types stand still.
+const JOCKEY_RADIUS_M: f32 = 12.0;
 
 /// Rows per `rayon` task in per-unit passes.
 const MIN_LEN: usize = 256;
@@ -164,6 +177,29 @@ struct RouteReq {
     region: u8,
 }
 
+/// How many units are on their way over each sector edge.
+pub(crate) struct Crowds {
+    /// Units by (player, edge), sorted.
+    load: Vec<((u8, u32), u32)>,
+    /// Each group's members, sorted by group ID.
+    members: Vec<(u32, u32)>,
+}
+
+impl Crowds {
+    /// The units that group `g` would queue with at each edge, its own
+    /// members included.
+    pub(crate) fn on_way(&self, g: &Group) -> impl Fn(u32) -> u32 + '_ {
+        let owner = g.owner;
+        let own =
+            (self.members.binary_search_by_key(&g.id, |m| m.0)).map_or(0, |k| self.members[k].1);
+        move |edge| {
+            let others = (self.load.binary_search_by_key(&(owner, edge), |l| l.0))
+                .map_or(0, |k| self.load[k].1);
+            own + others
+        }
+    }
+}
+
 impl Sim {
     /// Phase 2: plans routes for land units that asked for one.
     pub(crate) fn plan_routes(&mut self) {
@@ -207,6 +243,7 @@ impl Sim {
                     .map(|k| k as u16)
             })
             .collect();
+        let crowds = self.crowds();
         let planned: Vec<Option<Route>> = uniq
             .par_iter()
             .zip(&existing)
@@ -220,7 +257,7 @@ impl Sim {
                     class: r.class,
                     sector: r.sector,
                     region: r.region,
-                    path: nav.find_path(start, g.goal, r.class),
+                    path: nav.find_path_in_crowd(start, g.goal, r.class, crowds.on_way(g)),
                 })
             })
             .collect();
@@ -273,6 +310,55 @@ impl Sim {
                 };
             }
         }
+    }
+
+    /// Counts each player's land units on the way over every sector edge,
+    /// for routes to go round the busy gaps.
+    pub(crate) fn crowds(&self) -> Crowds {
+        // Per group: its members, and per route those on it and the
+        // earliest step any of them is on.
+        let list = &self.groups.list;
+        let mut members = vec![0u32; list.len()];
+        let mut on: Vec<Vec<(u32, u16)>> = (list.iter())
+            .map(|g| vec![(0, u16::MAX); g.routes.len()])
+            .collect();
+        for m in &self.units.mv {
+            if m.group == NO_GROUP {
+                continue;
+            }
+            let Ok(k) = list.binary_search_by_key(&m.group, |g| g.id) else {
+                continue;
+            };
+            members[k] += 1;
+            if !m.has(move_flags::NEED_ROUTE | move_flags::WAITING)
+                && let Some(r) = on[k].get_mut(usize::from(m.route))
+            {
+                *r = (r.0 + 1, r.1.min(m.step));
+            }
+        }
+        let mut load: Vec<((u8, u32), u32)> = Vec::new();
+        for (g, on) in list.iter().zip(&on) {
+            for (r, &(units, step)) in g.routes.iter().zip(on) {
+                let Some(path) = r.path.as_ref().filter(|_| units > 0) else {
+                    continue;
+                };
+                for s in path.steps.iter().skip(usize::from(step)) {
+                    if let FlowTarget::Span { edge, .. } = s.target {
+                        load.push(((g.owner, edge), units));
+                    }
+                }
+            }
+        }
+        load.sort_unstable();
+        load.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 += b.1;
+            }
+            same
+        });
+        let members = list.iter().zip(members).map(|(g, n)| (g.id, n)).collect();
+        Crowds { load, members }
     }
 
     /// Phase 2: finds each land unit's route step and the flow field it
@@ -379,6 +465,7 @@ impl Sim {
     /// at the start of the tick and writes only its own row.
     pub(crate) fn move_units(&mut self) {
         let Units {
+            id,
             pos,
             prev_pos,
             heading,
@@ -410,6 +497,8 @@ impl Sim {
             prev_pos,
         );
         let ctx = MoveCtx {
+            tick: self.tick,
+            ids: id,
             owner,
             map: &self.heightmap,
             nav: &self.nav,
@@ -571,6 +660,8 @@ fn slide(nav: &NavGrid, from: Vec2, want: Vec2, class: u8) -> Vec2 {
 
 /// Shared, read-only inputs to the movement pass.
 struct MoveCtx<'a> {
+    tick: u32,
+    ids: &'a [EntityId],
     owner: &'a [u8],
     map: &'a Heightmap,
     nav: &'a NavGrid,
@@ -773,6 +864,38 @@ impl MoveCtx<'_> {
         }
     }
 
+    /// The way from `p` to what the unit's first armed weapon with a target
+    /// aims at.
+    fn aim(&self, i: usize, p: Vec2) -> Option<Vec2> {
+        let target = self.combat[i].weapons.iter().find_map(|w| w.target)?;
+        let at = match target {
+            Target::Unit(h) => self.prev[self.slots.resolve(h.index, h.generation)?].xy(),
+            Target::Structure(h) => {
+                self.structures.footprint[self.structures.dense_index(h)?].centre()
+            }
+        };
+        let d = at - p;
+        (d.length_squared() > 1.0).then_some(d)
+    }
+
+    /// The drive of a land unit that stands to fight: tanks and walkers
+    /// with guns on the front line shift to and fro along their hull
+    /// between shots, each in its own time. Guns that fire from afar, and
+    /// the largest types, stand still.
+    fn jockey(&self, i: usize, t: &UnitType, heading: f32) -> Vec2 {
+        if march::rank(t) != 0 || t.radius > JOCKEY_RADIUS_M {
+            return Vec2::ZERO;
+        }
+        let phase = (self.tick.wrapping_add(self.ids[i].0 as u32 * 37)) % (4 * JOCKEY_TICKS);
+        let way = match phase / JOCKEY_TICKS {
+            0 => 1.0,
+            2 => -1.0,
+            _ => return Vec2::ZERO,
+        };
+        let speed = JOCKEY_SPEED.min(t.max_speed * 0.5);
+        heading_vec(heading) * (way * speed * TICK_SECONDS)
+    }
+
     fn flow(&self, i: usize) -> Option<&FlowField> {
         let key = self.scratch.keys.get(i).copied().flatten()?;
         let k = self.scratch.uniq.binary_search(&key).ok()?;
@@ -849,7 +972,12 @@ impl MoveCtx<'_> {
             }
             v = drive + push;
         } else {
-            v = self.land_correction(i, p, t, Vec2::ZERO).0;
+            let drive = match holding {
+                true => self.jockey(i, t, *row.heading),
+                false => Vec2::ZERO,
+            };
+            let (push, drive) = self.land_correction(i, p, t, drive);
+            v = push + drive;
             if v.length_squared() < MIN_IDLE_STEP_M * MIN_IDLE_STEP_M {
                 v = Vec2::ZERO;
             }
@@ -867,8 +995,17 @@ impl MoveCtx<'_> {
 
         let moved = next - p;
         let moved_len = moved.length();
-        if moved_len > 1e-4 {
-            *row.heading = libm::atan2f(moved.y, moved.x);
+        // The hull turns towards the way it goes, and a unit that stands to
+        // fight turns to its target.
+        let face = if holding {
+            self.aim(i, p).map(|d| (d, FIGHT_TURN))
+        } else {
+            (moved_len > 1e-4).then_some((moved, HULL_TURN))
+        };
+        if let Some((d, rate)) = face {
+            let most = rate * TICK_SECONDS;
+            let off = wrap_angle(libm::atan2f(d.y, d.x) - *row.heading);
+            *row.heading = wrap_angle(*row.heading + off.clamp(-most, most));
         }
         let z = self.map.sample(next);
         *row.vel = (moved / TICK_SECONDS).extend((z - self.prev[i].z) / TICK_SECONDS);
