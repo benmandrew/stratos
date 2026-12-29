@@ -172,7 +172,7 @@ fn measure(
     let n = sorted.len();
     let report = format!(
         "frame bench (simulation {}): {n} frames, {} units, {} instances, {} lines, mean {:.2} ms ({:.0} fps), median {:.2} ms, \
-         p95 {:.2} ms, worst {:.2} ms",
+         p10 {:.2} ms, p95 {:.2} ms, worst {:.2} ms",
         if bench.live { "running" } else { "paused" },
         frame.units.len(),
         batches.instance_count(),
@@ -180,6 +180,8 @@ fn measure(
         ms(total / n as u32),
         n as f64 / total.as_secs_f64(),
         ms(sorted[n / 2]),
+        // The frames that other programs did not hold up.
+        ms(sorted[n / 10]),
         ms(sorted[(n * 95 / 100).min(n - 1)]),
         ms(sorted[n - 1]),
     );

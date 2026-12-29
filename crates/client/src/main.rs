@@ -47,6 +47,7 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::time::TimeUpdateStrategy;
 use bevy::window::{ExitCondition, WindowCloseRequested, WindowResolution};
 use bevy::winit::WinitPlugin;
 use sim::{
@@ -281,7 +282,8 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST]
                      alert round the centre of the view, for screenshots.
   --screenshot PATH  Render offscreen, with no window, and save the view to
                      PATH as a PNG a few frames after start, then exit.
-                     Works while the display is locked or asleep.
+                     Works while the display is locked or asleep. The clock
+                     runs at 60 frames a second whatever the machine's load.
   --headless N       Run the demo or skirmish to tick N without a window,
                      printing statistics every 300 ticks.
   --record PATH      Record the match to PATH. By default a window records
@@ -1296,6 +1298,11 @@ fn main() -> AppExit {
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
     } else if options.screenshot.is_some() {
         app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )));
+        // A frame lasts the same however long it took, so the same
+        // options give the same picture.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
             1.0 / 60.0,
         )));
     }
