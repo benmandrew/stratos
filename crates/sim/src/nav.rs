@@ -1383,31 +1383,90 @@ fn dijkstra(mask: &[bool; SECTOR_LEN], seeds: &[u16], cost: &mut [u32; SECTOR_LE
     dijkstra_seeded(mask, &seeds, cost);
 }
 
+/// Costs the bucket queue holds at once: more than the dearest step.
+const BUCKETS: usize = 16;
+const _: () = assert!(BUCKETS.is_power_of_two() && BUCKETS > DIAG as usize && SECTOR == 32);
+
 /// Dijkstra from seeds that each start with their own cost.
+///
+/// A row of the sector is one 32-bit word, so a whole row of the frontier
+/// steps at once. Steps cost 10 or 14, so every cell waiting in the queue
+/// costs less than 16 more than the cells in hand, and 16 buckets indexed
+/// by cost modulo 16 replace a heap.
 fn dijkstra_seeded(mask: &[bool; SECTOR_LEN], seeds: &[(u16, u32)], cost: &mut [u32; SECTOR_LEN]) {
+    const ROWS: usize = SECTOR as usize;
     cost.fill(INF);
-    let mut open = BinaryHeap::new();
-    for &(s, start) in seeds {
-        let s = usize::from(s);
-        if s < SECTOR_LEN && mask[s] && start < cost[s] {
-            cost[s] = start;
-            open.push(Reverse((start, s as u16)));
-        }
+    // Passable cells, with a blocked row above and below the sector.
+    let mut open = [0u32; ROWS + 2];
+    for (row, cells) in open[1..].iter_mut().zip(mask.as_chunks::<ROWS>().0) {
+        *row = (cells.iter().rev()).fold(0, |bits, &m| bits << 1 | u32::from(m));
     }
-    while let Some(Reverse((c, i))) = open.pop() {
-        let i = usize::from(i);
-        if c > cost[i] {
-            continue;
+    // Cells whose cost is final, padded like `open`.
+    let mut done = [0u32; ROWS + 2];
+    // Each bucket's cells, its rows that hold any, and the buckets that do.
+    let mut queue = [[0u32; ROWS]; BUCKETS];
+    let mut rows = [0u32; BUCKETS];
+    let mut waiting = 0u16;
+
+    let mut seeds: Vec<(u32, usize)> = (seeds.iter())
+        .map(|&(s, start)| (start, usize::from(s)))
+        .filter(|&(start, s)| s < SECTOR_LEN && mask[s] && start != INF)
+        .collect();
+    seeds.sort_unstable();
+    let mut seeds = seeds.into_iter().peekable();
+    let mut c = 0u32;
+    loop {
+        // The next cost at which a cell waits or a seed starts.
+        let queued =
+            (waiting != 0).then(|| c + waiting.rotate_right(c % BUCKETS as u32).trailing_zeros());
+        let seeded = seeds.peek().map(|s| s.0);
+        c = match (queued, seeded) {
+            (Some(q), Some(s)) => q.min(s),
+            (Some(q), None) => q,
+            (None, Some(s)) => s,
+            (None, None) => break,
+        };
+        let b = c as usize % BUCKETS;
+        while let Some((_, s)) = seeds.next_if(|s| s.0 == c) {
+            if c < cost[s] {
+                cost[s] = c;
+                queue[b][s / ROWS] |= 1 << (s % ROWS);
+                rows[b] |= 1 << (s / ROWS);
+            }
         }
-        let (x, y) = ((i as u32 % SECTOR) as i32, (i as u32 / SECTOR) as i32);
-        for &(dx, dy) in &DIR_STEPS {
-            let Some(n) = step_local(mask, x, y, dx, dy) else {
-                continue;
+        waiting &= !(1 << b);
+        // No step costs a multiple of 16, so none adds to this bucket.
+        let mut left = std::mem::take(&mut rows[b]);
+        while left != 0 {
+            let y = left.trailing_zeros() as usize;
+            left &= left - 1;
+            // Cells reached more cheaply since they were queued are done.
+            let from = std::mem::take(&mut queue[b][y]) & !done[y + 1];
+            done[y + 1] |= from;
+            let here = open[y + 1];
+            let mut reach = |row: usize, cells: u32, step: u32| {
+                let mut cells = cells & !done[row];
+                let nc = c + step;
+                let nb = nc as usize % BUCKETS;
+                while cells != 0 {
+                    let x = cells.trailing_zeros();
+                    cells &= cells - 1;
+                    let n = (row - 1) * ROWS + x as usize;
+                    if nc < cost[n] {
+                        cost[n] = nc;
+                        queue[nb][row - 1] |= 1 << x;
+                        rows[nb] |= 1 << (row - 1);
+                        waiting |= 1 << nb;
+                    }
+                }
             };
-            let nc = c + if dx != 0 && dy != 0 { DIAG } else { ORTHO };
-            if nc < cost[n] {
-                cost[n] = nc;
-                open.push(Reverse((nc, n as u16)));
+            reach(y + 1, (from << 1 | from >> 1) & here, ORTHO);
+            for row in [y, y + 2] {
+                let beside = from & open[row];
+                reach(row, beside, ORTHO);
+                // Both cells beside a diagonal step must be passable.
+                let across = (beside << 1 | beside >> 1) & here & open[row];
+                reach(row, across, DIAG);
             }
         }
     }
@@ -1447,6 +1506,58 @@ type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<U32Hasher>>;
 mod tests {
     use super::*;
     use crate::rng::rand_u64;
+
+    /// The search with a heap, cell by cell: the reference for the real one.
+    fn dijkstra_by_heap(
+        mask: &[bool; SECTOR_LEN],
+        seeds: &[(u16, u32)],
+        cost: &mut [u32; SECTOR_LEN],
+    ) {
+        cost.fill(INF);
+        let mut open = BinaryHeap::new();
+        for &(s, start) in seeds {
+            let s = usize::from(s);
+            if s < SECTOR_LEN && mask[s] && start < cost[s] {
+                cost[s] = start;
+                open.push(Reverse((start, s as u16)));
+            }
+        }
+        while let Some(Reverse((c, i))) = open.pop() {
+            let i = usize::from(i);
+            if c > cost[i] {
+                continue;
+            }
+            let (x, y) = ((i as u32 % SECTOR) as i32, (i as u32 / SECTOR) as i32);
+            for &(dx, dy) in &DIR_STEPS {
+                let Some(n) = step_local(mask, x, y, dx, dy) else {
+                    continue;
+                };
+                let nc = c + if dx != 0 && dy != 0 { DIAG } else { ORTHO };
+                if nc < cost[n] {
+                    cost[n] = nc;
+                    open.push(Reverse((nc, n as u16)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sector_search_matches_the_heap() {
+        for case in 0..2_000u64 {
+            let r = |k: u64, n: u64| rand_u64(case, k as u32, 7, 0) % n;
+            let blocked = [0, 5, 20, 40, 60][case as usize % 5];
+            let mask: [bool; SECTOR_LEN] = std::array::from_fn(|i| r(i as u64, 100) >= blocked);
+            // Seeds may be blocked, repeated, out of range or far apart.
+            let spread = [1, 12, 400, 100_000][case as usize / 5 % 4];
+            let seeds: Vec<(u16, u32)> = (0..1 + r(5_000, 32))
+                .map(|k| (r(6_000 + k, 1_030) as u16, r(7_000 + k, spread) as u32))
+                .collect();
+            let (mut want, mut got) = ([0; SECTOR_LEN], [0; SECTOR_LEN]);
+            dijkstra_by_heap(&mask, &seeds, &mut want);
+            dijkstra_seeded(&mask, &seeds, &mut got);
+            assert_eq!(want, got, "case {case}");
+        }
+    }
 
     /// A flat map of `n × n` cells.
     fn flat(n: u32) -> NavGrid {
