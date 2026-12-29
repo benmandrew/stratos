@@ -13,6 +13,7 @@
 
 pub(crate) mod flight;
 pub(crate) mod march;
+pub(crate) mod trace;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -48,6 +49,9 @@ const PUSHER: f32 = 0.1;
 /// A moving land unit closes at most this share of the gap to a
 /// neighbour per tick, so two units coming head on do not overlap.
 const CLOSE: f32 = 0.4;
+/// A marching unit nearer than this share of its step to where it steers
+/// waits for its block. Friends treat it as one that stands still.
+const WAIT_SHARE: f32 = 0.25;
 /// How far a moving unit drives into a still friend's footprint to push
 /// it aside.
 const PUSH_DEPTH_M: f32 = 1.0;
@@ -584,10 +588,19 @@ impl Sim {
             slots,
             ..
         } = &mut self.units;
+        let (stations, at) = (&self.scratch.stations, &*prev_pos);
         (&*target, &*order, &*combat)
             .into_par_iter()
+            .enumerate()
             .with_min_len(MIN_LEN)
-            .map(|(t, o, c)| t.is_some() && !holds(c, t, o))
+            .map(|(i, (t, o, c))| {
+                t.is_some()
+                    && !holds(c, t, o)
+                    && !stations[i].is_some_and(|s| {
+                        let near = WAIT_SHARE * s.speed * TICK_SECONDS;
+                        s.at.is_some_and(|a| (a - at[i].xy()).length_squared() < near * near)
+                    })
+            })
             .collect_into_vec(&mut self.scratch.moving);
         self.scratch.vel0.clone_from(vel);
         air_pace(
@@ -939,8 +952,9 @@ impl MoveCtx<'_> {
         let n = d / dist;
         if dist < min {
             let away = if role == Role::Yield {
-                // The mover heads roughly for its slot.
-                let to = self.dest[j] - self.prev[j].xy();
+                // The mover heads for its station, or roughly for its slot.
+                let at = self.scratch.stations[j].and_then(|s| s.at);
+                let to = at.unwrap_or(self.dest[j]) - self.prev[j].xy();
                 let len = to.length();
                 if len > 1e-3 {
                     yield_dir(n, to / len, i < j)
@@ -953,12 +967,22 @@ impl MoveCtx<'_> {
             c.push += away * (share * (min - dist));
         }
         // Close a share of the gap to a neighbour that may come the other
-        // way, or all of it and [`PUSH_DEPTH_M`] more to a friend that
-        // steps aside.
+        // way, and what a friend adds to it by driving on, or all of it and
+        // [`PUSH_DEPTH_M`] more to a friend that steps aside.
         let into = -c.drive.dot(n);
         let allowed = match role {
             Role::Push => dist - touch + PUSH_DEPTH_M,
-            Role::Even | Role::Yield => (dist - touch) * CLOSE,
+            Role::Even | Role::Yield => {
+                // In a marching block, a friend that drives on leaves room
+                // behind it. Elsewhere friends may stop at any time.
+                let marches = self.scratch.stations[i].is_some();
+                let away = if marches && c.owner == g.owner[e] {
+                    -self.scratch.vel0[j].xy().dot(n) * TICK_SECONDS
+                } else {
+                    0.0
+                };
+                (dist - touch) * CLOSE + away.max(0.0)
+            }
         }
         .max(0.0);
         if into > allowed {
@@ -1128,6 +1152,12 @@ impl MoveCtx<'_> {
             m.stuck = m.stuck.saturating_add(STUCK_UP);
         } else {
             m.stuck = m.stuck.saturating_sub(1);
+        }
+        // A member in the ranks may be hemmed in for long, but the block
+        // carries it along, or leaves it behind to follow the route.
+        let in_ranks = self.scratch.stations[i].is_some_and(|s| s.at.is_some());
+        if in_ranks {
+            m.stuck = m.stuck.min(STUCK_GIVE_UP - 1);
         }
         if m.stuck >= STUCK_GIVE_UP || (m.stuck >= STUCK_REPLAN && dist < STUCK_NEAR_M) {
             let wait = self.waits(row.mv);

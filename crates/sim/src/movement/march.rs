@@ -129,7 +129,7 @@ impl March {
     /// The station of a member of group `g` whose slot at the goal is
     /// `dest`, with its offset to the side scaled by `squeeze`. It is on
     /// the map, so that a block can march along the edge.
-    fn station(&self, map: &Heightmap, g: &Group, dest: Vec2, squeeze: f32) -> Vec2 {
+    pub(super) fn station(&self, map: &Heightmap, g: &Group, dest: Vec2, squeeze: f32) -> Vec2 {
         let from = heading_vec(g.heading);
         let to = heading_vec(self.heading);
         let off = dest - g.goal;

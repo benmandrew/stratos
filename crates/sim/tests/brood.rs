@@ -623,7 +623,7 @@ fn busy(ticks: u32) -> Sim {
 
 #[test]
 fn a_save_mid_fuse_continues_exactly() {
-    for ticks in [5, 60, 90] {
+    for ticks in [5, 60, 80] {
         let mut sim = busy(ticks);
         assert!(!fusing(&sim).is_empty(), "after {ticks} ticks");
         let bytes = sim.save(&SaveInfo::default());

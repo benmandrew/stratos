@@ -3,10 +3,12 @@
 
 use sim::nav::cell_flags;
 use sim::units::NO_GROUP;
-use sim::{EntityId, Layer, Order, Sim, TICK_SECONDS, Vec2};
+use sim::{EntityId, Hold, Layer, Order, Sim, TICK_SECONDS, Vec2};
 
 /// Ticks between samples.
 pub const PERIOD: u32 = 50;
+/// Ticks between looks at which units fight. It divides [`PERIOD`].
+const FIGHT_PERIOD: u32 = 10;
 /// A unit with somewhere to go is stuck if it covered less than this share
 /// of the ground its group's pace allows since the last sample.
 const STUCK_SHARE: f32 = 0.3;
@@ -22,16 +24,32 @@ const MARCH_M: f32 = 400.0;
 /// friend near, is stranded: it gave up its order on the way.
 const STRANDED_M: f32 = 600.0;
 
+/// What holds up a stuck unit, and how a report names it.
+pub const HOLDS: [(Hold, &str); 7] = [
+    (Hold::NoRoute, "no route"),
+    (Hold::Idle, "idle friend"),
+    (Hold::Fighting, "fighting friend"),
+    (Hold::Waiting, "waiting friend"),
+    (Hold::Moving, "moving friend"),
+    (Hold::Enemy, "enemy"),
+    (Hold::Free, "nothing near"),
+];
+
 /// Totals over samples of armed land units.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marches {
     /// Units with somewhere to go that are not holding to fight.
     pub moving: u64,
-    /// Those stuck, by what is near: steep ground, a structure, or
-    /// neither, which leaves the crowd.
+    /// Those that made little way because they fought since the last
+    /// sample, or wait at their place in a marching block. They are not
+    /// stuck.
+    pub fought: u64,
+    pub in_place: u64,
+    /// Those stuck near steep ground, or a structure.
     pub stuck_terrain: u64,
     pub stuck_structure: u64,
-    pub stuck_crowd: u64,
+    /// Those stuck elsewhere, by [`Hold`], in the order of [`HOLDS`].
+    pub stuck: [u64; HOLDS.len()],
     /// Units on an attack-move with some way to go.
     pub marching: u64,
     /// Those with hardly a friend near.
@@ -48,6 +66,8 @@ pub struct Observer {
     /// Where each unit with somewhere to go stood at the last sample, by
     /// ID.
     last: Vec<(EntityId, Vec2)>,
+    /// Units seen in a fight since the last sample, sorted at the sample.
+    fought: Vec<EntityId>,
 }
 
 impl Marches {
@@ -55,7 +75,9 @@ impl Marches {
         self.moving += o.moving;
         self.stuck_terrain += o.stuck_terrain;
         self.stuck_structure += o.stuck_structure;
-        self.stuck_crowd += o.stuck_crowd;
+        self.fought += o.fought;
+        self.in_place += o.in_place;
+        (self.stuck.iter_mut().zip(o.stuck)).for_each(|(a, b)| *a += b);
         self.marching += o.marching;
         self.alone += o.alone;
         self.idle += o.idle;
@@ -66,10 +88,17 @@ impl Marches {
 impl Observer {
     /// Samples the match, on every [`PERIOD`]th tick.
     pub fn observe(&mut self, sim: &Sim) {
-        if !sim.current_tick().is_multiple_of(PERIOD) {
+        if !sim.current_tick().is_multiple_of(FIGHT_PERIOD) {
             return;
         }
         let u = sim.units();
+        let fights = (0..u.len()).filter(|&i| u.combat()[i].engaged);
+        self.fought.extend(fights.map(|i| u.ids()[i]));
+        if !sim.current_tick().is_multiple_of(PERIOD) {
+            return;
+        }
+        let mut fought = std::mem::take(&mut self.fought);
+        fought.sort_unstable();
         let nav = sim.nav();
         let mut land: Vec<(u8, Vec2)> = Vec::new();
         let mut marching: Vec<(u8, Vec2)> = Vec::new();
@@ -111,6 +140,15 @@ impl Observer {
             if (at - last[k].1).length() >= STUCK_SHARE * full || (goal - at).length() < MARCH_M {
                 continue;
             }
+            if fought.binary_search(&u.ids()[i]).is_ok() {
+                self.total.fought += 1;
+                continue;
+            }
+            let hold = sim.held_by(i);
+            if hold == Some(Hold::InPlace) {
+                self.total.in_place += 1;
+                continue;
+            }
             let (x, y) = nav.cell_xy(at);
             let mut near = 0;
             for dy in -NEAR_CELLS..=NEAR_CELLS {
@@ -125,8 +163,8 @@ impl Observer {
                 self.total.stuck_terrain += 1;
             } else if near & cell_flags::STRUCTURE != 0 {
                 self.total.stuck_structure += 1;
-            } else {
-                self.total.stuck_crowd += 1;
+            } else if let Some(k) = HOLDS.iter().position(|h| Some(h.0) == hold) {
+                self.total.stuck[k] += 1;
             }
         }
         land.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)));
@@ -155,17 +193,23 @@ impl Observer {
 impl std::fmt::Display for Marches {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let share = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
+        let stuck = self.stuck_terrain + self.stuck_structure + self.stuck.iter().sum::<u64>();
         write!(
             f,
-            "stuck {:.2}% of moving land units (terrain {:.2}%, structures {:.2}%, crowd {:.2}%); \
-             alone {:.1}% of marching ones; stranded {:.2}% of idle ones",
-            share(
-                self.stuck_terrain + self.stuck_structure + self.stuck_crowd,
-                self.moving
-            ),
+            "stuck {:.2}% of moving land units (terrain {:.2}%, structures {:.2}%",
+            share(stuck, self.moving),
             share(self.stuck_terrain, self.moving),
             share(self.stuck_structure, self.moving),
-            share(self.stuck_crowd, self.moving),
+        )?;
+        for (n, (_, name)) in self.stuck.into_iter().zip(HOLDS) {
+            write!(f, ", {name} {:.2}%", share(n, self.moving))?;
+        }
+        write!(
+            f,
+            "); not stuck but slow: in place {:.2}%, fought {:.2}%; \
+             alone {:.1}% of marching ones; stranded {:.2}% of idle ones",
+            share(self.in_place, self.moving),
+            share(self.fought, self.moving),
             share(self.alone, self.marching),
             share(self.stranded, self.idle),
         )

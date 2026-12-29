@@ -68,6 +68,7 @@ pub use lattice::{RailNode, RailView};
 pub use map::{MapInfo, generate_skirmish_map};
 pub use math::{Vec2, Vec3};
 pub use movement::march::March;
+pub use movement::trace::Hold;
 pub use movement::{AIR_GAP_M, LAND_GAP_M, Overlap};
 pub use nav::NavGrid;
 pub use projectiles::{Projectiles, WeaponRef, WeaponSource};

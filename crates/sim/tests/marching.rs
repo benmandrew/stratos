@@ -177,16 +177,43 @@ fn a_strung_out_block_keeps_most_of_its_pace() {
     assert!(waited);
 }
 
+/// Tanks that start behind the guns get past those that wait at their
+/// places, so the block forms up and marches at full pace.
+#[test]
+fn the_front_gets_past_friends_that_wait() {
+    let mut f = Field::new();
+    for k in 0..150 {
+        let pos = Vec2::new(
+            1000.0 - (k / 12) as f32 * 14.0,
+            1920.0 + (k % 12) as f32 * 14.0,
+        );
+        let unit_type = if k < 50 { GUN } else { TANK };
+        f.cmd(0, CommandKind::DebugSpawn { pos, unit_type });
+    }
+    f.tick();
+    let u = f.sim.units();
+    let units = (0..u.len()).map(|i| u.handle_at(i)).collect();
+    f.attack_move(units, Vec2::new(3600.0, 2000.0));
+    f.run_until(2_000, |f| f.march().is_some_and(|m| m.pace > 0.95));
+    let u = f.sim.units();
+    let placed = (0..u.len()).filter(|&i| f.sim.in_place(i)).count();
+    assert!(placed >= 100, "{placed} of 150 in place");
+    f.run_until(6_000, Field::idle);
+    let all = [f.of(TANK), f.of(GUN)].concat();
+    assert!(all.iter().all(|p| p.x > 3300.0), "all got there");
+}
+
 #[test]
 fn a_block_passes_a_gap_and_forms_up_again() {
     let mut f = Field::new();
-    // A wall across the map with a gap 60 m wide.
-    for y in [985.0, 3015.0] {
+    // A wall across the map with a gap 60 m wide, in pieces, since a
+    // structure is at most 320 m long.
+    for k in (0..=200).filter(|k| !(99..=101).contains(k)) {
         f.cmd(
             1,
             CommandKind::DebugPlaceStructure {
-                pos: Vec2::new(2000.0, y),
-                size: Vec2::new(20.0, 1970.0),
+                pos: Vec2::new(2000.0, k as f32 * 20.0),
+                size: Vec2::new(20.0, 20.0),
             },
         );
     }

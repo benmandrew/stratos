@@ -16,8 +16,8 @@ The code is written, reviewed, and unit tested, and the maps are done. The march
 
 ### Tuning
 
-- [ ] **Marches.** `cargo run --release -p ai --example balance -- sweep --seeds 1-8 --minutes 40 --factions bastion`, then the same with `brood`. After the march tuning, 14.3% of Bastion's marching units and 9.5% of Brood's are alone, against targets of 14.2% and 19.0%. The stuck share is 2.37% and 1.86%, all of it in crowds, against 0.08 to 0.21% on the old maps, and has not been brought down.
-- [x] **Massed attacks.** `balance -- scenarios`. A massed wave against a base trades 1.04, against a target of 0.96, and one strung out trades 0.41.
+- [ ] **Marches.** `cargo run --release -p ai --example balance -- sweep --seeds 1-8 --minutes 40 --factions bastion`, then the same with `brood`. After the march tuning, 14.5% of Bastion's marching units and 8.9% of Brood's are alone, against targets of 14.2% and 19.0%. Of the 2.37% and 1.86% once called stuck, about 90% were waiting at their place in the block; 0.19% and 0.18% were held up. Waiting members now give way to friends and ranks keep up with each other, which leaves 0.14% and 0.11%, against 0.08 to 0.21% on the old maps.
+- [x] **Massed attacks.** `balance -- scenarios`. A massed wave against a base trades 1.04, against a target of 0.96, and one strung out trades 0.53.
 - [ ] **AI thresholds.** The strength ratios for an assault and a withdrawal are in `crates/ai/src/brain/judge.rs`, and the flank and artillery timings in `brain/assault.rs`. Other values for the ratios and the assault times changed the share of decided matches by at most 3 points over 96 matches, so they stay. Still to check: that withdrawals save units, and that flanks arrive with the main group.
 - [ ] **Narrow gaps.** Check that large armies use more than one gap. The cost of a crowd counts the queue at sector edges only, so two gaps in the middle of one sector look alike.
 - [ ] **Effects.** Look at track marks, dust, smoke columns, burning wrecks, recoil, and debris in the battle scene and on slopes, and measure the frame with `client dev bench 300 --scene battle`, before and after.
