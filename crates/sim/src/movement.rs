@@ -12,6 +12,7 @@
 //! [`flight`].
 
 pub(crate) mod flight;
+pub(crate) mod march;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -58,6 +59,9 @@ const AIR_SEPARATION_WEIGHT: f32 = 0.1;
 const FINAL_APPROACH_M: f32 = 150.0;
 /// A land unit within this of its slot has arrived.
 const ARRIVE_M: f32 = 0.25;
+
+/// A marching unit nearer than this to its station is never stuck.
+const ON_STATION_M: f32 = 10.0;
 
 /// A tick counts as stuck when a unit with an order moves less than this
 /// fraction of the step it wanted along its way.
@@ -128,6 +132,11 @@ pub struct Scratch {
     /// For each air group with members on the move, sorted by group ID:
     /// the centre of its slowest members, which faster aircraft escort.
     pace: Vec<(u32, Vec2)>,
+    /// How each member of a marching group moves this tick, by row.
+    stations: Vec<Option<march::Station>>,
+    /// The flow key of each marching group's anchor that follows a flow
+    /// field, sorted by group ID.
+    leads: Vec<(u32, FlowKey)>,
 }
 
 /// How deeply units of one layer overlap, for checks and benchmarks. For
@@ -269,10 +278,12 @@ impl Sim {
     /// Phase 2: finds each land unit's route step and the flow field it
     /// needs, then fills the cache with the missing fields.
     pub(crate) fn prepare_flow(&mut self) {
+        self.march_flow();
         let nav = &self.nav;
         let groups = &self.groups;
         let u = &mut self.units;
         let (pos, target, dest, types) = (&u.pos, &u.target, &u.dest, &u.unit_type);
+        let (order, combat) = (&u.order, &u.combat);
         let scratch = &mut self.scratch;
         u.mv.par_iter_mut()
             .enumerate()
@@ -280,14 +291,25 @@ impl Sim {
             .map(|(i, m)| {
                 let t = types[i].def();
                 if t.layer != Layer::Land || target[i].is_none() {
-                    return None;
+                    return (None, None);
                 }
-                step_for(nav, groups, pos[i].xy(), dest[i], t.clearance, m)
+                let p = pos[i].xy();
+                if let Some(g) = groups.get(m.group)
+                    && let Some(march) = &g.march
+                {
+                    if holds(&combat[i], &target[i], &order[i]) {
+                        return (None, None);
+                    }
+                    let (key, s) = march::member_step(nav, groups, g, march, p, dest[i], t, m);
+                    return (key, Some(s));
+                }
+                (step_for(nav, groups, p, dest[i], t.clearance, m), None)
             })
-            .collect_into_vec(&mut scratch.keys);
+            .unzip_into_vecs(&mut scratch.keys, &mut scratch.stations);
 
         scratch.uniq.clear();
         scratch.uniq.extend(scratch.keys.iter().flatten());
+        scratch.uniq.extend(scratch.leads.iter().map(|l| l.1));
         scratch.uniq.sort_unstable();
         scratch.uniq.dedup();
         let cache = &mut self.flow_cache;
@@ -516,6 +538,37 @@ fn step_for(
     Some(nav.step_key(&path.steps, k, class))
 }
 
+/// Whether a land unit may step from `a` to `b`: `b`'s cell is open to
+/// it, and a diagonal step between cells does not cut a blocked corner.
+fn can_step(nav: &NavGrid, a: Vec2, b: Vec2, class: u8) -> bool {
+    let (ax, ay) = nav.cell_xy(a);
+    let (bx, by) = nav.cell_xy(b);
+    let open = |x: u32, y: u32| nav.passable(y * nav.cols() + x, class);
+    open(bx, by) && (ax == bx || ay == by || (open(bx, ay) && open(ax, by)))
+}
+
+/// The furthest of `want`, or its x-only or y-only part, that the unit
+/// can step to; otherwise it stays put.
+fn slide(nav: &NavGrid, from: Vec2, want: Vec2, class: u8) -> Vec2 {
+    if can_step(nav, from, want, class) {
+        return want;
+    }
+    let along_x = Vec2::new(want.x, from.y);
+    let along_y = Vec2::new(from.x, want.y);
+    let (first, second) = if (want.x - from.x).abs() >= (want.y - from.y).abs() {
+        (along_x, along_y)
+    } else {
+        (along_y, along_x)
+    };
+    if can_step(nav, from, first, class) {
+        first
+    } else if can_step(nav, from, second, class) {
+        second
+    } else {
+        from
+    }
+}
+
 /// Shared, read-only inputs to the movement pass.
 struct MoveCtx<'a> {
     owner: &'a [u8],
@@ -726,37 +779,6 @@ impl MoveCtx<'_> {
         Some(&self.scratch.fields[k])
     }
 
-    /// Whether a land unit may step from `a` to `b`: `b`'s cell is open to
-    /// it, and a diagonal step between cells does not cut a blocked corner.
-    fn can_step(&self, a: Vec2, b: Vec2, class: u8) -> bool {
-        let nav = self.nav;
-        let (ax, ay) = nav.cell_xy(a);
-        let (bx, by) = nav.cell_xy(b);
-        let open = |x: u32, y: u32| nav.passable(y * nav.cols() + x, class);
-        open(bx, by) && (ax == bx || ay == by || (open(bx, ay) && open(ax, by)))
-    }
-
-    /// The furthest of `want`, or its x-only or y-only part, that the unit
-    /// can step to; otherwise it stays put.
-    fn slide(&self, from: Vec2, want: Vec2, class: u8) -> Vec2 {
-        if self.can_step(from, want, class) {
-            return want;
-        }
-        let along_x = Vec2::new(want.x, from.y);
-        let along_y = Vec2::new(from.x, want.y);
-        let (first, second) = if (want.x - from.x).abs() >= (want.y - from.y).abs() {
-            (along_x, along_y)
-        } else {
-            (along_y, along_x)
-        };
-        if self.can_step(from, first, class) {
-            first
-        } else if self.can_step(from, second, class) {
-            second
-        } else {
-            from
-        }
-    }
     fn move_land(&self, mut row: Row) {
         let i = row.i;
         let t = self.types[i].def();
@@ -768,9 +790,16 @@ impl MoveCtx<'_> {
         let mut exact = None;
         let mut wanted = 0.0;
         let mut dist = 0.0;
+        // Whether the unit has nearly caught up with its station, where
+        // standing still is not being stuck.
+        let mut on_station = false;
         let mut ahead = Vec2::ZERO;
         if row.target.is_some() && !holding {
-            let speed = self.group(row.mv).map_or(t.max_speed, |g| g.speed);
+            let station = self.scratch.stations[i];
+            let speed = match station {
+                Some(s) => s.speed,
+                None => self.group(row.mv).map_or(t.max_speed, |g| g.speed),
+            };
             let to_dest = self.dest[i] - p;
             dist = to_dest.length();
             let straight = if dist > 1e-6 {
@@ -800,9 +829,22 @@ impl MoveCtx<'_> {
             };
             let step = speed * TICK_SECONDS;
             wanted = step.min(dist);
+            let mut dir = dir;
+            if let Some(at) = station.and_then(|s| s.at) {
+                let to = at - p;
+                let gap = to.length();
+                dir = if gap > 1e-3 { to / gap } else { Vec2::ZERO };
+                wanted = step.min(gap);
+                on_station = gap < ON_STATION_M;
+            }
             ahead = dir;
             let (push, drive) = self.land_correction(i, p, t, dir * wanted);
-            if dir == straight && dist <= step && push == Vec2::ZERO && drive == dir * wanted {
+            if station.is_none()
+                && dir == straight
+                && dist <= step
+                && push == Vec2::ZERO
+                && drive == dir * wanted
+            {
                 exact = Some(self.dest[i]);
             }
             v = drive + push;
@@ -820,7 +862,7 @@ impl MoveCtx<'_> {
         let next = if want == p {
             p
         } else {
-            self.slide(p, want, t.clearance)
+            slide(self.nav, p, want, t.clearance)
         };
 
         let moved = next - p;
@@ -844,7 +886,7 @@ impl MoveCtx<'_> {
         // Progress counts only along the way: a unit jostled in a crowd
         // is stuck too.
         let before = m.stuck;
-        if moved.dot(ahead) < STUCK_FRACTION * wanted {
+        if !on_station && moved.dot(ahead) < STUCK_FRACTION * wanted {
             m.stuck = m.stuck.saturating_add(STUCK_UP);
         } else {
             m.stuck = m.stuck.saturating_sub(1);

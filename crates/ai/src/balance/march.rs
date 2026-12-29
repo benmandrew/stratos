@@ -8,7 +8,7 @@ use sim::{EntityId, Layer, Order, Sim, TICK_SECONDS, Vec2};
 /// Ticks between samples.
 pub const PERIOD: u32 = 50;
 /// A unit with somewhere to go is stuck if it covered less than this share
-/// of the ground its group's speed allows since the last sample.
+/// of the ground its group's pace allows since the last sample.
 const STUCK_SHARE: f32 = 0.3;
 /// Navigation cells round a stuck unit searched for its cause.
 const NEAR_CELLS: i32 = 3;
@@ -103,8 +103,10 @@ impl Observer {
             let Ok(k) = last.binary_search_by_key(&u.ids()[i], |e| e.0) else {
                 continue;
             };
-            let speed =
-                (sim.groups().get(u.move_states()[i].group)).map_or(d.max_speed, |g| g.speed);
+            // A block that waits for its tail holds its members back.
+            let speed = (sim.groups().get(u.move_states()[i].group)).map_or(d.max_speed, |g| {
+                g.speed * g.march.as_ref().map_or(1.0, |m| m.pace)
+            });
             let full = speed * PERIOD as f32 * TICK_SECONDS;
             if (at - last[k].1).length() >= STUCK_SHARE * full || (goal - at).length() < MARCH_M {
                 continue;

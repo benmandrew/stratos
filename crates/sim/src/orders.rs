@@ -279,7 +279,7 @@ impl Sim {
 
     /// The rows of the members of groups `ids`, which are sorted, one
     /// list per group, in row order.
-    fn members_of(&self, ids: &[u32]) -> Vec<(u32, Vec<usize>)> {
+    pub(crate) fn members_of(&self, ids: &[u32]) -> Vec<(u32, Vec<usize>)> {
         let mut rows: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
         for (i, m) in self.units.mv.iter().enumerate() {
             if m.group != NO_GROUP
@@ -650,6 +650,7 @@ impl Sim {
                 let travel = (travel * TICK_RATE_HZ as f32) as u32;
                 let id = self.order_group(layer, &members, from, Order::AttackMove, None);
                 if let Some(g) = self.groups.get_mut(id) {
+                    g.march = None;
                     g.reply = Some(Reply {
                         hit: Hit {
                             attacker,

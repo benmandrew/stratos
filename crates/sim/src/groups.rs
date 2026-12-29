@@ -13,6 +13,7 @@
 
 use crate::hash::StateHasher;
 use crate::math::Vec2;
+use crate::movement::march::March;
 use crate::nav::{FlowTarget, Path};
 use crate::unit_types::Layer;
 use crate::units::{Order, Target, UnitHandle, write_target};
@@ -155,6 +156,8 @@ pub struct Group {
     pub board: Option<Board>,
     /// Whether the members gather to fuse; see [`crate::brood`].
     pub fuse: bool,
+    /// The group's march in formation, while it has one.
+    pub march: Option<March>,
 }
 
 impl Group {
@@ -167,6 +170,12 @@ impl Group {
     /// for the next waypoint, or by what they guard.
     pub fn keeps_members(&self) -> bool {
         self.has_next() || self.guard.is_some() || self.board.is_some() || self.fuse
+    }
+
+    /// Whether the group guards, answers a shot, or waits to board or to
+    /// fuse, none of which it does as a marching block.
+    pub(crate) fn keeps_still(&self) -> bool {
+        self.guard.is_some() || self.reply.is_some() || self.board.is_some() || self.fuse
     }
 
     /// The waypoints still to come, from the current one, and then, for a
@@ -234,6 +243,7 @@ impl Groups {
             reply: None,
             board: None,
             fuse: false,
+            march: None,
         });
         id
     }
@@ -245,6 +255,9 @@ impl Groups {
         g.id = self.next_id;
         self.next_id += 1;
         let new = g.id;
+        if let Some(m) = &mut g.march {
+            m.lead.group = new;
+        }
         self.list.push(g);
         Some(new)
     }
@@ -283,6 +296,18 @@ impl Groups {
                 Some(Board::Rail) => h.write_u8(2),
             }
             h.write_u8(u8::from(g.fuse));
+            h.write_u8(u8::from(g.march.is_some()));
+            if let Some(m) = &g.march {
+                h.write_f32x2(m.anchor.x, m.anchor.y);
+                h.write_f32x2(m.heading, m.pace);
+                h.write_f32(m.half_width);
+                h.write_u8(m.class);
+                h.write_u8(u8::from(m.contact));
+                h.write_u32x2(
+                    u32::from(m.lead.route) | u32::from(m.lead.step) << 16,
+                    u32::from(m.lead.stuck) | u32::from(m.lead.flags) << 16,
+                );
+            }
             h.write_u64(g.routes.len() as u64);
             for r in &g.routes {
                 h.write_u8(r.class);

@@ -14,12 +14,13 @@ use crate::events::{Event, EventKind, EventQueue};
 use crate::faction::Factions;
 use crate::factories::{FactoryGroups, MAX_QUEUE};
 use crate::falls::{Fall, MIN_FALL_M};
-use crate::groups::{Groups, Waypoint, WaypointKind, formation};
+use crate::groups::{Group, Groups, Waypoint, WaypointKind, formation};
 use crate::hash::StateHasher;
 use crate::heightmap::{Heightmap, METRES_PER_UNIT};
 use crate::intel::{INTEL_PERIOD, Intel};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
+use crate::movement::march::block;
 use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, Scratch};
 use crate::nav::{CELL_M, NavGrid, SNAP_RADIUS};
 use crate::projectiles::{Projectiles, lifetime_ticks};
@@ -500,12 +501,14 @@ impl Sim {
         self.follow_attack_targets();
         self.plan_boarding();
         self.plan_routes();
+        self.plan_marches();
         timings.paths = lap();
         self.prepare_flow();
         timings.flow = lap();
         self.acquire_targets();
         timings.targeting = lap();
         self.move_units(); // Phase 3.
+        self.move_marches();
         crate::lattice::gun::drive(self);
         timings.movement = lap();
         self.fire_weapons(); // Phase 4.
@@ -1196,6 +1199,13 @@ impl Sim {
     /// among smaller land units stand in rows of their own in front, so
     /// that they do not spread out the rest.
     pub(crate) fn form(&mut self, group: u32, rows: &[usize], order: Order) {
+        self.lay_slots(group, rows, order);
+        self.begin_march(group, rows, order);
+    }
+
+    /// Lays the slots for [`form`](Self::form). Land units on an
+    /// attack-move take the block they march in.
+    pub(crate) fn lay_slots(&mut self, group: u32, rows: &[usize], order: Order) {
         let Some(g) = self.groups.get(group) else {
             return;
         };
@@ -1203,9 +1213,17 @@ impl Sim {
         let slots_of = |rows: &[usize], at: Vec2| {
             let (_, _, radius) = self.muster(rows);
             let u = &self.units;
+            let spacing = 2.0 * radius + gap(layer);
+            if layer == Layer::Land && order == Order::AttackMove {
+                let members: Vec<_> = rows
+                    .iter()
+                    .map(|&i| (u.pos[i].xy(), u.id[i].0, u.unit_type[i].def()))
+                    .collect();
+                return block(at, heading, spacing, &members);
+            }
             let members: Vec<(Vec2, u64)> =
                 rows.iter().map(|&i| (u.pos[i].xy(), u.id[i].0)).collect();
-            formation(at, heading, 2.0 * radius + gap(layer), &members)
+            formation(at, heading, spacing, &members)
         };
         let (giants, rest): (Vec<usize>, Vec<usize>) =
             (rows.iter()).partition(|&&i| self.units.unit_type[i].def().radius > GIANT_RADIUS_M);
@@ -1922,6 +1940,7 @@ impl Sim {
             });
             remaps.push(map);
         }
+        self.marches_replan(&remaps);
         let rects: Vec<(Vec2, Vec2)> = touched
             .iter()
             .map(|&t| {
@@ -2351,6 +2370,10 @@ impl Sim {
             .any(|&h| !alive(h))
         {
             return Err("a projectile homes on a dead target".into());
+        }
+        let lost = |g: &&Group| g.march.as_ref().is_some_and(|m| !m.is_sane(g, &self.nav));
+        if let Some(g) = self.groups.list.iter().find(lost) {
+            return Err(format!("group {} marches with {:?}", g.id, g.march));
         }
         if let Some(g) = self
             .groups

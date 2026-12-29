@@ -47,6 +47,7 @@ use crate::heightmap::Heightmap;
 use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
 use crate::map::{MapInfo, generate_skirmish_map};
 use crate::math::{Vec2, Vec3};
+use crate::movement::march::March;
 use crate::nav::{FlowTarget, MAX_CLEARANCE, NavGrid, Path, RouteStep};
 use crate::projectiles::{Projectiles, WeaponRef, WeaponSource};
 use crate::sim::{MAX_AREA_RADIUS_M, Sim, Stats};
@@ -66,7 +67,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 13;
+pub const SAVE_VERSION: u32 = 14;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -863,6 +864,13 @@ impl Sim {
     /// have made. Flow fields index sectors and cells by them.
     fn validate_routes(&self) -> Result<(), String> {
         for g in &self.groups.list {
+            if let Some(m) = &g.march
+                && (!m.anchor.is_finite()
+                    || self.heightmap.clamp(m.anchor) != m.anchor
+                    || !m.is_sane(g, &self.nav))
+            {
+                return Err(format!("group {} has an unusable march {m:?}", g.id));
+            }
             for r in &g.routes {
                 let ok = (1..=MAX_CLEARANCE).contains(&r.class)
                     && r.sector < self.nav.sector_count()
@@ -1106,6 +1114,16 @@ persist_struct!(Group {
     reply,
     board,
     fuse,
+    march,
+});
+persist_struct!(March {
+    anchor,
+    heading,
+    pace,
+    contact,
+    half_width,
+    class,
+    lead
 });
 persist_enum!(Board {
     0 => Transport { 0: a },
