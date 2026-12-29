@@ -579,7 +579,7 @@ mod tests {
         let raider = stats(UnitTypeId::RAIDER);
         assert!(raider.contains("4 fuse into 1 mauler"), "{raider}");
         let colossus = stats(UnitTypeId::COLOSSUS);
-        assert!(colossus.contains("12 x ravager or bombard"), "{colossus}");
+        assert!(colossus.contains("40 x ravager or bombard"), "{colossus}");
         assert!(!colossus.contains("build time"), "{colossus}");
         assert!(!stats(UnitTypeId::LIGHT_TANK).contains("fuse"));
         let nest = crate::ui::structure_stats(StructureTypeId::NEST);

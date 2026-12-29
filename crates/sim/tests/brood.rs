@@ -124,23 +124,22 @@ fn units_fuse_into_a_higher_tier() {
     assert_eq!(sim.economy().player(0).unwrap().units, owned - 6);
 
     // Two more tiers up the line, mixing T3 types for the last.
-    let maulers = spawn(
+    spawn(
         &mut sim,
         0,
         U::MAULER,
-        4 * 6 - 2,
+        4 * 20 - 2,
         FIELD + Vec2::new(0.0, 60.0),
     );
-    assert_eq!(maulers.len(), 22);
     let all = units(&sim, |t| t == U::MAULER);
     order(&mut sim, 0, [CommandKind::Fuse { units: all }]);
     run(&mut sim, secs(FUSE_SECS) + 400);
-    assert_eq!((count(&sim, U::MAULER), count(&sim, U::RAVAGER)), (0, 6));
-    spawn(&mut sim, 0, U::BOMBARD, 6, FIELD + Vec2::new(0.0, -80.0));
+    assert_eq!((count(&sim, U::MAULER), count(&sim, U::RAVAGER)), (0, 20));
+    spawn(&mut sim, 0, U::BOMBARD, 20, FIELD + Vec2::new(0.0, -80.0));
     let all = units(&sim, |t| t.def().tier == 3);
     assert_eq!(all.len(), COLOSSUS_COUNT);
     order(&mut sim, 0, [CommandKind::Fuse { units: all }]);
-    run(&mut sim, secs(COLOSSUS_SECS) + 500);
+    run(&mut sim, secs(COLOSSUS_SECS) + 1_300);
     assert_eq!(count(&sim, U::COLOSSUS), 1);
     assert_eq!(count(&sim, U::RAVAGER) + count(&sim, U::BOMBARD), 0);
 }
@@ -218,7 +217,11 @@ fn a_new_order_or_a_death_cancels_a_fusion() {
 fn fusing_units_hold_their_fire() {
     let shots = |fuse: bool| {
         let mut sim = flat();
-        let set = spawn(&mut sim, 0, U::RAVAGER, 4 * 3, FIELD);
+        let mut set = Vec::new();
+        for row in 0..COLOSSUS_COUNT / 8 {
+            let at = FIELD + Vec2::new(0.0, row as f32 * 20.0);
+            set.extend(spawn(&mut sim, 0, U::RAVAGER, 8, at));
+        }
         if fuse {
             order(&mut sim, 0, [CommandKind::Fuse { units: set }]);
             begin(&mut sim);
@@ -319,6 +322,57 @@ fn nests_fuse_at_the_rally_point_up_to_their_tier() {
     }
 }
 
+/// A nest set to colossi sees enough of the crowd at its rally point, and
+/// the set gathers although its formation is wide.
+#[test]
+fn nests_fuse_a_colossus_from_the_crowd_at_the_rally_point() {
+    let mut sim = flat();
+    let nest = nest(&mut sim, FIELD);
+    let rally = FIELD + Vec2::new(0.0, -300.0);
+    let structures = vec![nest];
+    let factories = vec![nest];
+    let kinds = [
+        CommandKind::SetRally {
+            structures,
+            pos: rally,
+        },
+        CommandKind::SetAutoFuse { factories, tier: 4 },
+    ];
+    // In formation spacing round the rally point, as units arrive there.
+    let side = 7;
+    for row in 0..6 {
+        let y = (row as f32 - 2.5) * 20.0;
+        let at = rally + Vec2::new(-60.0, y);
+        spawn(&mut sim, 0, U::RAVAGER, side, at);
+    }
+    order(&mut sim, 0, kinds);
+    run(&mut sim, secs(COLOSSUS_SECS) + 600);
+    assert_eq!((count(&sim, U::COLOSSUS), count(&sim, U::RAVAGER)), (1, 2));
+}
+
+/// A set round a cliff's corner still finds its way: only units with a
+/// clear line go without a route.
+#[test]
+fn a_set_parted_by_a_wall_gathers() {
+    let mut sim = flat();
+    let wall = CommandKind::DebugPlaceStructure {
+        pos: FIELD + Vec2::new(0.0, 0.0),
+        size: Vec2::new(40.0, 300.0),
+    };
+    order(&mut sim, 1, [wall]);
+    let mut set = spawn(&mut sim, 0, U::RAIDER, 2, FIELD + Vec2::new(-70.0, 0.0));
+    set.extend(spawn(
+        &mut sim,
+        0,
+        U::RAIDER,
+        2,
+        FIELD + Vec2::new(60.0, 0.0),
+    ));
+    order(&mut sim, 0, [CommandKind::Fuse { units: set }]);
+    run(&mut sim, secs(FUSE_SECS) + 500);
+    assert_eq!((count(&sim, U::RAIDER), count(&sim, U::MAULER)), (0, 1));
+}
+
 /// Only Brood fuses, whatever the units.
 #[test]
 fn other_factions_do_not_fuse() {
@@ -403,7 +457,7 @@ fn colossus_splits_when_it_dies() {
     for h in units(&sim, |t| t == U::RAIDER) {
         let i = u.dense_index(h).unwrap();
         assert_eq!(u.owners()[i], 0);
-        assert!((u.positions()[i].xy() - FIELD).length() < 40.0);
+        assert!((u.positions()[i].xy() - FIELD).length() < 50.0);
     }
     // The wreck has the rest of the usual share of its mass, less the first
     // bites that the raiders take.

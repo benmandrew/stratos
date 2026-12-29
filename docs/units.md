@@ -111,9 +111,9 @@ Brood's own types, from `crates/sim/src/unit_types/brood.rs` and `structure_type
 | Locust | 2 | 900 | 65 | 200 | 3,000 | 4 stingers | heavy strafing gun: direct, 120 m, 31, 0.5 s |
 | Ravager | 3 | 2,990 | 11 | 480 | 3,840 | 4 maulers | breaching gun: direct, 150 m, 205 (blast radius 3), 1 s |
 | Bombard | 3 | 2,080 | 8 | 480 | 3,840 | 4 lobbers | heavy mortar: ballistic, 100–650 m, 410 (blast radius 20), 5 s |
-| Colossus | 4 | 65,000 | 6 | 5,760 | 46,080 | 12 ravagers or bombards | claws: direct, 140 m, 1,300 (blast radius 14), 1 s; spine volley: homing, land and air, 300 m, 560 (blast radius 8), 1 s |
+| Colossus | 4 | 220,000 | 6 | 19,200 | 153,600 | 40 ravagers or bombards | claws: direct, 140 m, 8,600 (blast radius 14), 2 s; spine volley: homing, land and air, 300 m, 1,800 (blast radius 8), 1 s |
 
-Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70 and 75 m, and the stinger and locust at 45 and 50 m. The colossus leaves 16 raiders when it dies.
+Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70 and 75 m, and the stinger and locust at 45 and 50 m. The colossus leaves 40 raiders when it dies.
 
 | Structure | Mass | Energy | Work (s) | Health | Effect |
 |---|---|---|---|---|---|

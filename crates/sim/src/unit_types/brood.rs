@@ -144,11 +144,13 @@ const BOMBARD_MORTAR: Weapon = Weapon {
     spread: 0.02,
     ..weapon("heavy mortar", WeaponKind::Ballistic, Targets::LAND)
 };
-/// The colossus's claws: a blast on whatever comes close.
+/// The colossus's claws: a heavy blast on whatever comes close. Slow, as
+/// the siege walker's shells are, so that much of it is lost on small
+/// units.
 const COLOSSUS_CLAWS: Weapon = Weapon {
     range: 140.0,
-    reload: 1.0,
-    damage: 1_300.0,
+    reload: 2.0,
+    damage: 8_600.0,
     damage_radius: 14.0,
     speed: 220.0,
     spread: 0.01,
@@ -158,7 +160,7 @@ const COLOSSUS_CLAWS: Weapon = Weapon {
 const COLOSSUS_SPINES: Weapon = Weapon {
     range: 300.0,
     reload: 1.0,
-    damage: 560.0,
+    damage: 1_800.0,
     damage_radius: 8.0,
     speed: 330.0,
     spread: 0.03,
@@ -376,14 +378,14 @@ pub(super) const TYPES: &[UnitType] = &[
         fuses_into: Some(UnitTypeId::COLOSSUS),
         ..fused("bombard", 3, Layer::Land)
     },
-    // ---- The experimental, from twelve T3 land units ----
+    // ---- The experimental, from forty T3 land units ----
     UnitType {
         radius: 18.0,
         max_speed: 6.0,
         clearance: 3,
-        health: 65_000.0,
-        mass: 192.0 * T1_LAND,
-        energy: 46_080.0,
+        health: 220_000.0,
+        mass: 640.0 * T1_LAND,
+        energy: 153_600.0,
         build_time: 20.0,
         weapons: &[COLOSSUS_CLAWS, COLOSSUS_SPINES],
         vision: 260.0,

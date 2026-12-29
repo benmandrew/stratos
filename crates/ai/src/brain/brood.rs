@@ -89,9 +89,9 @@ const ENERGY_MARGIN: f32 = 30.0;
 /// the player has fewer than one for each this many ticks more.
 const COLOSSUS_TICK: u32 = 21_000;
 const COLOSSUS_TICKS: u32 = 3_000;
-/// T3 land units that must wait together: more than one set, so that the
-/// rest hold the rally point.
-const COLOSSUS_CROWD: usize = COLOSSUS_COUNT + 4;
+/// With at least this mass income, T3 units stay at the rally point until
+/// there are enough of them: waves would otherwise take them all.
+const COLOSSUS_INCOME: f32 = 60.0;
 /// Waiting units go for wrecks this close to the rally or staging point,
 /// one to each, and this many at most in one think.
 const FEED_RADIUS_M: f32 = 400.0;
@@ -356,7 +356,8 @@ impl Brain<'_> {
     }
 
     /// Late in the match, fuses the T3 land units nearest the rally point
-    /// into a colossus.
+    /// into a colossus, and keeps them out of the waves until there are
+    /// enough, unless the base is under threat.
     fn fuse_colossus(&mut self) {
         let Some(late) = self.tick.checked_sub(COLOSSUS_TICK) else {
             return;
@@ -373,16 +374,16 @@ impl Brain<'_> {
             .filter(|u| u.info.unit_type.def().fuses_into == Some(U::COLOSSUS) && self.waiting(u))
             .map(|u| ((u.info.pos.xy() - self.rally).length_squared(), u))
             .collect();
-        if waiting.len() < COLOSSUS_CROWD {
-            return;
-        }
         waiting.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.info.id.cmp(&b.1.info.id)));
-        let units: Vec<UnitHandle> = waiting[..COLOSSUS_COUNT]
-            .iter()
-            .map(|w| w.1.info.handle)
-            .collect();
-        self.mark_busy(&units);
-        self.push(CommandKind::Fuse { units });
+        waiting.truncate(COLOSSUS_COUNT);
+        let units: Vec<UnitHandle> = waiting.iter().map(|w| w.1.info.handle).collect();
+        let enough = units.len() == COLOSSUS_COUNT;
+        if enough || (self.s.economy.mass_income >= COLOSSUS_INCOME && self.threat().is_none()) {
+            self.mark_busy(&units);
+        }
+        if enough {
+            self.push(CommandKind::Fuse { units });
+        }
     }
 
     /// Fuses land units that wait at the rally point, but too far out in

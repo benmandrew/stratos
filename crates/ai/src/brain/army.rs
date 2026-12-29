@@ -221,7 +221,7 @@ impl Brain<'_> {
     /// The point to defend, if armed enemy land units are near the base:
     /// the one nearest the base. Aircraft are left to fighters and
     /// anti-air.
-    fn threat(&self) -> Option<Vec2> {
+    pub(super) fn threat(&self) -> Option<Vec2> {
         let base = self.base;
         self.s
             .enemy_units

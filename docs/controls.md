@@ -49,7 +49,7 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | Escape | Disarm Q, P, G, R, T, U or E; stop placing; hide the key help |
 | H | Stop the selected units, which ends their waypoints, patrol and guard. Selected finished structures halt their upgrade, or drop the unit their factory is building |
 | Delete, Backspace | Cancel the selected unfinished sites, with a refund; also a finished siege walker site that waits for a unit slot |
-| X | Brood: fuse the selected units, four of a type into one of the next tier, or 12 T3 land units into a colossus. Units left over are left alone. The Fuse button does the same |
+| X | Brood: fuse the selected units, four of a type into one of the next tier, or 40 T3 land units into a colossus. Units left over are left alone. The Fuse button does the same |
 | B | Bastion: step the power grid's focus through balanced, factories, shields, and guns, whatever is selected. A click on the grid button in the top bar does the same |
 
 The grid button shows the focus and the share of its full bonus reached in the last tick; balanced, it shows the shares of factories, shields, and guns. Its tooltip shows the surplus energy, how much of it the grid spends, and what each bonus gives.

@@ -457,6 +457,23 @@ pub fn standard() -> Vec<Scenario> {
             &only(U::SIEGE_WALKER, 1),
             &only(U::ASSAULT_WALKER, 33),
         ),
+        line(
+            "line-colossus",
+            "One colossus against the fortified line: what does it trade?",
+            only(U::COLOSSUS, 1),
+        ),
+        field(
+            "colossus-vs-t3",
+            "Does a colossus beat an equal mass of assault walkers in the field?",
+            &only(U::COLOSSUS, 1),
+            &only(U::ASSAULT_WALKER, 32),
+        ),
+        field(
+            "colossus-vs-its-parts",
+            "Does a colossus beat the ravagers it is fused from?",
+            &only(U::COLOSSUS, 1),
+            &only(U::RAVAGER, 40),
+        ),
     ]
 }
 

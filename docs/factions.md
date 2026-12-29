@@ -37,7 +37,7 @@ First measurement of Lattice against Bastion, over seeds 1 to 8 on a 10 km map w
 
 ### Provisional rules: experimentals
 
-- Experimentals are tier 4, cost about 20,000 mass and 200,000 energy (Brood's colossus less; see below), and count as one unit toward the cap.
+- Experimentals are tier 4, cost about 20,000 mass and 200,000 energy (Brood's colossus is fused from 19,200 mass and 153,600 energy of units), and count as one unit toward the cap.
 - T3 engineers build Bastion's and Lattice's experimentals in the open, from a site that several engineers can work on. The site can be seen, attacked and cancelled like a structure's. When it is complete, the unit stands in its place.
 - An experimental cannot board a transport. Its wreck holds 80% of its mass, as others do.
 - The site is a T3 structure with the unit's cost. It blocks the ground while it stands, and engineers can repair it. The unit starts with the share of its health that the site had. Factories cannot build experimentals.
@@ -89,20 +89,21 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: fusing
 
 - Four units of one type fuse into one of the next type in its line. Fusing costs nothing but time: the units gather, then take 5 s, during which they cannot fire and can be hit.
-- A new order to a member, or its death, ends the fusion for its whole set. So does failing to gather within 60 s. The others are left idle.
+- A new order to a member, or its death, ends the fusion for its whole set. So does failing to gather within 60 s, or 120 s for a colossus. The others are left idle.
 - The fused unit holds the sum of the four units' mass, and its combat value follows the tier table: about 1.3× per mass at T2 and 1.7× at T3. Its health starts at the mean health share of the four.
-- A player orders a selection to fuse, or sets a nest group to *auto-fuse*, which fuses its idle units within 90 m of the rally point up to a chosen tier: off, T2, T3 or colossi.
+- A player orders a selection to fuse, or sets a nest group to *auto-fuse*, which fuses its idle units within 150 m of the rally point up to a chosen tier: off, T2, T3 or colossi.
 - Fusing frees unit-cap slots: 4 become 1. The units that fuse leave no wrecks and do not count as losses.
 
 ### Provisional rules: colossus
 
-- Fused from 12 T3 land units of any type, in 20 s. Speed 6 m/s, footprint radius 18 m, with heavy claws (a short-range blast) and a spine volley against land and air.
-- It holds the mass of what went into it: 192 T1 units, or 5,760 mass, against about 20,000 for the other experimentals. Its health is 65,000, not the first draft's 120,000, so that its combat value per mass is 2× that of a raider, as the tier table asks.
-- On death it splits into 16 T1 raiders and leaves a wreck with 80% of its mass, less what the raiders hold. At the unit cap it gives only as many as fit, and none once its owner is defeated.
+- Fused from 40 T3 land units of any type, in 20 s. Speed 6 m/s, footprint radius 18 m, with heavy claws (a short-range blast) and a spine volley against land and air.
+- It holds the mass of what went into it: 640 T1 units, or 19,200 mass, in line with the other experimentals. The first draft took 12 units, or 5,760 mass. Its health is 220,000, so that its combat value per mass is 2× that of a raider, as the tier table asks.
+- One colossus beats the 40 ravagers it is fused from and keeps most of its health, but loses narrowly to an equal mass of assault walkers, whose guns reach further than its claws.
+- On death it splits into 40 T1 raiders, one for each unit in it, and leaves a wreck with 80% of its mass, less what the raiders hold. At the unit cap it gives only as many as fit, and none once its owner is defeated.
 
 ### Provisional rules: AI
 
-- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi from T3 units waiting at the rally point.
+- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
 - On seeds 1 to 8 (10 km, 90 minutes) with Brood as player 1, Brood wins 2, Bastion 1, and 5 stall. With Bastion as player 1, Brood wins 4, Bastion none, and 4 stall. Decided matches last 28 to 78 minutes. M18 tunes this.
 

@@ -38,17 +38,22 @@ pub const NEST_SPACING_M: f32 = 150.0;
 /// Units of one type that fuse into the next.
 pub const FUSE_COUNT: usize = 4;
 /// T3 land units, of any type, that fuse into a colossus.
-pub const COLOSSUS_COUNT: usize = 12;
+pub const COLOSSUS_COUNT: usize = 40;
 /// How long fusing takes, once the units have gathered.
 pub const FUSE_SECS: f32 = 5.0;
 pub const COLOSSUS_SECS: f32 = 20.0;
-/// A set that has not gathered after this long gives up.
+/// A set that has not gathered after this long gives up. The units of a
+/// colossus come from further apart, and some of them are slow.
 const GATHER_SECS: f32 = 60.0;
+const COLOSSUS_GATHER_SECS: f32 = 120.0;
 /// The units must have come this close to the gathering point: some stop
-/// early where the way is blocked.
+/// up to 40 m early where the way is blocked. The corner slots of a
+/// colossus's formation are 90 m out.
 const GATHER_M: f32 = 80.0;
+const COLOSSUS_GATHER_M: f32 = 140.0;
 /// Units this close to a nest's rally point fuse if the nest is set to.
-pub const RALLY_M: f32 = 90.0;
+/// The T3 units of a colossus fill about half of the circle.
+pub const RALLY_M: f32 = 150.0;
 /// Ticks between a nest's looks at its rally point, staggered by ID.
 const AUTO_PERIOD: u64 = 20;
 
@@ -63,10 +68,10 @@ pub const EAT_SHARE: f32 = 0.5;
 /// mass.
 const EAT_PERIOD: u64 = 10;
 
-/// Raiders a dying colossus splits into.
-pub const SPLIT_COUNT: u32 = 16;
-/// They appear on a ring this wide.
-const SPLIT_RADIUS_M: f32 = 20.0;
+/// Raiders a dying colossus splits into: one for each unit in it.
+pub const SPLIT_COUNT: u32 = COLOSSUS_COUNT as u32;
+/// They appear on a ring this wide, clear of each other.
+const SPLIT_RADIUS_M: f32 = 40.0;
 
 /// Constants the mechanics depend on, for the balance fingerprint.
 pub(crate) const BALANCE: &[f32] = &[
@@ -77,7 +82,9 @@ pub(crate) const BALANCE: &[f32] = &[
     FUSE_SECS,
     COLOSSUS_SECS,
     GATHER_SECS,
+    COLOSSUS_GATHER_SECS,
     GATHER_M,
+    COLOSSUS_GATHER_M,
     RALLY_M,
     AUTO_PERIOD as f32,
     EAT_RANGE_M,
@@ -106,6 +113,16 @@ fn fuse_ticks(into: UnitTypeId) -> u32 {
         ticks(COLOSSUS_SECS)
     } else {
         ticks(FUSE_SECS)
+    }
+}
+
+/// How long a set for `into` may gather, in ticks, and how close to the
+/// gathering point its units must come.
+fn gathering(into: UnitTypeId) -> (u32, f32) {
+    if into == UnitTypeId::COLOSSUS {
+        (ticks(COLOSSUS_GATHER_SECS), COLOSSUS_GATHER_M)
+    } else {
+        (ticks(GATHER_SECS), GATHER_M)
     }
 }
 
@@ -201,7 +218,8 @@ pub(crate) fn validate(sim: &Sim) -> Result<(), String> {
                 "player {p} is not Brood, but has used it {n} times"
             ));
         }
-        // Between four and twelve units go into each fused one.
+        // Each fused unit took at least a small set, and at most a
+        // colossus's.
         if b.uses[p] > sim.stats.spawned
             || b.merged[p] > sim.stats.spawned
             || b.merged[p] < b.uses[p] * FUSE_COUNT as u64
@@ -405,10 +423,11 @@ pub(crate) fn unit_logic(sim: &mut Sim) {
         if f.begun {
             return true;
         }
+        let (patience, reach) = gathering(f.into);
         let u = &sim.units;
         if rows.iter().all(|&i| u.mv[i].has(move_flags::WAITING)) {
             let goal = sim.groups.get(f.group).map_or(Vec2::ZERO, |g| g.goal);
-            let far = |&i: &usize| (u.pos[i].xy() - goal).length() > GATHER_M;
+            let far = |&i: &usize| (u.pos[i].xy() - goal).length() > reach;
             if !rows.iter().any(far) {
                 for i in rows {
                     sim.units.mv[i].flags |= move_flags::FUSING;
@@ -417,7 +436,7 @@ pub(crate) fn unit_logic(sim: &mut Sim) {
                 f.since = tick;
                 return true;
             }
-        } else if tick - f.since < ticks(GATHER_SECS) {
+        } else if tick - f.since < patience {
             return true;
         }
         release(sim, f);
