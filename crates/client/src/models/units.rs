@@ -35,20 +35,33 @@ fn block(b: &mut MeshBuilder, lo: Vec3, hi: Vec3, paint: Paint) {
 /// A wheel of radius `wr` centred at (x, y, z), `w` wide, its outer face
 /// away from the hull, that turns as its side of the unit moves.
 pub(super) fn wheel(b: &mut MeshBuilder, at: Vec3, wr: f32, w: f32, paint: Paint) {
-    const SIDES: usize = 12;
+    let joint = disc(b, at, wr, w, paint, 12);
+    // A square hub, whose corners show the wheel turn.
+    b.attach(joint, Part::Wheel);
+    b.cuboid(
+        Transform::from_translation(at + Vec3::Z * at.z.signum() * w * 0.5),
+        v3(wr * 0.6, wr * 0.6, wr * 0.25),
+        Paint::DARK,
+    );
+    b.detach();
+}
+
+/// A wheel of `sides` sides with no hub, for the many in a track. Its
+/// joint is returned.
+fn disc(b: &mut MeshBuilder, at: Vec3, wr: f32, w: f32, paint: Paint, sides: usize) -> usize {
     let joint = b.joint(Joint::wheel(at, wr));
     b.attach(joint, Part::Wheel);
     let ring = |z: f32, r: f32| -> Vec<Vec3> {
-        (0..SIDES)
+        (0..sides)
             .map(|k| {
-                let a = k as f32 / SIDES as f32 * std::f32::consts::TAU;
+                let a = k as f32 / sides as f32 * std::f32::consts::TAU;
                 at + v3(r * a.cos(), r * a.sin(), z)
             })
             .collect()
     };
     let s = at.z.signum();
     b.loft(&[ring(-s * w * 0.5, wr), ring(s * w * 0.5, wr)], paint);
-    // The outer face, with its vents about the axle, and a square hub.
+    // The outer face, with its vents about the axle.
     let mut face = ring(s * w * 0.5, wr);
     if s < 0.0 {
         face.reverse();
@@ -57,15 +70,11 @@ pub(super) fn wheel(b: &mut MeshBuilder, at: Vec3, wr: f32, w: f32, paint: Paint
     let outer = if matches!(paint.layer, super::mesh::Layer::Panel) {
         paint.scaled(0.02).shaded(1.8)
     } else {
-        Paint::DETAIL.scaled(0.5 / wr)
+        Paint::DETAIL.scaled(0.2 / wr)
     };
     b.face(&face, None, outer);
-    b.cuboid(
-        Transform::from_translation(at + Vec3::Z * s * w * 0.5),
-        v3(wr * 0.6, wr * 0.6, wr * 0.25),
-        Paint::DARK,
-    );
     b.detach();
+    joint
 }
 
 /// Two tracks, `len` long, centred on z = ±`z`, each `w` wide and `h`
@@ -115,17 +124,25 @@ fn tracks(b: &mut MeshBuilder, len: f32, z: f32, w: f32, h: f32) {
         }
         let face = s * (z + w * 0.5);
         for x in [-sprocket.0, sprocket.0] {
-            wheel(
+            disc(
                 b,
                 v3(x, sprocket.1, face),
                 sprocket.2 * 0.78,
                 0.12 * h,
                 Paint::DARK,
+                8,
             );
         }
         for k in 0..4 {
             let x = end.0 * (k as f32 / 1.5 - 1.0);
-            wheel(b, v3(x, end.1, face), end.2 * 0.85, 0.12 * h, Paint::DARK);
+            disc(
+                b,
+                v3(x, end.1, face),
+                end.2 * 0.85,
+                0.12 * h,
+                Paint::DARK,
+                8,
+            );
         }
     }
     // For the low-detail mesh, which has no belts.

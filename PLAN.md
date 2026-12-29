@@ -190,6 +190,17 @@ Design in `docs/factions.md`. Models, textures and icons for new types are place
 - [ ] Tick and frame benchmarks with all three factions.
 - [ ] Review of the whole.
 
+## Faction looks
+
+The looks agreed in `docs/game-design.md`, "Faction looks". Technical approach in `docs/architecture.md`, "Graphics".
+
+- [x] Smooth and concave shapes in the model builder, with coarse copies for distant units.
+- [x] Tracks, wheels, and legs that move, for Bastion's current units and for new models.
+- [x] Sample models: Bastion's light tank and siege walker; Brood's raider, colossus, and nest; Lattice's tank, railway gun, and factory.
+- [ ] The rest of each roster, as M14 to M17 add the types. Until a type has a model it uses a placeholder.
+- [ ] Bastion's older tanks and walkers reworked with cast turrets.
+- [ ] Lattice trains that bend in turns, and the railway gun's fold-out braces.
+
 ## Log
 
 - **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.
