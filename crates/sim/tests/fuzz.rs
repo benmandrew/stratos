@@ -21,12 +21,23 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use sim::{
-    Command, CommandKind, GridFocus, Heightmap, MapInfo, SaveInfo, Sim, StructureHandle,
-    StructureTypeId, Target, UnitHandle, UnitTypeId, Vec2, WaypointKind, WreckHandle,
+    Command, CommandKind, Faction, GridFocus, Heightmap, MapInfo, STRUCTURE_TYPES, SaveInfo, Sim,
+    StructureHandle, StructureTypeId, Target, UNIT_TYPES, UnitHandle, UnitTypeId, Vec2,
+    WaypointKind, WreckHandle,
 };
 
 const TICKS: u32 = 160;
 const MAP_SAMPLES: u32 = 33;
+/// Players 0 to 3: the last is Brood, whose raiders are the last units of
+/// the opening.
+const FACTIONS: [Faction; 4] = [
+    Faction::Bastion,
+    Faction::Bastion,
+    Faction::Lattice,
+    Faction::Brood,
+];
+/// The opening's raiders, in unit slots 16 to 23.
+const RAIDERS: u32 = 8;
 
 fn coord() -> impl Strategy<Value = f32> {
     prop_oneof![
@@ -79,7 +90,7 @@ fn wreck() -> impl Strategy<Value = WreckHandle> {
 
 /// Mostly real structure types, some unknown.
 fn structure_type() -> impl Strategy<Value = StructureTypeId> {
-    prop_oneof![8 => 0u8..25, 1 => any::<u8>()].prop_map(StructureTypeId)
+    prop_oneof![8 => 0u8..STRUCTURE_TYPES.len() as u8, 1 => any::<u8>()].prop_map(StructureTypeId)
 }
 
 /// Economy and building commands.
@@ -108,14 +119,14 @@ fn economy_kind() -> impl Strategy<Value = CommandKind> {
         1 => (units(), point(), any::<bool>())
             .prop_map(|(units, to, queue)| CommandKind::PatrolReclaim { units, to, queue }),
         1 => units().prop_map(|units| CommandKind::Stop { units }),
-        3 => (structures(), 0u8..26, 0u32..30).prop_map(|(factories, t, count)| {
+        3 => (structures(), 0u8..UNIT_TYPES.len() as u8, 0u32..30).prop_map(|(factories, t, count)| {
             CommandKind::QueueUnits {
                 factories,
                 unit_type: UnitTypeId(t),
                 count,
             }
         }),
-        1 => (structures(), 0u8..26, 0u32..30).prop_map(|(factories, t, count)| {
+        1 => (structures(), 0u8..UNIT_TYPES.len() as u8, 0u32..30).prop_map(|(factories, t, count)| {
             CommandKind::DequeueUnits {
                 factories,
                 unit_type: UnitTypeId(t),
@@ -170,11 +181,41 @@ fn carry_kind() -> impl Strategy<Value = CommandKind> {
     ]
 }
 
+/// The factions' own orders; fusing often names the opening's raiders.
+fn faction_kind() -> impl Strategy<Value = CommandKind> {
+    let raiders = prop::collection::vec(16..16 + RAIDERS, 0..12).prop_map(|slots| {
+        let handle = |index| UnitHandle {
+            index,
+            generation: 0,
+        };
+        slots.into_iter().map(handle).collect::<Vec<_>>()
+    });
+    prop_oneof![
+        3 => prop_oneof![raiders, units()].prop_map(|units| CommandKind::Fuse { units }),
+        1 => (structures(), any::<u8>())
+            .prop_map(|(factories, t)| CommandKind::SetAutoFuse { factories, tier: t % 6 }),
+        1 => (units(), target(), any::<bool>()).prop_map(|(units, target, queue)| {
+            CommandKind::March {
+                units,
+                target,
+                kind: WaypointKind::AttackMove,
+                queue,
+                facing: None,
+            }
+        }),
+    ]
+}
+
 fn kind() -> impl Strategy<Value = CommandKind> {
     prop_oneof![
-        3 => (point(), 0u8..26).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+        // A colossus dies into raiders, which would upset the count of
+        // spawned units below; `tests/brood.rs` covers it.
+        3 => (point(), 0u8..UNIT_TYPES.len() as u8).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
-            unit_type: UnitTypeId(t),
+            unit_type: match UnitTypeId(t) {
+                UnitTypeId::COLOSSUS => UnitTypeId::RAVAGER,
+                t => t,
+            },
         }),
         4 => (prop::collection::vec(handle(), 0..12), target())
             .prop_map(|(units, target)| CommandKind::Move { units, target }),
@@ -214,6 +255,7 @@ fn kind() -> impl Strategy<Value = CommandKind> {
             .prop_map(|structures| CommandKind::DebugRemoveStructure { structures }),
         8 => economy_kind(),
         5 => carry_kind(),
+        3 => faction_kind(),
     ]
 }
 
@@ -252,8 +294,8 @@ fn walls() -> Vec<Command> {
 }
 
 /// Each of players 0 to 3 starts with two engineers, a commander and a
-/// transport (unit slots 0 to 15) and a land factory (structure slots 0
-/// to 3), so random handles often name them.
+/// transport (unit slots 0 to 15) and a factory of its faction (structure
+/// slots 0 to 3), so random handles often name them. Player 3 also has raiders.
 fn opening() -> Vec<Command> {
     let mut out = Vec::new();
     for p in 0..4u8 {
@@ -279,11 +321,19 @@ fn opening() -> Vec<Command> {
                 unit_type: UnitTypeId::TRANSPORT,
             },
             CommandKind::DebugStructure {
-                structure_type: StructureTypeId::LAND_FACTORY_T1,
+                structure_type: match FACTIONS[usize::from(p)] {
+                    Faction::Bastion => StructureTypeId::LAND_FACTORY_T1,
+                    Faction::Brood => StructureTypeId::NEST,
+                    Faction::Lattice => StructureTypeId::LATTICE_LAND_FACTORY_T1,
+                },
                 pos: base + Vec2::new(0.0, 40.0),
             },
         ];
-        for (seq, kind) in kinds.into_iter().enumerate() {
+        let raiders = (0..if p == 3 { RAIDERS } else { 0 }).map(|k| CommandKind::DebugSpawn {
+            pos: base + Vec2::new(-40.0 + 11.0 * k as f32, -40.0),
+            unit_type: UnitTypeId::RAIDER,
+        });
+        for (seq, kind) in kinds.into_iter().chain(raiders).enumerate() {
             out.push(Command {
                 tick: 0,
                 player: p,
@@ -339,6 +389,8 @@ proptest! {
             let map = Arc::new(Heightmap::generate_test_map(seed, MAP_SAMPLES, MAP_SAMPLES));
             let mut a = Sim::with_map(seed, map.clone(), map_info());
             let mut b = Sim::with_map(seed, map, map_info());
+            a.set_factions(4, &FACTIONS);
+            b.set_factions(4, &FACTIONS);
             for c in &cmds {
                 a.insert_command(c.clone()).unwrap();
                 b.insert_command(c.clone()).unwrap();
@@ -387,14 +439,19 @@ proptest! {
                 .filter(|c| m.defeated_at(c.player).is_none_or(|d| d >= c.tick))
                 .count() as u64;
             let stats = a.stats();
-            prop_assert_eq!(stats.spawned, spawns + stats.produced);
+            // Four units of a set leave as one new unit, neither dead nor lost.
+            let fused = a.mechanic_uses(3);
+            prop_assert_eq!(stats.spawned, spawns + stats.produced + fused);
             prop_assert_eq!(a.wrecks().len() as u64, stats.wrecks_created - stats.wrecks_removed);
             prop_assert_eq!(
                 stats.wrecks_created + a.falls().len() as u64,
                 stats.died + stats.structures_destroyed
             );
             let carried = a.transports().passengers() as u64;
-            prop_assert_eq!(a.units().len() as u64 + carried, stats.spawned - stats.died);
+            prop_assert_eq!(
+                a.units().len() as u64 + carried,
+                stats.spawned - stats.died - 4 * fused
+            );
             prop_assert!(stats.structures_placed >= 4, "the box was placed");
             // No player holds more than its stores allow, and nothing is
             // negative.

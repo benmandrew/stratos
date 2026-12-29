@@ -236,9 +236,17 @@ mod tests {
 
     const FACTIONS: [Faction; 3] = [Faction::Lattice, Faction::Brood, Faction::Bastion];
 
+    /// Point `k` of the mixed match's track, from beside the first start
+    /// towards the middle of the map.
+    fn rail_node(start: Vec2, middle: Vec2, k: u8) -> Vec2 {
+        let along = (middle - start) * (1.0 / (middle - start).length());
+        start + along * (200.0 + 180.0 * f32::from(k))
+    }
+
     /// A match with one player of each faction, each with a factory at
     /// work and a dozen units attacking the next player from near the
-    /// middle of the map.
+    /// middle of the map. Each player also uses its faction's mechanic:
+    /// tanks ride, raiders fuse, and the grid routes surplus energy.
     fn mixed_match() -> Sim {
         let spec = MapSpec::Skirmish {
             seed: 5,
@@ -288,7 +296,81 @@ mod tests {
                 push(0, p, 20 + k as u32, kind);
             }
         }
+        // Two hubs 540 m apart, joined by junctions, for Lattice to ride.
+        for k in 0..4u8 {
+            let kind = CommandKind::DebugStructure {
+                structure_type: match k {
+                    0 | 3 => StructureTypeId::LATTICE_HUB,
+                    _ => StructureTypeId::LATTICE_JUNCTION,
+                },
+                pos: rail_node(starts[0], middle, k),
+            };
+            push(0, 0, 30 + u32::from(k), kind);
+        }
+        // A generator and a turret in the fight, for Bastion's surplus
+        // energy to reload.
+        let at = starts[2];
+        let guns = [
+            (
+                StructureTypeId::ENERGY_GENERATOR_T3,
+                at + (at - middle) * (150.0 / (at - middle).length()),
+            ),
+            (
+                StructureTypeId::POINT_DEFENCE_T1,
+                middle + (at - middle) * 0.2,
+            ),
+        ];
+        for (k, (structure_type, pos)) in guns.into_iter().enumerate() {
+            let kind = CommandKind::DebugStructure {
+                structure_type,
+                pos,
+            };
+            push(0, 2, 30 + k as u32, kind);
+        }
+        // Eight tanks beside the first hub, and eight raiders to fuse.
+        for k in 0..8u8 {
+            let at = rail_node(starts[0], middle, 0);
+            let pos = at + Vec2::new(-42.0 + 12.0 * f32::from(k), 45.0);
+            let unit_type = UnitTypeId::LATTICE_LINE_TANK;
+            push(
+                0,
+                0,
+                40 + u32::from(k),
+                CommandKind::DebugSpawn { pos, unit_type },
+            );
+            let pos = starts[1] + Vec2::new(-42.0 + 12.0 * f32::from(k), 150.0);
+            let unit_type = UnitTypeId::RAIDER;
+            push(
+                0,
+                1,
+                40 + u32::from(k),
+                CommandKind::DebugSpawn { pos, unit_type },
+            );
+        }
         sim.tick();
+        // The eight newest units of player `p`.
+        let newest = |sim: &Sim, p: u8| -> Vec<_> {
+            let u = &sim.units;
+            let mut rows: Vec<_> = (0..u.len()).filter(|&i| u.owner[i] == p).collect();
+            rows.sort_by_key(|&i| std::cmp::Reverse(u.id[i]));
+            rows[..8].iter().map(|&i| u.handle_at(i)).collect()
+        };
+        let ride = CommandKind::Move {
+            units: newest(&sim, 0),
+            target: rail_node(starts[0], middle, 3),
+        };
+        let fuse = CommandKind::Fuse {
+            units: newest(&sim, 1),
+        };
+        for (player, kind) in [(0, ride), (1, fuse)] {
+            sim.insert_command(Command {
+                tick: 1,
+                player,
+                seq: 9,
+                kind,
+            })
+            .unwrap();
+        }
         for (p, f) in FACTIONS.into_iter().enumerate() {
             let own = |o: &u8| usize::from(*o) == p;
             let units = (0..sim.units.len())
@@ -329,21 +411,17 @@ mod tests {
     #[test]
     fn faction_state_survives_save_and_load() {
         let mut sim = mixed_match();
-        for _ in 0..50 {
+        while (0..3).any(|p| sim.mechanic_uses(p) == 0) {
+            let uses = [0, 1, 2].map(|p| sim.mechanic_uses(p));
+            assert!(sim.current_tick() < 1_000, "{uses:?}");
             sim.tick();
         }
-        // Until the mechanics count for themselves, stand in for them.
-        // Four fusions remove 16 units, which were spawned first.
-        sim.lattice.uses[0] = 3;
-        sim.brood.uses[1] = 4;
-        sim.brood.merged[1] = 16;
-        sim.stats.spawned += 16;
-        sim.bastion.uses[2] = 5;
+        let uses = [0, 1, 2].map(|p| sim.mechanic_uses(p));
         let bytes = sim.save(&SaveInfo::default());
         let (mut back, _) = Sim::load(&bytes, None).expect("the save loads");
         assert_eq!(back.factions, sim.factions);
         assert_eq!([0, 1, 2].map(|p| back.faction(p)), FACTIONS);
-        assert_eq!([0, 1, 2].map(|p| back.mechanic_uses(p)), [3, 4, 5]);
+        assert_eq!([0, 1, 2].map(|p| back.mechanic_uses(p)), uses);
         assert_eq!(
             (&back.bastion, &back.brood, &back.lattice),
             (&sim.bastion, &sim.brood, &sim.lattice)
@@ -366,8 +444,8 @@ mod tests {
         }
     }
 
-    /// A save in which a player has the state of another faction, or
-    /// builds its types, is refused.
+    /// A save in which a player has used another faction's mechanic is
+    /// refused.
     #[test]
     fn foreign_faction_state_is_refused() {
         let load = |sim: &Sim| Sim::load(&sim.save(&SaveInfo::default()), Some(sim)).map(|_| ());
@@ -400,6 +478,8 @@ mod tests {
                     let hashes: Vec<u64> = (0..300).map(|_| sim.tick()).collect();
                     assert!(sim.stats().shots > 0, "the players fight");
                     assert!(sim.stats().produced > 0, "the factories work");
+                    let uses = [0, 1, 2].map(|p| sim.mechanic_uses(p));
+                    assert!(uses.iter().all(|&n| n > 0), "mechanics {uses:?}");
                     hashes
                 })
         };

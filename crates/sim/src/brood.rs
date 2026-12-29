@@ -547,14 +547,16 @@ pub(crate) fn resolve(sim: &mut Sim) -> bool {
 }
 
 /// Raiders that a unit of type `t` splits into as it dies: as many as the
-/// unit cap leaves room for, and none once its owner is defeated.
+/// unit cap leaves room for beside the units due this tick, and none once
+/// its owner is defeated.
 pub(crate) fn split_count(sim: &Sim, owner: u8, t: UnitTypeId) -> u32 {
     if t != UnitTypeId::COLOSSUS || sim.match_state.is_defeated(owner) {
         return 0;
     }
     // The colossus itself still counts, and makes room for one.
     let units = sim.economy.player(owner).map_or(UNIT_CAP, |e| e.units);
-    (UNIT_CAP + 1).saturating_sub(units).min(SPLIT_COUNT)
+    let due = sim.arriving.get(usize::from(owner)).map_or(0, |&n| n);
+    (UNIT_CAP + 1).saturating_sub(units + due).min(SPLIT_COUNT)
 }
 
 /// The mass that `n` raiders take out of the wreck.

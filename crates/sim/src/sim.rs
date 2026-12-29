@@ -202,6 +202,9 @@ pub struct Sim {
     pub(crate) events: EventQueue,
     /// Scratch space for phase 6, kept to reuse its allocation.
     sorted_events: Vec<Event>,
+    /// Per player, units that this tick's events will add: they have been
+    /// promised a place under the unit cap. Set at the start of phase 6.
+    pub(crate) arriving: [u32; MAX_PLAYERS],
     pub(crate) next_entity_id: u64,
     pub(crate) stats: Stats,
 
@@ -280,6 +283,7 @@ impl Sim {
             log: CommandLog::new(),
             events: EventQueue::new(),
             sorted_events: Vec::new(),
+            arriving: [0; MAX_PLAYERS],
             next_entity_id: 0,
             stats: Stats::default(),
             nav,
@@ -1281,6 +1285,19 @@ impl Sim {
         self.events.drain_sorted_into(&mut self.sorted_events);
         let mut touched: Vec<u32> = Vec::new();
         let events = std::mem::take(&mut self.sorted_events);
+        self.arriving = [0; MAX_PLAYERS];
+        for e in &events {
+            let owner = match e.kind {
+                EventKind::Spawn { owner, .. } => Some(owner),
+                EventKind::Assemble { structure } => (self.structures)
+                    .dense_index(structure)
+                    .map(|j| self.structures.owner[j]),
+                _ => None,
+            };
+            if let Some(n) = owner.and_then(|p| self.arriving.get_mut(usize::from(p))) {
+                *n += 1;
+            }
+        }
         let died_before = self.stats.died;
         let removed_before = self.stats.structures_removed;
         let placed_before = self.stats.structures_placed;

@@ -45,6 +45,13 @@ pub(crate) const BALANCE: &[f32] = &[
     line::LINE_IDLE_TICKS as f32,
     gun::DEPLOY_TICKS as f32,
     gun::SITE_TRACK_M,
+    gun::ON_TRACK_M,
+    ride::ENTRY_HUBS as f32,
+    ride::CLOSE_UP_PERIOD as f32,
+    route::GRID_CELLS as f32,
+    route::MAX_EXPANSIONS as f32,
+    route::JUNCTION_COST,
+    route::NEAR_TARGETS as f32,
 ];
 
 /// The state of Lattice's mechanics.

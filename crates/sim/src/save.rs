@@ -1645,6 +1645,60 @@ mod tests {
         sim
     }
 
+    /// A Brood player's raiders fusing in sets beside a nest at work,
+    /// after `ticks` ticks.
+    fn fusing_match(ticks: u32) -> Sim {
+        let mut sim = Sim::new(9, Arc::new(Heightmap::flat(201, 201)));
+        sim.set_faction(0, Faction::Brood);
+        let push = |sim: &mut Sim, seq: u32, kind: CommandKind| {
+            let tick = sim.current_tick();
+            sim.insert_command(Command {
+                tick,
+                player: 0,
+                seq,
+                kind,
+            })
+            .unwrap();
+        };
+        let nest = CommandKind::DebugStructure {
+            structure_type: StructureTypeId::NEST,
+            pos: Vec2::new(1_005.0, 1_005.0),
+        };
+        push(&mut sim, 0, nest);
+        for k in 0..13 {
+            let pos = Vec2::new(700.0 + 12.0 * k as f32, 700.0);
+            let unit_type = match k {
+                12 => UnitTypeId::COMMANDER,
+                _ => UnitTypeId::RAIDER,
+            };
+            push(&mut sim, 1 + k, CommandKind::DebugSpawn { pos, unit_type });
+        }
+        sim.tick();
+        let factories = vec![sim.structures.handle_at(0)];
+        let auto = CommandKind::SetAutoFuse {
+            factories: factories.clone(),
+            tier: 3,
+        };
+        push(&mut sim, 0, auto);
+        let queue = CommandKind::QueueUnits {
+            factories,
+            unit_type: UnitTypeId::RAIDER,
+            count: 8,
+        };
+        push(&mut sim, 1, queue);
+        let units = (0..12).map(|index| UnitHandle {
+            index,
+            generation: 0,
+        });
+        let units = units.collect();
+        push(&mut sim, 2, CommandKind::Fuse { units });
+        while sim.current_tick() < ticks {
+            sim.tick();
+        }
+        assert_eq!(sim.brood.fusions.is_empty(), sim.brood.uses[0] > 0);
+        sim
+    }
+
     /// Trips and assembly lines survive a save; made-up ones are refused.
     #[test]
     fn rail_state_round_trips_and_is_checked() {
@@ -2131,6 +2185,9 @@ mod tests {
         for t in [60, 300] {
             files.push(rail_match(t).save(info));
         }
+        for t in [20, 100] {
+            files.push(fusing_match(t).save(info));
+        }
         (sim, files)
     }
 
@@ -2325,6 +2382,18 @@ mod tests {
             },
             CommandKind::SetGridFocus {
                 focus: crate::bastion::GridFocus::Guns,
+            },
+            CommandKind::Fuse { units: u.clone() },
+            CommandKind::SetAutoFuse {
+                factories: s.clone(),
+                tier: 3,
+            },
+            CommandKind::March {
+                units: u.clone(),
+                target: p,
+                kind: WaypointKind::AttackMove,
+                queue: true,
+                facing: Some(0.5),
             },
             CommandKind::DebugRemoveStructure { structures: s },
         ];

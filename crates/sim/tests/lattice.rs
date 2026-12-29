@@ -979,10 +979,24 @@ fn railway_gun_attacks_and_survives_a_save() {
     assert!(s.pos(g).x < 1_400.0, "it stopped as soon as it could fire");
 }
 
+/// Runs `f` on a pool of one thread: many small ticks on the global pool
+/// spend their time waiting for its workers.
+fn serial<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(f)
+}
+
 /// Random orders for tanks, guns and engineers while junctions come and
 /// go, with the invariants checked every tick and a save half way.
 #[test]
 fn random_orders_keep_the_rules() {
+    serial(random_orders);
+}
+
+fn random_orders() {
     let mut rides = 0;
     for seed in 0..12u64 {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;

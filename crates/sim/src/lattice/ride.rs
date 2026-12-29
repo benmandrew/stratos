@@ -43,13 +43,13 @@ pub const RAIL_GAIN: f32 = 0.8;
 /// Orders to points nearer than this always walk, in metres.
 pub const MIN_RIDE_M: f32 = 400.0;
 /// Units look for a way in at this many of the nearest hubs.
-const ENTRY_HUBS: usize = 3;
+pub(crate) const ENTRY_HUBS: usize = 3;
 /// Riders wait at the last node this many ticks for the rest of the trip.
 pub const GATHER_TICKS: u32 = 300;
 /// Largest footprint radius that can ride, in metres.
 pub const MAX_RIDER_M: f32 = 12.0;
 /// The waiting units close up round the hub once in this many ticks.
-const CLOSE_UP_PERIOD: u32 = 20;
+pub(crate) const CLOSE_UP_PERIOD: u32 = 20;
 
 /// The connected parts of the map from which units of each clearance class
 /// can walk to a hub.

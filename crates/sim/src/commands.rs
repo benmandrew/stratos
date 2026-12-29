@@ -245,7 +245,7 @@ pub enum CommandKind {
     /// tick on. Ignored if the player is not Bastion.
     SetGridFocus { focus: GridFocus },
     /// Units fuse into the next type of their line: they part into sets of
-    /// four of one type, or twelve T3 land units, and each set gathers and
+    /// four of one type, or forty T3 land units, and each set gathers and
     /// fuses. Units left over are left alone. See [`crate::brood`].
     Fuse { units: Vec<UnitHandle> },
     /// The groups of the listed nests fuse their units at the rally point

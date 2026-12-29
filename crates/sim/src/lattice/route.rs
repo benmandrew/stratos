@@ -19,14 +19,14 @@ use crate::structures::Footprint;
 use crate::units::UnitHandle;
 
 /// The search looks at one point in this many cells each way.
-const GRID_CELLS: u32 = 6;
+pub(crate) const GRID_CELLS: u32 = 6;
 /// The most points one search expands.
 pub const MAX_EXPANSIONS: usize = 1_000;
 /// Each junction counts as this much more track, in metres, so that a
 /// route has few of them.
-const JUNCTION_COST: f32 = 100.0;
+pub(crate) const JUNCTION_COST: f32 = 100.0;
 /// The search steers by this many of the nearest targets.
-const NEAR_TARGETS: usize = 16;
+pub(crate) const NEAR_TARGETS: usize = 16;
 
 /// The points of a chain of junctions from `from` to the nearest of
 /// `targets`, first the one that links to `from`: none if a link reaches

@@ -19,7 +19,7 @@ use crate::units::{EntityId, MoveState, NO_GROUP, Order, UnitHandle};
 pub const DEPLOY_TICKS: u16 = 50;
 /// A gun further than this from track, in metres, cannot get onto it: its
 /// track has been destroyed.
-const ON_TRACK_M: f32 = 20.0;
+pub(crate) const ON_TRACK_M: f32 = 20.0;
 /// A gun this near its goal, in metres, has arrived.
 const ARRIVE_M: f32 = 0.5;
 /// Track this near the nearest, in metres, counts as under the gun too:

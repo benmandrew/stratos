@@ -5,7 +5,8 @@ use std::sync::Arc;
 use sim::brood::{COLOSSUS_COUNT, COLOSSUS_SECS, EAT_SHARE, FUSE_SECS, NEST_INCOME, SPLIT_COUNT};
 use sim::{
     Command, CommandKind, Faction, Heightmap, MapInfo, SaveInfo, Sim, StructureHandle,
-    StructureTypeId as S, TICK_RATE_HZ, Target, UnitHandle, UnitTypeId as U, Vec2,
+    StructureTypeId as S, TICK_RATE_HZ, Target, UNIT_CAP, UnitHandle, UnitTypeId as U, Vec2,
+    WaypointKind,
 };
 
 const START: Vec2 = Vec2::new(1_000.0, 1_000.0);
@@ -478,6 +479,48 @@ fn colossus_splits_when_it_dies() {
     assert_eq!((count(&sim, U::COLOSSUS), count(&sim, U::RAIDER)), (0, 0));
 }
 
+/// Units that nests finish in the tick before a colossus dies have their
+/// places under the unit cap, so it splits into fewer raiders.
+#[test]
+fn a_split_leaves_room_for_units_due_from_nests() {
+    let mut sim = flat();
+    let factories = vec![nest(&mut sim, FIELD + Vec2::new(0.0, 800.0))];
+    let c = spawn(&mut sim, 0, U::COLOSSUS, 1, FIELD);
+    let owned = sim.economy().player(0).unwrap().units;
+    // One place is left, for the nest's gnat.
+    for k in 0..UNIT_CAP - owned - 1 {
+        let pos = Vec2::new(
+            500.0 + 9.0 * (k % 50) as f32,
+            3_000.0 + 9.0 * (k / 50) as f32,
+        );
+        let unit_type = U::GNAT;
+        order(&mut sim, 0, [CommandKind::DebugSpawn { pos, unit_type }]);
+    }
+    let queue = CommandKind::QueueUnits {
+        factories,
+        unit_type: U::GNAT,
+        count: 1,
+    };
+    order(&mut sim, 0, [queue]);
+    // Find the tick in which the gnat comes, on a copy, and kill the
+    // colossus in that same tick.
+    let mut ahead = sim.clone();
+    while ahead.economy().player(0).unwrap().units < UNIT_CAP {
+        assert!(ahead.current_tick() < 1_000);
+        ahead.tick();
+    }
+    let due = ahead.current_tick() - 1;
+    while sim.current_tick() < due {
+        sim.tick();
+    }
+    order(&mut sim, 0, [CommandKind::DebugKill { units: c }]);
+    sim.tick();
+    assert_eq!(count(&sim, U::COLOSSUS), 0);
+    assert_eq!(count(&sim, U::RAIDER), 1, "in the colossus's own place");
+    assert_eq!(sim.economy().player(0).unwrap().units, UNIT_CAP);
+    sim.check_invariants().unwrap();
+}
+
 #[test]
 fn close_nests_pay_once() {
     let mut sim = flat();
@@ -636,4 +679,109 @@ fn views_do_not_show_enemy_fusions() {
     }
     assert_eq!(count(&sim, U::MAULER), 1);
     assert!(seen > 0, "the scout sees the fused unit");
+}
+
+/// Runs `f` on a pool of one thread: many small ticks on the global pool
+/// spend their time waiting for its workers.
+fn serial<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(f)
+}
+
+/// Random fuse, guard, stop, attack and move orders, deaths and auto-fuse
+/// settings among fusing and fighting units keep every invariant, and a
+/// copy loaded half way keeps step.
+#[test]
+fn random_orders_keep_the_rules() {
+    serial(random_orders);
+}
+
+fn random_orders() {
+    let mut fused = 0;
+    for seed in 0..12u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 20) % n as u64) as usize
+        };
+        let mut sim = busy(1);
+        let nest = sim.structures().handle_at(0);
+        for (k, t) in [U::RAVAGER, U::BOMBARD, U::MAULER, U::WASP, U::DRONE]
+            .into_iter()
+            .enumerate()
+        {
+            let at = FIELD + Vec2::new(0.0, 100.0 + 25.0 * k as f32);
+            spawn(&mut sim, 0, t, [20, 20, 8, 8, 4][k], at);
+        }
+        let mut twin: Option<Sim> = None;
+        for t in 0..1_200 {
+            if t % 20 == 0 {
+                let own = |sim: &Sim, p: u8| -> Vec<UnitHandle> {
+                    let u = sim.units();
+                    (units(sim, |t| t != U::COMMANDER).into_iter())
+                        .filter(|&h| u.owners()[u.dense_index(h).unwrap()] == p)
+                        .collect()
+                };
+                let mine = own(&sim, 0);
+                let foes = own(&sim, 1);
+                let some: Vec<_> = (mine.iter().copied()).filter(|_| roll(3) == 0).collect();
+                let target = FIELD + Vec2::new(roll(600) as f32 - 300.0, roll(600) as f32 - 300.0);
+                let kind = match roll(10) {
+                    0..=2 => CommandKind::Fuse { units: some },
+                    3 if !mine.is_empty() => CommandKind::Guard {
+                        units: some,
+                        target: Target::Unit(mine[roll(mine.len())]),
+                    },
+                    4 => CommandKind::Stop { units: some },
+                    5 if !foes.is_empty() => CommandKind::Attack {
+                        units: some,
+                        target: Target::Unit(foes[roll(foes.len())]),
+                    },
+                    6 if !mine.is_empty() => CommandKind::DebugKill {
+                        units: vec![mine[roll(mine.len())]],
+                    },
+                    7 => CommandKind::SetAutoFuse {
+                        factories: vec![nest],
+                        tier: roll(5) as u8,
+                    },
+                    8 => CommandKind::DebugSpawn {
+                        pos: target,
+                        unit_type: U::MAIN_BATTLE_TANK,
+                    },
+                    _ => CommandKind::Waypoint {
+                        units: some,
+                        target,
+                        kind: WaypointKind::AttackMove,
+                        queue: roll(2) == 0,
+                        facing: None,
+                    },
+                };
+                // The tank is the enemy's.
+                let player = u8::from(matches!(kind, CommandKind::DebugSpawn { .. }));
+                order(&mut sim, player, [kind]);
+                if let Some(b) = &mut twin {
+                    let last = sim.log().as_slice().last().unwrap().clone();
+                    b.insert_command(last).unwrap();
+                }
+            }
+            let hash = sim.tick();
+            if let Err(e) = sim.check_invariants() {
+                panic!("seed {seed}, tick {t}: {e}");
+            }
+            if let Some(b) = &mut twin {
+                assert_eq!(b.tick(), hash, "seed {seed}, tick {t}");
+            }
+            if t == 600 {
+                let bytes = sim.save(&SaveInfo::default());
+                twin = Some(Sim::load(&bytes, Some(&sim)).unwrap().0);
+            }
+        }
+        fused += sim.mechanic_uses(0);
+    }
+    assert!(fused > 60, "{fused} fusions");
 }
