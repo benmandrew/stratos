@@ -31,6 +31,9 @@
 //! - `--out DIR`: write `series.csv` (each player's state every game
 //!   minute) and `results.csv` (how each match stopped) to DIR.
 //!
+//! A sweep ends with how the armies moved (`ai::balance::march`): the share
+//! of units stuck, and of marching units with no company.
+//!
 //! Each match runs on one thread with its AI inline and no state hash, so
 //! a sweep keeps every core busy. Results do not depend on `--jobs`:
 //! `--verdict` reads them in the order of the queue, and drops the matches
@@ -48,6 +51,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use ai::balance::march::Marches;
 use ai::balance::{MINUTE, MatchSpec, Outcome, Stop, Verdict, play_out_until};
 use ai::{AiPlayer, Difficulty};
 use sim::Faction;
@@ -318,6 +322,9 @@ fn sweep(a: &Sweep) {
             None => println!("verdict: open; not shown to be outside 45 to 55%"),
         }
     }
+    let mut marches = Marches::default();
+    done.iter().for_each(|d| marches.add(&d.outcome.marches));
+    println!("{marches}");
     if let Some(dir) = &a.out {
         write_csv(dir, &done).unwrap_or_else(|e| eprintln!("{}: {e}", dir.display()));
     }

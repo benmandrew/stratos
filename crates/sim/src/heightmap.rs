@@ -276,7 +276,7 @@ impl Ridge {
 
 /// One octave of value noise: random values on a square lattice, blended
 /// with a smoothstep.
-struct Octave {
+pub(crate) struct Octave {
     inv_wavelength: f32,
     amplitude: f32,
     stride: usize,
@@ -284,7 +284,7 @@ struct Octave {
 }
 
 impl Octave {
-    fn new(seed: u64, index: u64, wavelength: f32, amplitude: f32, extent: f32) -> Self {
+    pub(crate) fn new(seed: u64, index: u64, wavelength: f32, amplitude: f32, extent: f32) -> Self {
         // Two extra lattice points cover the far edge and rounding.
         let stride = (extent / wavelength) as usize + 2;
         let mut values = Vec::with_capacity(stride * stride);
@@ -306,7 +306,7 @@ impl Octave {
         }
     }
 
-    fn sample(&self, x: f32, y: f32) -> f32 {
+    pub(crate) fn sample(&self, x: f32, y: f32) -> f32 {
         let u = x * self.inv_wavelength;
         let v = y * self.inv_wavelength;
         let i = (u as usize).min(self.stride - 2);
@@ -324,7 +324,7 @@ impl Octave {
     }
 }
 
-fn smoothstep(t: f32) -> f32 {
+pub(crate) fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 

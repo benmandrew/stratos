@@ -22,6 +22,7 @@ pub mod groups;
 pub mod hash;
 pub mod heightmap;
 pub mod intel;
+mod landforms;
 mod lattice;
 pub mod map;
 pub mod math;

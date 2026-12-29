@@ -16,6 +16,7 @@
 //! the 2 × 2 extractor footprint centred on one is cell-aligned.
 
 use crate::heightmap::{Heightmap, METRES_PER_UNIT, SAMPLE_SPACING_M};
+use crate::landforms;
 use crate::math::Vec2;
 use crate::nav::CELL_M;
 use crate::structure_types::StructureTypeId;
@@ -37,7 +38,7 @@ const BASE_BLEND_M: f32 = 600.0;
 /// Deposits sit on flat discs of this radius, blended out by
 /// [`DEPOSIT_BLEND_M`].
 const DEPOSIT_FLAT_M: f32 = 30.0;
-const DEPOSIT_BLEND_M: f32 = 45.0;
+const DEPOSIT_BLEND_M: f32 = 90.0;
 
 /// Start positions and deposits of a skirmish map.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,15 +100,14 @@ fn snap(p: Vec2, extent: Vec2) -> Vec2 {
     )
 }
 
-/// Generates terrain with [`Heightmap::generate_test_map`], then places
-/// `players` starts (clamped to 2 to 8) and the deposits, and flattens
-/// the bases and deposit sites.
+/// Places `players` starts (clamped to 2 to 8) and the deposits, generates
+/// terrain round them with [`landforms::generate`], and flattens the bases
+/// and deposit sites.
 pub fn generate_skirmish_map(seed: u64, samples: u32, players: usize) -> (Heightmap, MapInfo) {
     let players = players.clamp(2, 8);
-    let raw = Heightmap::generate_test_map(seed, samples, samples);
-    let extent = raw.extent();
+    let side = (samples.max(2) - 1) as f32 * SAMPLE_SPACING_M;
+    let extent = Vec2::new(side, side);
     let centre = extent * 0.5;
-    let side = extent.x.min(extent.y);
     let radius = side * 0.37;
 
     let mut starts = Vec::with_capacity(players);
@@ -150,6 +150,7 @@ pub fn generate_skirmish_map(seed: u64, samples: u32, players: usize) -> (Height
     deposits.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
     deposits.dedup();
 
+    let raw = landforms::generate(seed, samples, starts[0], players, &deposits);
     let map = flatten(&raw, &starts, &deposits);
     (map, MapInfo { starts, deposits })
 }

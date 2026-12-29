@@ -22,7 +22,7 @@ The user makes the game-design decisions recorded here.
 - **Movement domains.** Land and air only.
 - **Weapons.** Physical projectiles that fly, can miss, and can hit terrain. Instant-hit weapons such as lasers exist alongside them.
 - **Wreckage and reclaim.** Destroyed units leave wrecks holding part of their mass. Engineers reclaim wrecks, with area-reclaim and patrol-reclaim orders.
-- **Maps.** 10 km to 40 km across.
+- **Maps.** 10 km to 40 km across. Open ground with a few large plateaus, which ramps lead onto, and the same ground for every player. Wide lanes join the bases.
 - **Strategic view.** Zooming out can show the whole map at once.
 - **Resources.** Mass and energy, as in Supreme Commander. Mass extractors sit on fixed deposits; energy generators go anywhere.
 - **Intel.** Three levels per player: vision, radar and nothing. Radar shows an unidentified blip until vision identifies the unit. The strategic view draws own units, identified enemies and radar blips with different icons.

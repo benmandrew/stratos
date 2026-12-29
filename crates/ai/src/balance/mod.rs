@@ -7,6 +7,7 @@
 //! fights without the AI. Nothing here feeds back into the AI or the
 //! simulation.
 
+pub mod march;
 pub mod scenario;
 
 use std::sync::Arc;
@@ -248,6 +249,7 @@ impl Stop {
 pub struct Outcome {
     pub stop: Stop,
     pub samples: Vec<Sample>,
+    pub marches: march::Marches,
 }
 
 /// Sets up an AI match on a generated skirmish map of `km` kilometres.
@@ -284,6 +286,7 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> 
     let (mut sim, mut driver) = skirmish(spec.seed, spec.km, players, &spec.ais, Threads::Inline);
     sim.set_factions(players, &spec.factions);
     let mut tracker = Tracker::new(&sim);
+    let mut marches = march::Observer::default();
     let end = spec.minutes * MINUTE;
     let stop = loop {
         if let Some(r) = sim.match_state().result() {
@@ -298,6 +301,7 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> 
         driver.before_tick(&mut sim);
         sim.tick_unhashed();
         tracker.observe(&sim);
+        marches.observe(&sim);
         if !sim.current_tick().is_multiple_of(MINUTE) {
             continue;
         }
@@ -317,6 +321,7 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> 
     Some(Outcome {
         stop,
         samples: tracker.samples,
+        marches: marches.total,
     })
 }
 

@@ -191,6 +191,21 @@ Design in `docs/factions.md`. Models, textures and icons for new types are place
 - [x] Tick and frame benchmarks with all three factions.
 - [x] Review of the whole.
 
+## M19: Large battles
+
+The long columns, the stuck units and the look of a large fight. The user agreed the three design choices: open maps with a few large plateaus, formations on every attack-move, the player's included, and automatic withdrawal for the AI alone.
+
+- [x] Measure: a sweep reports the share of moving units that are stuck, by cause, and the share that march alone.
+- [x] Maps: plateaus with ramps, curved crags and soft hills in place of the ridges; symmetric terrain; lanes at least 300 m wide between the bases.
+- [ ] Routes: a cost near blocked cells, and a cost for crowds in narrow gaps, so that large armies use more than one gap.
+- [ ] Formations: a land group on an attack-move marches as a block, with leaders that wait for the tail and a front of direct-fire units; it forms up again after a gap.
+- [ ] Battle lines: tanks shift to and fro between shots.
+- [ ] AI groups: units leave only as a full group, and stragglers go back.
+- [ ] AI judgement: it weighs local strength before an assault, and withdraws from a fight it is losing.
+- [ ] AI fronts: a flanking group on large assaults, and artillery that opens fire before the line advances.
+- [ ] Effects: track marks, dust behind columns, smoke columns visible from far out, burning wrecks, gun recoil, hull rock and debris.
+- [ ] A sweep over the three mixed pairings, benchmarks and a review.
+
 ## Faction looks
 
 The looks agreed in `docs/game-design.md`, "Faction looks". Technical approach in `docs/architecture.md`, "Graphics".
