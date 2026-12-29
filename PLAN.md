@@ -37,6 +37,10 @@ The code is written, reviewed, and unit tested, and the maps are done. No match 
 
 - [ ] Matches between equal AI players last too long: 12 of seeds 1 to 36 ended within 120 minutes on a 10 km map, before flight, and 7 of seeds 1 to 12 after it. The target is about 45 minutes for 8 players on a 20 km map. Waves arrived strung out over 5 to 7 km, which M19's formations and AI groups address, so measure again after the tuning.
 
+## Match speed
+
+- [ ] The user asked for sweeps 10× faster than at `c4a47cf`, and chose to stop short of it. On the old maps and AI, the code did 1.84× the work per core with every result unchanged, and 768 matches took 179 s on three machines against 804 s for the old code on one. Early stopping would add 1.05 to 1.25× on held-out matches. The figures are in "Balance measurement" in `docs/architecture.md`, and all of them need measuring again on the new maps and AI before anyone relies on them.
+
 ## Faction looks
 
 The looks agreed in `docs/game-design.md`, "Faction looks".

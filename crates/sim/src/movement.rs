@@ -14,7 +14,7 @@
 pub(crate) mod flight;
 pub(crate) mod march;
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
-use crate::nav::{FlowField, FlowKey, FlowSample, FlowTarget, NavGrid, SNAP_RADIUS};
+use crate::nav::{FastMap, FlowField, FlowKey, FlowSample, FlowTarget, NavGrid, Path, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
@@ -83,6 +83,8 @@ const STUCK_GIVE_UP: u16 = 150 * STUCK_UP;
 /// holds more than [`FLOW_CACHE_SOFT_CAP`].
 const FLOW_CACHE_KEEP_TICKS: u32 = 300;
 const FLOW_CACHE_SOFT_CAP: usize = 4_096;
+/// The route cache starts afresh once it holds this many routes.
+const ROUTE_CACHE_CAP: usize = 4_096;
 
 /// How fast a land unit's hull turns to the way it goes, and to its target
 /// in a fight, in radians per second. It moves the way it steers at once.
@@ -102,11 +104,10 @@ const MIN_LEN: usize = 256;
 ///
 /// The cache is derived data. A field is a pure function of its key and
 /// the navigation grid, so whether a field is cached, evicted or
-/// recomputed never changes a result. A `BTreeMap` keeps even eviction
-/// order independent of hashing.
+/// recomputed never changes a result.
 #[derive(Clone, Debug, Default)]
 pub struct FlowCache {
-    map: BTreeMap<FlowKey, (Arc<FlowField>, u32)>,
+    map: FastMap<FlowKey, (Arc<FlowField>, u32)>,
 }
 
 impl FlowCache {
@@ -128,12 +129,67 @@ impl FlowCache {
     }
 }
 
+/// The routes planned since the navigation grid last changed. Units stuck in
+/// a crowd ask for the same route again and again.
+///
+/// Derived data, as [`FlowCache`] is: a route is a pure function of its key,
+/// the grid, and the crowds that its search asked about.
+#[derive(Clone, Debug, Default)]
+pub struct RouteCache {
+    map: FastMap<RouteKey, KeptRoute>,
+}
+
+/// A route, and what was known of the crowds when it was planned.
+#[derive(Clone, Debug, PartialEq)]
+struct KeptRoute {
+    path: Option<Path>,
+    /// Each sector edge whose queue the search asked for, with the units it
+    /// was told of. The same answers give the same route.
+    asked: Vec<(u32, u32)>,
+}
+
+impl KeptRoute {
+    fn plan(nav: &NavGrid, key: RouteKey, crowd: impl Fn(u32) -> u32) -> Self {
+        let (class, start, x, y) = key;
+        let goal = Vec2::new(f32::from_bits(x), f32::from_bits(y));
+        let asked = RefCell::new(Vec::new());
+        let path = nav.find_path_in_crowd(nav.cell_centre(start), goal, class, |edge| {
+            let units = crowd(edge);
+            asked.borrow_mut().push((edge, units));
+            units
+        });
+        let mut asked = asked.into_inner();
+        asked.sort_unstable();
+        asked.dedup();
+        Self { path, asked }
+    }
+
+    /// Whether planning it again among these crowds would give it again.
+    fn holds(&self, crowd: impl Fn(u32) -> u32) -> bool {
+        self.asked.iter().all(|&(edge, units)| crowd(edge) == units)
+    }
+}
+
+/// Clearance class, start cell, and the bits of the goal's coordinates.
+type RouteKey = (u8, u32, u32, u32);
+
+impl RouteCache {
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+}
+
 /// Per-tick scratch for movement. Not part of the state.
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
     /// Each unit's flow key this tick, if it follows a flow field.
     keys: Vec<Option<FlowKey>>,
-    /// The distinct keys, sorted, and their fields.
+    /// Where that key stands in the two lists below. The keys of the
+    /// marches' anchors, `leads`, come after the units'.
+    slot: Vec<u32>,
+    /// The place of each distinct key in them, and the keys and their
+    /// fields, in the order the units come to them.
+    places: FastMap<FlowKey, u32>,
     uniq: Vec<FlowKey>,
     fields: Vec<Arc<FlowField>>,
     /// Whether each unit moves this tick: it has a goal and is not holding
@@ -260,25 +316,47 @@ impl Sim {
             })
             .collect();
         let crowds = self.crowds();
-        let planned: Vec<Option<Route>> = uniq
-            .par_iter()
-            .zip(&existing)
+        let wanted: Vec<Option<(RouteKey, &Group)>> = (uniq.iter().zip(&existing))
             .map(|(&(r, row), have)| {
                 if have.is_some() {
                     return None;
                 }
                 let g = self.groups.get(r.group)?;
-                let start = u.pos[row as usize].xy();
-                Some(Route {
-                    class: r.class,
-                    sector: r.sector,
-                    region: r.region,
-                    path: nav.find_path_in_crowd(start, g.goal, r.class, crowds.on_way(g)),
-                })
+                let start = nav.cell_at(u.pos[row as usize].xy());
+                Some(((r.class, start, g.goal.x.to_bits(), g.goal.y.to_bits()), g))
             })
             .collect();
+        let cache = &self.route_cache.map;
+        let planned: Vec<Option<(RouteKey, KeptRoute)>> = wanted
+            .par_iter()
+            .map(|w| {
+                let (key, g) = (*w)?;
+                let crowd = crowds.on_way(g);
+                if cache.get(&key).is_some_and(|r| r.holds(&crowd)) {
+                    return None;
+                }
+                Some((key, KeptRoute::plan(nav, key, crowd)))
+            })
+            .collect();
+        let routes: Vec<Option<Option<Path>>> = (wanted.iter().zip(&planned))
+            .map(|(w, new)| match new {
+                Some((_, r)) => Some(r.path.clone()),
+                None => w.as_ref().map(|(key, _)| cache[key].path.clone()),
+            })
+            .collect();
+        let cache = &mut self.route_cache.map;
+        if cache.len() > ROUTE_CACHE_CAP {
+            cache.clear();
+        }
+        cache.extend(planned.into_iter().flatten());
         let mut index = Vec::with_capacity(uniq.len());
-        for ((r, _), (have, route)) in uniq.iter().zip(existing.into_iter().zip(planned)) {
+        for ((r, _), (have, path)) in uniq.iter().zip(existing.into_iter().zip(routes)) {
+            let route = path.map(|path| Route {
+                class: r.class,
+                sector: r.sector,
+                region: r.region,
+                path,
+            });
             let k = match (have, route, self.groups.get_mut(r.group)) {
                 (Some(k), _, _) => k,
                 (None, Some(route), Some(g)) => {
@@ -411,10 +489,17 @@ impl Sim {
             .unzip_into_vecs(&mut scratch.keys, &mut scratch.stations);
 
         scratch.uniq.clear();
-        scratch.uniq.extend(scratch.keys.iter().flatten());
-        scratch.uniq.extend(scratch.leads.iter().map(|l| l.1));
-        scratch.uniq.sort_unstable();
-        scratch.uniq.dedup();
+        scratch.places.clear();
+        scratch.slot.clear();
+        let leads = scratch.leads.iter().map(|l| Some(l.1));
+        for key in scratch.keys.iter().copied().chain(leads) {
+            scratch.slot.push(key.map_or(u32::MAX, |k| {
+                *scratch.places.entry(k).or_insert_with(|| {
+                    scratch.uniq.push(k);
+                    scratch.uniq.len() as u32 - 1
+                })
+            }));
+        }
         let cache = &mut self.flow_cache;
         let missing: Vec<FlowKey> = scratch
             .uniq
@@ -914,9 +999,8 @@ impl MoveCtx<'_> {
     }
 
     fn flow(&self, i: usize) -> Option<&FlowField> {
-        let key = self.scratch.keys.get(i).copied().flatten()?;
-        let k = self.scratch.uniq.binary_search(&key).ok()?;
-        Some(&self.scratch.fields[k])
+        let k = *self.scratch.slot.get(i)?;
+        self.scratch.fields.get(k as usize).map(|f| &**f)
     }
 
     fn move_land(&self, mut row: Row) {
@@ -1118,11 +1202,18 @@ mod tests {
     use super::*;
     use crate::commands::{Command, CommandKind};
 
-    /// Every cached field must equal a fresh computation: a field over a
-    /// sector whose cells changed must be dropped, never served stale.
+    /// Every cached field and route must equal a fresh computation: one that
+    /// a change to the grid could alter must be dropped, never served stale.
     fn assert_cache_fresh(sim: &Sim) {
         for (key, (field, _)) in &sim.flow_cache.map {
             assert!(**field == sim.nav.flow_field(*key), "stale field {key:?}");
+        }
+        for (&key, kept) in &sim.route_cache.map {
+            let told = |edge| {
+                let k = kept.asked.binary_search_by_key(&edge, |a| a.0);
+                kept.asked[k.expect("the same questions")].1
+            };
+            assert_eq!(*kept, KeptRoute::plan(&sim.nav, key, told), "stale route");
         }
     }
 
@@ -1197,6 +1288,7 @@ mod tests {
             assert_cache_fresh(&sim);
         }
         assert!(sim.flow_cache.len() > 0, "the route uses flow fields");
+        assert!(!sim.route_cache.map.is_empty(), "the route is kept");
 
         // Drop a structure into the sector the units are crossing. Its
         // fields go at once, and the ones computed next see the structure.

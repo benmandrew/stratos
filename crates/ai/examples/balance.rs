@@ -424,7 +424,7 @@ fn write_csv(dir: &std::path::Path, done: &[Done]) -> std::io::Result<()> {
         }
     }
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("results.csv"))?);
-    writeln!(f, "seed,stop,winner,tick,wall_s,factions")?;
+    writeln!(f, "seed,stop,winner,tick,wall_s,hash,factions")?;
     for d in done {
         let o = &d.outcome;
         let (kind, winner, tick) = match o.stop {
@@ -435,9 +435,10 @@ fn write_csv(dir: &std::path::Path, done: &[Done]) -> std::io::Result<()> {
         };
         writeln!(
             f,
-            "{},{kind},{winner},{tick},{:.1},{}",
+            "{},{kind},{winner},{tick},{:.1},{:016x},{}",
             d.seed,
             d.wall.as_secs_f32(),
+            o.hash,
             names(d)
         )?;
     }

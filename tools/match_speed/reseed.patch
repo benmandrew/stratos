@@ -1,0 +1,32 @@
+diff --git i/crates/ai/src/balance/mod.rs w/crates/ai/src/balance/mod.rs
+index 102e2e7..85f24d5 100644
+--- i/crates/ai/src/balance/mod.rs
++++ w/crates/ai/src/balance/mod.rs
+@@ -288,7 +288,12 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome>
+     sim.set_factions(players, &spec.factions);
+     let mut tracker = Tracker::new(&sim);
+     let end = spec.minutes * MINUTE;
++    let var = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
++    let (at, rep) = (var("RESEED_AT"), var("RESEED_REP").unwrap_or(1));
+     let stop = loop {
++        if at == Some(u64::from(sim.current_tick())) {
++            sim.reseed(spec.seed ^ (0x9e37_79b9_7f4a_7c15u64.wrapping_mul(rep)));
++        }
+         if let Some(r) = sim.match_state().result() {
+             break Stop::Result {
+                 winner: r.winner,
+diff --git i/crates/sim/src/sim.rs w/crates/sim/src/sim.rs
+index e42b514..72e791e 100644
+--- i/crates/sim/src/sim.rs
++++ w/crates/sim/src/sim.rs
+@@ -236,6 +236,10 @@ pub struct Sim {
+ impl Sim {
+     /// A simulation with no units, structures or deposits. Every player
+     /// has the starting economy.
++    /// Experiment only: draws fresh randomness from here on.
++    pub fn reseed(&mut self, seed: u64) {
++        self.seed = seed;
++    }
+     pub fn new(seed: u64, heightmap: Arc<Heightmap>) -> Self {
+         Self::with_map(seed, heightmap, Arc::new(MapInfo::default()))
+     }

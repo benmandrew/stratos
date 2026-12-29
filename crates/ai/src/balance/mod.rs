@@ -250,6 +250,9 @@ pub struct Outcome {
     pub stop: Stop,
     pub samples: Vec<Sample>,
     pub marches: march::Marches,
+    /// The final state's hash, which tells whether a change to the code
+    /// changed the match.
+    pub hash: u64,
 }
 
 /// Sets up an AI match on a generated skirmish map of `km` kilometres.
@@ -322,6 +325,7 @@ pub fn play_out_until(spec: &MatchSpec, cancel: &AtomicBool) -> Option<Outcome> 
         stop,
         samples: tracker.samples,
         marches: marches.total,
+        hash: sim.state_hash(),
     })
 }
 

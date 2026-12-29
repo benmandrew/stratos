@@ -138,14 +138,15 @@ pub struct Snapshot {
 impl Snapshot {
     /// Copies what `view` shows.
     pub fn capture(view: &PlayerView, map: Arc<MapData>) -> Self {
+        // The rows are large: sorting their IDs first moves each row once.
         let mut units: Vec<OwnUnitInfo> = view.own_unit_details().collect();
-        units.sort_unstable_by_key(|u| u.info.id);
+        units.sort_by_cached_key(|u| u.info.id);
         let mut structures: Vec<OwnStructureInfo> = view.own_structure_details().collect();
-        structures.sort_unstable_by_key(|s| s.info.id);
+        structures.sort_by_cached_key(|s| s.info.id);
         let mut enemy_units: Vec<UnitInfo> = view.enemy_units().collect();
-        enemy_units.sort_unstable_by_key(|u| u.id);
+        enemy_units.sort_by_cached_key(|u| u.id);
         let mut enemy_structures: Vec<StructureInfo> = view.enemy_structures().collect();
-        enemy_structures.sort_unstable_by_key(|s| s.id);
+        enemy_structures.sort_by_cached_key(|s| s.id);
         Self {
             player: view.player(),
             tick: view.tick(),

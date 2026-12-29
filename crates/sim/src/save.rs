@@ -44,7 +44,7 @@ use crate::groups::{
     WaypointKind,
 };
 use crate::heightmap::Heightmap;
-use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest};
+use crate::intel::{Ghost, Intel, PlayerIntel, grid_digest, stencils};
 use crate::map::{MapInfo, generate_skirmish_map};
 use crate::math::{Vec2, Vec3};
 use crate::movement::march::March;
@@ -770,7 +770,7 @@ impl Sim {
             return Err("the intel grid does not fit the map".into());
         }
         for (k, pi) in i.players.iter().enumerate() {
-            if !pi.cells.is_empty() && grid_digest(&pi.cells, i.cols) != pi.digest {
+            if !pi.cells.is_empty() && grid_digest(&pi.cells, i.cols) != pi.digest(i.cols) {
                 return Err(format!("player {k}'s intel grid does not match its digest"));
             }
             for g in &pi.ghosts {
@@ -1244,13 +1244,13 @@ impl Persist for PlayerIntel {
     fn put(&self, w: &mut Writer) {
         rle_encode(&self.cells, w);
         self.ghosts.put(w);
-        w.u64(self.digest);
+        w.u64(self.digest.get().copied().unwrap_or(0));
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             cells: rle_decode(r)?,
             ghosts: Persist::get(r)?,
-            digest: r.u64()?,
+            digest: OnceLock::from(r.u64()?),
         })
     }
 }
@@ -1259,6 +1259,11 @@ impl Persist for Intel {
     fn put(&self, w: &mut Writer) {
         w.u32(self.cols);
         w.u32(self.rows);
+        for p in &self.players {
+            // Taken now if nothing has asked for it, as a player writes it
+            // without knowing the width of its grid.
+            p.digest(self.cols);
+        }
         self.players.put(w);
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -1269,6 +1274,7 @@ impl Persist for Intel {
             cols,
             rows,
             sources: vec![Vec::new(); players.len()],
+            stencils: stencils(),
             players,
         })
     }

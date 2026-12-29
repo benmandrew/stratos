@@ -652,6 +652,6 @@ impl Sim {
 /// The flow field of group `id`'s anchor this tick.
 fn lead_field(scratch: &Scratch, id: u32) -> Option<&FlowField> {
     let i = scratch.leads.binary_search_by_key(&id, |l| l.0).ok()?;
-    let k = scratch.uniq.binary_search(&scratch.leads[i].1).ok()?;
-    Some(&scratch.fields[k])
+    let k = *scratch.places.get(&scratch.leads[i].1)?;
+    Some(&scratch.fields[k as usize])
 }

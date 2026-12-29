@@ -21,7 +21,7 @@ use crate::intel::{INTEL_PERIOD, Intel};
 use crate::map::MapInfo;
 use crate::math::{Vec2, Vec3};
 use crate::movement::march::{block, keep_on_map};
-use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, Scratch};
+use crate::movement::{AIR_GAP_M, FlowCache, LAND_GAP_M, RouteCache, Scratch};
 use crate::nav::{CELL_M, NavGrid, SNAP_RADIUS};
 use crate::projectiles::{Projectiles, lifetime_ticks};
 use crate::spatial::{SpatialGrid, StructureGrid};
@@ -221,6 +221,7 @@ pub struct Sim {
     /// Wrecks by area, for reclaim searches.
     pub(crate) wreck_grid: WreckGrid,
     pub(crate) flow_cache: FlowCache,
+    pub(crate) route_cache: RouteCache,
     pub(crate) scratch: Scratch,
     /// Rows of projectiles that finished in phase 5, sorted.
     pub(crate) finished_projectiles: Vec<u32>,
@@ -293,6 +294,7 @@ impl Sim {
             shield_grid,
             wreck_grid,
             flow_cache: FlowCache::default(),
+            route_cache: RouteCache::default(),
             scratch: Scratch::default(),
             finished_projectiles: Vec::new(),
             prev_heading: Vec::new(),
@@ -486,7 +488,7 @@ impl Sim {
         self.rebuild_spatial();
         timings.spatial = lap();
         if self.tick.is_multiple_of(INTEL_PERIOD) {
-            self.update_intel();
+            self.update_intel(hashed);
         }
         timings.intel = lap();
         self.engineer_logic();
@@ -1431,6 +1433,7 @@ impl Sim {
             touched.sort_unstable();
             touched.dedup();
             self.nav.rebuild_sectors(&touched);
+            self.route_cache.clear();
             self.nav_changed(&touched);
         }
         if self.stats.structures_removed != removed_before
@@ -1447,12 +1450,12 @@ impl Sim {
     pub(crate) fn rebuild_structure_grid(&mut self) {
         let s = &self.structures;
         self.structure_grid.rebuild(
-            s.len(),
+            &s.owner,
             |j| s.footprint[j].bounds(),
             |j| s.stype[j].def().targetable(),
         );
         self.shield_grid.rebuild(
-            s.len(),
+            &s.owner,
             |j| {
                 let c = s.footprint[j].centre();
                 let r = s.stype[j].def().shield.map_or(0.0, |sh| sh.radius);

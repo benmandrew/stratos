@@ -39,12 +39,8 @@ pub const fn max_step(layer: Layer) -> f32 {
     }
 }
 
-/// Cells per task in the parallel prefix sum.
-const PREFIX_CHUNK: usize = 1 << 14;
-
-/// The longest prefix sum done on one thread. Below this, splitting the
-/// work costs more than it saves.
-const SERIAL_PREFIX_MAX: usize = 1 << 16;
+/// Cells counted together when the grid is rebuilt: the bits of one word.
+const SPAN: usize = 64;
 
 /// Fewest units per task when finding cells.
 const MIN_LEN: usize = 256;
@@ -54,11 +50,20 @@ const MIN_LEN: usize = 256;
 /// side's units.
 const BLOCK_CELLS: u32 = 16;
 
+/// Cells per side of the smaller blocks that a short search looks at before
+/// it visits any cell, so a block is 256 m across. Most searches find no
+/// enemy near.
+const NEAR_CELLS: u32 = 4;
+
 /// One layer's units, sorted by cell.
 #[derive(Clone, Debug, Default)]
 pub struct LayerGrid {
     /// Start of each cell's run in the arrays below, plus one end entry.
     starts: Vec<u32>,
+    /// Scratch, all zero between rebuilds: each cell's count of units, and a
+    /// bit for each cell that has any.
+    counts: Vec<u32>,
+    held: Vec<u64>,
     /// Dense unit row of each entry.
     pub rows: Vec<u32>,
     /// Ground position of each entry.
@@ -74,6 +79,41 @@ pub struct LayerGrid {
     pub owner: Vec<u8>,
 }
 
+impl LayerGrid {
+    /// Turns the counts into the end of each cell's run, clears them, and
+    /// returns the total. Few cells hold units, and the cells between two
+    /// that do share one value. Values never fall from one cell to the next,
+    /// so such a stretch needs no writing if its ends are right already.
+    fn sum_counts(&mut self) -> u32 {
+        let mut acc = 0;
+        let mut next = 0;
+        let fill = |gap: &mut [u32], v: u32| {
+            if let (Some(&a), Some(&b)) = (gap.first(), gap.last())
+                && (a != v || b != v)
+            {
+                gap.fill(v);
+            }
+        };
+        for (k, held) in self.held.iter_mut().enumerate() {
+            let mut held = std::mem::take(held);
+            while held != 0 {
+                let c = k * SPAN + held.trailing_zeros() as usize;
+                held &= held - 1;
+                fill(&mut self.starts[next..c], acc);
+                acc += std::mem::take(&mut self.counts[c]);
+                self.starts[c] = acc;
+                next = c + 1;
+            }
+        }
+        fill(&mut self.starts[next..], acc);
+        acc
+    }
+}
+
+/// Each block's owner mask, with bit `owner % 32` set when a unit of that
+/// owner stands in it.
+type Masks = OnceLock<Vec<u32>>;
+
 #[derive(Clone, Debug)]
 pub struct SpatialGrid {
     cols: u32,
@@ -83,11 +123,12 @@ pub struct SpatialGrid {
     /// Blocks of [`BLOCK_CELLS`] × [`BLOCK_CELLS`] cells across and down.
     block_cols: u32,
     block_rows: u32,
-    /// Per layer, each block's owner mask, with bit `owner % 32` set when
-    /// a unit of that owner stands in it. Built on first use after each
-    /// rebuild, by whichever search needs it first; its content does not
-    /// depend on which.
-    blocks: [OnceLock<Vec<u32>>; 2],
+    /// Per layer, the masks of the blocks, and of the smaller blocks of
+    /// [`NEAR_CELLS`] a side. Built on first use after each rebuild, by
+    /// whichever search needs them first; their content does not depend on
+    /// which.
+    blocks: [Masks; 2],
+    near: [Masks; 2],
     /// Scratch: (layer, cell) of each unit.
     cell_of: Vec<(u8, u32)>,
 }
@@ -107,6 +148,8 @@ impl SpatialGrid {
         let n = cols as usize * rows as usize + 1;
         let layer = || LayerGrid {
             starts: vec![0; n],
+            counts: vec![0; n],
+            held: vec![0; n.div_ceil(SPAN)],
             ..LayerGrid::default()
         };
         Self {
@@ -117,6 +160,7 @@ impl SpatialGrid {
             block_cols: cols.div_ceil(BLOCK_CELLS),
             block_rows: rows.div_ceil(BLOCK_CELLS),
             blocks: [OnceLock::new(), OnceLock::new()],
+            near: [OnceLock::new(), OnceLock::new()],
             cell_of: Vec::new(),
         }
     }
@@ -143,29 +187,18 @@ impl SpatialGrid {
                 (layer_index(t.def().layer) as u8, r * cols + c)
             })
             .collect_into_vec(&mut self.cell_of);
-        for b in &mut self.blocks {
+        for b in self.blocks.iter_mut().chain(&mut self.near) {
             b.take();
         }
 
-        // Count each cell's units at its own index. A layer that held no
-        // units last tick still has every entry at zero.
-        for l in &mut self.layers {
-            if !l.rows.is_empty() {
-                l.starts.fill(0);
-            }
-        }
-        let mut counts = [0usize; 2];
         for &(l, c) in &self.cell_of {
-            self.layers[usize::from(l)].starts[c as usize] += 1;
-            counts[usize::from(l)] += 1;
+            let layer = &mut self.layers[usize::from(l)];
+            layer.counts[c as usize] += 1;
+            layer.held[c as usize / SPAN] |= 1 << (c as usize % SPAN);
         }
-        for (l, &count) in self.layers.iter_mut().zip(&counts) {
-            // Each entry becomes the end of its cell's run, and the end
-            // entry, which counted nothing, the total.
-            if count > 0 {
-                prefix_sum(&mut l.starts);
-            }
-            let n = count;
+        for l in &mut self.layers {
+            // The end entry, which counts nothing, becomes the total.
+            let n = l.sum_counts() as usize;
             l.rows.resize(n, 0);
             l.pos.resize(n, Vec2::ZERO);
             l.radius.resize(n, 0.0);
@@ -264,22 +297,36 @@ impl SpatialGrid {
 }
 
 impl SpatialGrid {
-    /// A layer's block owner masks.
-    fn blocks(&self, li: usize) -> &[u32] {
-        self.blocks[li].get_or_init(|| {
-            let g = &self.layers[li];
-            let mut masks = vec![0u32; (self.block_cols * self.block_rows) as usize];
-            for (&p, &owner) in g.pos.iter().zip(&g.owner) {
-                let (c, r) = self.col_row(p);
-                let b = (r / BLOCK_CELLS) * self.block_cols + c / BLOCK_CELLS;
-                masks[b as usize] |= 1 << (owner % 32);
-            }
-            masks
+    /// A layer's owner masks, for blocks of `side` × `side` cells.
+    fn masks(&self, li: usize, side: u32) -> Vec<u32> {
+        let g = &self.layers[li];
+        let cols = self.cols.div_ceil(side);
+        let mut masks = vec![0u32; (cols * self.rows.div_ceil(side)) as usize];
+        for (&p, &owner) in g.pos.iter().zip(&g.owner) {
+            let (c, r) = self.col_row(p);
+            masks[(r / side * cols + c / side) as usize] |= 1 << (owner % 32);
+        }
+        masks
+    }
+
+    /// Whether a unit of a layer that is not `mine`'s may stand within
+    /// `reach` of `p`.
+    fn others_near(&self, li: usize, p: Vec2, reach: f32, mine: u8) -> bool {
+        let masks = self.near[li].get_or_init(|| self.masks(li, NEAR_CELLS));
+        let others = !(1u32 << (mine % 32));
+        let cols = self.cols.div_ceil(NEAR_CELLS);
+        let (c0, r0) = self.col_row(Vec2::new((p.x - reach).max(0.0), (p.y - reach).max(0.0)));
+        let (c1, r1) = self.col_row(p + Vec2::new(reach, reach));
+        let (c0, c1) = (c0 / NEAR_CELLS, c1 / NEAR_CELLS);
+        (r0 / NEAR_CELLS..=r1 / NEAR_CELLS).any(|r| {
+            let row = &masks[(r * cols + c0) as usize..=(r * cols + c1) as usize];
+            row.iter().fold(0, |a, m| a | m) & others != 0
         })
     }
 
     /// As [`for_each_ring`](Self::for_each_ring), for a caller that ignores
-    /// the units of owner `mine`. A long search visits rings of blocks
+    /// the units of owner `mine`. A short search first makes sure that some
+    /// other unit may be in reach. A long search visits rings of blocks
     /// instead of cells, and skips each block that holds only `mine`'s
     /// units. It still visits every other unit strictly nearer than the
     /// final best, so a nearest-first search finds the same result; only
@@ -293,12 +340,15 @@ impl SpatialGrid {
         mut f: impl FnMut(usize) -> f32,
     ) {
         let block = BLOCK_CELLS as f32 / self.inv_cell;
-        if reach < 2.0 * block {
-            return self.for_each_ring(layer, p, reach, f);
-        }
         let li = layer_index(layer);
+        if reach < 2.0 * block {
+            if self.others_near(li, p, reach, mine) {
+                self.for_each_ring(layer, p, reach, f);
+            }
+            return;
+        }
         let g = &self.layers[li];
-        let masks = self.blocks(li);
+        let masks = self.blocks[li].get_or_init(|| self.masks(li, BLOCK_CELLS));
         let others = !(1u32 << (mine % 32));
         let (cc, cr) = self.col_row(p);
         let (bc, br) = ((cc / BLOCK_CELLS) as i64, (cr / BLOCK_CELLS) as i64);
@@ -369,6 +419,9 @@ pub struct StructureGrid {
     /// The cell range (first column, first row, last column, last row)
     /// of each structure row, or `None` for one not listed.
     spans: Vec<Option<(u32, u32, u32, u32)>>,
+    /// Each cell's owner mask, with bit `owner % 32` set when a structure
+    /// of that owner is listed in it.
+    masks: Vec<u32>,
 }
 
 impl StructureGrid {
@@ -383,6 +436,7 @@ impl StructureGrid {
             entries: Vec::new(),
             first: Vec::new(),
             spans: Vec::new(),
+            masks: vec![0; cols as usize * rows as usize],
         }
     }
 
@@ -396,13 +450,14 @@ impl StructureGrid {
     /// its rectangle `bounds(row)` overlaps.
     pub fn rebuild(
         &mut self,
-        n: usize,
+        owners: &[u8],
         bounds: impl Fn(usize) -> (Vec2, Vec2),
         include: impl Fn(usize) -> bool,
     ) {
         self.spans.clear();
         self.starts.fill(0);
-        for i in 0..n {
+        self.masks.fill(0);
+        for (i, owner) in owners.iter().enumerate() {
             if !include(i) {
                 self.spans.push(None);
                 continue;
@@ -413,7 +468,9 @@ impl StructureGrid {
             self.spans.push(Some((c0, r0, c1, r1)));
             for r in r0..=r1 {
                 for c in c0..=c1 {
-                    self.starts[(r * self.cols + c) as usize + 1] += 1;
+                    let k = (r * self.cols + c) as usize;
+                    self.starts[k + 1] += 1;
+                    self.masks[k] |= 1 << (owner % 32);
                 }
             }
         }
@@ -487,61 +544,22 @@ impl StructureGrid {
         }
     }
 
+    /// Whether a structure that is not `mine`'s may lie within `reach` of
+    /// `p`.
+    pub fn others_near(&self, p: Vec2, reach: f32, mine: u8) -> bool {
+        let others = !(1u32 << (mine % 32));
+        let (c0, r0) = self.col_row(p - Vec2::new(reach, reach));
+        let (c1, r1) = self.col_row(p + Vec2::new(reach, reach));
+        (r0..=r1).any(|r| {
+            let row = &self.masks[(r * self.cols + c0) as usize..=(r * self.cols + c1) as usize];
+            row.iter().fold(0, |a, m| a | m) & others != 0
+        })
+    }
+
     /// Whether no structure is listed.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
-}
-
-/// Cells per block in [`scan`].
-const SCAN_BLOCK: usize = 16;
-
-/// Turns counts into inclusive prefix sums in place, and returns the
-/// total. Most cells hold no unit, so a block of zero counts is filled
-/// with the running total instead of summed cell by cell.
-fn scan(v: &mut [u32]) -> u32 {
-    let mut acc = 0u32;
-    let (blocks, rest) = v.as_chunks_mut::<SCAN_BLOCK>();
-    for block in blocks {
-        if block.iter().fold(0, |a, &x| a | x) == 0 {
-            block.fill(acc);
-        } else {
-            for x in block.iter_mut() {
-                acc += *x;
-                *x = acc;
-            }
-        }
-    }
-    for x in rest {
-        acc += *x;
-        *x = acc;
-    }
-    acc
-}
-
-/// Turns counts into inclusive prefix sums in place: in parallel chunks
-/// for a long slice, on this thread for a short one.
-fn prefix_sum(v: &mut [u32]) {
-    if v.len() <= SERIAL_PREFIX_MAX {
-        scan(v);
-        return;
-    }
-    let sums: Vec<u32> = v.par_chunks_mut(PREFIX_CHUNK).map(scan).collect();
-    let mut offsets = Vec::with_capacity(sums.len());
-    let mut acc = 0u32;
-    for s in sums {
-        offsets.push(acc);
-        acc += s;
-    }
-    v.par_chunks_mut(PREFIX_CHUNK)
-        .zip(offsets)
-        .for_each(|(chunk, off)| {
-            if off != 0 {
-                for x in chunk.iter_mut() {
-                    *x += off;
-                }
-            }
-        });
 }
 
 #[cfg(test)]
@@ -724,7 +742,8 @@ mod tests {
             let h = 10.0 + 150.0 * crate::rng::unit_f32(r << 12);
             (c - Vec2::new(h, h), c + Vec2::new(h, h))
         };
-        g.rebuild(n as usize, bounds, |i| i % 7 != 3);
+        let owners: Vec<u8> = (0..n).map(|i| u8::from(i % 40 == 0)).collect();
+        g.rebuild(&owners, bounds, |i| i % 7 != 3);
         for (k, q) in [
             Vec2::new(0.0, 0.0),
             Vec2::new(3000.0, 2000.0),
@@ -742,27 +761,10 @@ mod tests {
                 by_row.sort_unstable();
                 assert_eq!(by_row, by_cell, "query {k} within {reach}");
                 assert!(reach < 1000.0 || !by_row.is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn prefix_sum_matches_serial() {
-        // Dense and sparse counts, on both sides of the parallel cut-off
-        // and with lengths that are not a whole number of scan blocks.
-        let dense = |i: u32| i % 7;
-        let sparse = |i: u32| u32::from(i % 997 == 3) * (i % 5 + 1);
-        for len in [0, 1, 15, 17, 1_000, SERIAL_PREFIX_MAX as u32 + 9, 100_000] {
-            for count in [&dense as &dyn Fn(u32) -> u32, &sparse] {
-                let mut v: Vec<u32> = (0..len).map(count).collect();
-                let mut expect = v.clone();
-                let mut acc = 0;
-                for x in &mut expect {
-                    acc += *x;
-                    *x = acc;
+                for mine in 0..3 {
+                    let others = by_row.iter().any(|&i| owners[i] != mine);
+                    assert_eq!(g.others_near(q, reach, mine), others);
                 }
-                prefix_sum(&mut v);
-                assert_eq!(v, expect, "length {len}");
             }
         }
     }
@@ -774,8 +776,13 @@ mod tests {
         let extent = Vec2::new(3000.0, 2000.0);
         let mut g = SpatialGrid::new(extent);
         let cells = (g.cols * g.rows) as usize;
-        for round in 0..8u64 {
-            let n = [300, 0, 40, 1, 0, 500, 2, 300][round as usize];
+        for round in 0..100u64 {
+            // After the first rounds a few units at a time, so that long
+            // stretches of empty cells keep or change their value.
+            let n = match [300, 0, 40, 1, 0, 500, 2, 300].get(round as usize) {
+                Some(&n) => n,
+                None => crate::rng::rand_u64(8, round as u32, 0, 0) % 12,
+            };
             let pos: Vec<Vec3> = (0..n)
                 .map(|i| {
                     let r = crate::rng::rand_u64(7, round as u32, i, 0);
