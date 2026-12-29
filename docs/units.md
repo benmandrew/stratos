@@ -91,6 +91,43 @@ Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100,
 | T2 | 900 | 200 | 2,400 | 250 m | 3,000 m | 50 energy/s |
 | T3 | 1,800 | 750 | 12,000 | 300 m | 6,000 m | 200 energy/s |
 
+## Brood
+
+Brood's own types, from `crates/sim/src/unit_types/brood.rs` and `structure_types/brood.rs`. [factions.md](factions.md) has the rules. A nest builds the T1 units. The higher ones are fused from the units named, in 5 s, or 20 s for the colossus, and their mass and energy are what went into them.
+
+| Unit | Tier | Health | Speed | Mass | Energy | Build (s) or fused from | Weapon: kind, range, damage, reload |
+|---|---|---|---|---|---|---|---|
+| Drone | 1 | 100 | 11 | 35 | 280 | 6 | none |
+| Gnat | 1 | 40 | 130 | 20 | 400 | 4 | none |
+| Raider | 1 | 91 | 16 | 30 | 240 | 5 | shard gun: direct, 90 m, 4.5, 0.5 s |
+| Spitter | 1 | 42 | 11 | 30 | 240 | 5 | light mortar: ballistic, 30–320 m, 16.2 (blast radius 10), 3 s |
+| Needler | 1 | 72 | 14 | 30 | 240 | 5 | needle gun: direct, air only, 200 m, 3.2 (blast radius 4), 0.4 s |
+| Wasp | 1 | 110 | 110 | 40 | 600 | 6 | air needles: direct, air only, 120 m, 7, 0.3 s |
+| Stinger | 1 | 130 | 70 | 50 | 750 | 7 | strafing gun: direct, 90 m, 8, 0.5 s |
+| Mauler | 2 | 520 | 13 | 120 | 960 | 4 raiders | heavy shard gun: direct, 110 m, 21, 0.5 s |
+| Lobber | 2 | 260 | 10 | 120 | 960 | 4 spitters | mortar: ballistic, 50–480 m, 96 (blast radius 14), 4 s |
+| Thorn | 2 | 405 | 12 | 120 | 960 | 4 needlers | thorn burst: direct, air only, 280 m, 39 (blast radius 10), 1 s |
+| Hornet | 2 | 700 | 115 | 160 | 2,400 | 4 wasps | heavy air needles: direct, air only, 160 m, 29, 0.3 s |
+| Locust | 2 | 900 | 65 | 200 | 3,000 | 4 stingers | heavy strafing gun: direct, 120 m, 31, 0.5 s |
+| Ravager | 3 | 2,990 | 11 | 480 | 3,840 | 4 maulers | breaching gun: direct, 150 m, 205 (blast radius 3), 1 s |
+| Bombard | 3 | 2,080 | 8 | 480 | 3,840 | 4 lobbers | heavy mortar: ballistic, 100–650 m, 410 (blast radius 20), 5 s |
+| Colossus | 4 | 65,000 | 6 | 5,760 | 46,080 | 12 ravagers or bombards | claws: direct, 140 m, 1,300 (blast radius 14), 1 s; spine volley: homing, land and air, 300 m, 560 (blast radius 8), 1 s |
+
+Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70 and 75 m, and the stinger and locust at 45 and 50 m. The colossus leaves 16 raiders when it dies.
+
+| Structure | Mass | Energy | Work (s) | Health | Effect |
+|---|---|---|---|---|---|
+| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.5 / 3.5 mass/s |
+| Power cell T1 / T2 | 70 / 440 | 280 / 3,600 | 11 / upgrade 50 | 350 / 1,500 | 15 / 120 energy/s |
+| Mass vat | 150 | 1,500 | 15 | 700 | +1,000 mass capacity |
+| Energy vat | 120 | 1,200 | 15 | 700 | +8,000 energy capacity |
+| Nest | 220 | 2,200 | 45 | 2,500 | builds T1 units; 0.5 mass/s if no older nest is within 150 m |
+| Spine turret T1 / T2 | 120 / 380 | 1,200 / 3,800 | 18 / upgrade 40 | 1,600 / 5,000 | direct, 150 m, 26, 0.8 s / 210 m, 125 (blast radius 3), 1.5 s |
+| Needle turret | 100 | 1,000 | 16 | 1,100 | direct, air only, 260 m, 15 (blast radius 4), 0.4 s |
+| Feeler | 60 | 500 | 15 | 250 | radar 1,800 m, 15 energy/s upkeep |
+
+Vision: drone 160, gnat 600, raider 170, spitter 160, needler 240, wasp 240, stinger 220, mauler 190, lobber 180, thorn 320, hornet 280, locust 240, ravager 220, bombard 200, colossus 260. Structures: siphons 120 / 140, power cells 120 / 150, vats 100, nest 200, spine turrets 200 / 250, needle turret 300, feeler 200.
+
 ## Lattice
 
 The rules for rail, riding, assembly lines, and the railway gun are in [factions.md](factions.md). The source of truth is `lattice.rs` under `crates/sim/src/unit_types/` and `crates/sim/src/structure_types/`.

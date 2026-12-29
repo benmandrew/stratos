@@ -34,11 +34,10 @@ First measurement of Lattice against Bastion, over seeds 1 to 8 on a 10 km map w
 - The faction is part of the match setup and cannot change once the first tick has run. Every player is Bastion unless told otherwise.
 - An order to build, queue or upgrade to another faction's type is ignored, for people and AI players alike.
 - The commander is the same for every faction.
-- Until Brood has a roster, it builds Bastion's types and its AI players play as Bastion's do.
 
 ### Provisional rules: experimentals
 
-- Experimentals are tier 4, cost about 20,000 mass and 200,000 energy, and count as one unit toward the cap.
+- Experimentals are tier 4, cost about 20,000 mass and 200,000 energy (Brood's colossus less; see below), and count as one unit toward the cap.
 - T3 engineers build Bastion's and Lattice's experimentals in the open, from a site that several engineers can work on. The site can be seen, attacked and cancelled like a structure's. When it is complete, the unit stands in its place.
 - An experimental cannot board a transport. Its wreck holds 80% of its mass, as others do.
 - The site is a T3 structure with the unit's cost. It blocks the ground while it stands, and engineers can repair it. The unit starts with the share of its health that the site had. Factories cannot build experimentals.
@@ -73,24 +72,39 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ## Brood
 
+### Provisional rules: roster
+
+- Seven T1 types come from nests: drone, gnat (air scout), raider, spitter (artillery), needler (anti-air), wasp (fighter) and stinger (gunship). There is no land scout. The rest are reached only by fusing. [units.md](units.md#brood) lists them.
+- Raiders fuse into maulers, then ravagers; spitters into lobbers, then bombards. Needlers, wasps and stingers stop at T2, as thorns, hornets and locusts. Drones and gnats do not fuse.
+- One for one, the T1 combat units have less than half the health of Bastion's and cost half as much or less. The land units are faster, and every gun is shorter. Their combat value per mass is lower too, because fusing gives higher tiers for nothing.
+- Brood has turrets and radar, but no shields, long-range guns or transports.
+
 ### Provisional rules: economy
 
 - Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
-- A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 1.5 mass/s, if no other finished nest of the player stands within 150 m, so a wide base earns more than a dense one.
-- Brood extractors upgrade once, to T2. Its generators reach T2.
-- Every Brood combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m at 2 mass/s for its owner. It never leaves its path to do so.
+- A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.5 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one. The first draft gave 1.5 mass/s, which paid for a nest in under three minutes.
+- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.5 mass/s, and 3.5 at T2, against Bastion's 2, 6 and 18.
+- Every Brood land combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m of its edge at 2 mass/s. Its owner gains half of what it takes. It never leaves its path to do so. Aircraft do not eat.
 
 ### Provisional rules: fusing
 
 - Four units of one type fuse into one of the next type in its line. Fusing costs nothing but time: the units gather, then take 5 s, during which they cannot fire and can be hit.
+- A new order to a member, or its death, ends the fusion for its whole set. So does failing to gather within 60 s. The others are left idle.
 - The fused unit holds the sum of the four units' mass, and its combat value follows the tier table: about 1.3× per mass at T2 and 1.7× at T3. Its health starts at the mean health share of the four.
-- A player orders a selection to fuse, or sets a nest group to *auto-fuse*, which fuses its units at the rally point up to a chosen tier.
-- Fusing frees unit-cap slots: 4 become 1.
+- A player orders a selection to fuse, or sets a nest group to *auto-fuse*, which fuses its idle units within 90 m of the rally point up to a chosen tier: off, T2, T3 or colossi.
+- Fusing frees unit-cap slots: 4 become 1. The units that fuse leave no wrecks and do not count as losses.
 
 ### Provisional rules: colossus
 
-- Fused from 12 T3 land units of any type, in 20 s. Health 120,000, speed 6 m/s, footprint radius 18 m, with heavy claws (a short-range blast) and a spine volley against land and air.
-- On death it splits into 16 T1 raiders and leaves a wreck with the rest of its mass.
+- Fused from 12 T3 land units of any type, in 20 s. Speed 6 m/s, footprint radius 18 m, with heavy claws (a short-range blast) and a spine volley against land and air.
+- It holds the mass of what went into it: 192 T1 units, or 5,760 mass, against about 20,000 for the other experimentals. Its health is 65,000, not the first draft's 120,000, so that its combat value per mass is 2× that of a raider, as the tier table asks.
+- On death it splits into 16 T1 raiders and leaves a wreck with 80% of its mass, less what the raiders hold. At the unit cap it gives only as many as fit, and none once its owner is defeated.
+
+### Provisional rules: AI
+
+- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi from T3 units waiting at the rally point.
+- Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
+- On seeds 1 to 8 (10 km, 90 minutes) with Brood as player 1, Brood wins 2, Bastion 1, and 5 stall. With Bastion as player 1, Brood wins 4, Bastion none, and 4 stall. Decided matches last 28 to 78 minutes. M18 tunes this.
 
 ## Lattice
 

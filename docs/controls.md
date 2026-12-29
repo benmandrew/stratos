@@ -49,9 +49,12 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | Escape | Disarm Q, P, G, R, T, U or E; stop placing; hide the key help |
 | H | Stop the selected units, which ends their waypoints, patrol and guard. Selected finished structures halt their upgrade, or drop the unit their factory is building |
 | Delete, Backspace | Cancel the selected unfinished sites, with a refund; also a finished siege walker site that waits for a unit slot |
+| X | Brood: fuse the selected units, four of a type into one of the next tier, or 12 T3 land units into a colossus. Units left over are left alone. The Fuse button does the same |
 | B | Bastion: step the power grid's focus through balanced, factories, shields, and guns, whatever is selected. A click on the grid button in the top bar does the same |
 
 The grid button shows the focus and the share of its full bonus reached in the last tick; balanced, it shows the shares of factories, shields, and guns. Its tooltip shows the surplus energy, how much of it the grid spends, and what each bonus gives.
+
+Nests show an auto-fuse button at the end of their panel: a left-click steps it from off to T2, T3 and colossi, and a right-click steps it back. The selection panel counts the units that gather to fuse and those fusing.
 
 For a Lattice player, plain lines on the ground show the player's track: a pale line for track linked to a hub, and a red one for track that is not. A white ring is a unit riding. While a structure of the network is being placed, lines show the track and junctions that would come with it. A selected factory shows its run of one type and the speed that gives, an unlinked extractor says that it pays nothing, and a railway gun shows how far it is deployed.
 

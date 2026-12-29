@@ -172,10 +172,10 @@ Design in `docs/factions.md`. Models, textures and icons for new types are place
 
 ## M16: Brood
 
-- [ ] Roster, nests, drones and economy.
-- [ ] Fusing, auto-fuse and wreck eating.
-- [ ] Colossus.
-- [ ] AI and interface.
+- [x] Roster, nests, drones and economy.
+- [x] Fusing, auto-fuse and wreck eating.
+- [x] Colossus.
+- [x] AI and interface.
 
 ## M17: Lattice
 
