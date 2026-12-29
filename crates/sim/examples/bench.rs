@@ -19,6 +19,11 @@
 //! snapshots kept for seeking back; the bench reports their memory per
 //! game-minute and the time of the slowest seeks back.
 //!
+//! With `--fuse`, the run is another one: Brood players with at most 2,000
+//! raiders each, 9,600 in all unless a number says otherwise, eat the
+//! wrecks they stand among, then get one order each to fuse everything in
+//! the same tick. The bench reports the slowest ticks of both.
+//!
 //! Run with `cargo run --release -p sim --example bench`. Pass a number to
 //! change the tick count, and `--economy` for the economy scenario.
 
@@ -111,6 +116,10 @@ fn main() {
         .iter()
         .find(|a| !a.starts_with("--"))
         .map_or(TICKS, |s| s.parse().expect("tick count"));
+    if args.iter().any(|a| a == "--fuse") {
+        let given = args.iter().any(|a| !a.starts_with("--"));
+        return fuse(if given { ticks } else { 9_600 });
+    }
     let t = Instant::now();
     let (map, info) = if economy {
         let (m, i) = generate_skirmish_map(SEED, MAP_SAMPLES, usize::from(ECONOMY_PLAYERS));
@@ -354,6 +363,109 @@ fn main() {
     if let Some(r) = recorder {
         replay_seeks(&r.replay(&sim));
     }
+}
+
+/// `count` raiders of as many Brood players as the unit cap needs, each
+/// player's in a block of its own on the ridged map, among the wrecks of
+/// half as many more. They stand and eat for a while, then are all ordered
+/// to fuse in one tick.
+fn fuse(count: u32) {
+    const ORDER_TICK: u32 = 110;
+    const RUN: u32 = 500;
+    let cap = sim::UNIT_CAP;
+    let players = count.div_ceil(cap) as u8;
+    let map = Arc::new(Heightmap::generate_test_map(SEED, MAP_SAMPLES, MAP_SAMPLES));
+    let centre = map.extent() * 0.5;
+    let mut sim = Sim::with_map(SEED, map, Arc::new(MapInfo::default()));
+    sim.set_factions(usize::from(players), &[sim::Faction::Brood]);
+    let order = |sim: &mut Sim, player: u8, seq: u32, kind: CommandKind| {
+        let tick = sim.current_tick();
+        sim.insert_command(Command {
+            tick,
+            player,
+            seq,
+            kind,
+        })
+        .unwrap();
+    };
+    let spawn = |i: u32| {
+        let (p, k) = ((i / cap) as u8, i % cap);
+        let block = Vec2::new((f32::from(p) - 2.0) * 800.0, 0.0);
+        CommandKind::DebugSpawn {
+            pos: centre + block + Vec2::new((k % 45) as f32, (k / 45) as f32) * 10.0,
+            unit_type: UnitTypeId::RAIDER,
+        }
+    };
+    let own = |sim: &Sim, p: u8, of: fn(usize) -> bool| -> Vec<UnitHandle> {
+        let u = sim.units();
+        let rows = (0..u.len()).filter(|&i| u.owners()[i] == p);
+        rows.enumerate()
+            .filter(|&(k, _)| of(k))
+            .map(|(_, i)| u.handle_at(i))
+            .collect()
+    };
+    // Every second unit dies in the second tick, and is replaced.
+    for i in 0..count {
+        order(&mut sim, (i / cap) as u8, i, spawn(i));
+    }
+    sim.tick();
+    for p in 0..players {
+        let units = own(&sim, p, |k| k % 2 == 1);
+        order(&mut sim, p, 0, CommandKind::DebugKill { units });
+    }
+    sim.tick();
+    for i in (0..count).filter(|i| i % 2 == 1) {
+        order(&mut sim, (i / cap) as u8, i, spawn(i));
+    }
+    sim.tick();
+    println!(
+        "{} raiders of {players} players, {} wrecks",
+        sim.units().len(),
+        sim.wrecks().len()
+    );
+    let mut ticks: Vec<(Duration, u32, PhaseTimings)> = Vec::new();
+    while sim.current_tick() < RUN {
+        let tick = sim.current_tick();
+        if tick == ORDER_TICK {
+            slowest("eating", &mut ticks);
+            for p in 0..players {
+                let units = own(&sim, p, |_| true);
+                order(&mut sim, p, 0, CommandKind::Fuse { units });
+            }
+        }
+        let t = Instant::now();
+        sim.tick();
+        if tick >= 10 {
+            ticks.push((t.elapsed(), tick, sim.timings()));
+        }
+    }
+    sim.check_invariants().unwrap();
+    slowest("fusing, ordered at tick 110", &mut ticks);
+    let fused: u64 = (0..players).map(|p| sim.mechanic_uses(p)).sum();
+    println!("fused into {fused}, final hash {:016x}", sim.state_hash());
+}
+
+/// Prints the slowest of `ticks`, with each phase over 1 ms, and clears
+/// them.
+fn slowest(what: &str, ticks: &mut Vec<(Duration, u32, PhaseTimings)>) {
+    let mean = ticks.iter().map(|t| t.0).sum::<Duration>() / ticks.len() as u32;
+    println!("{what}: mean tick {mean:.2?}, by phase:");
+    for (k, name) in PhaseTimings::NAMES.iter().enumerate() {
+        let all = ticks.iter().map(|t| t.2.as_array()[k]);
+        print!(" {name} {:.2?}", all.sum::<Duration>() / ticks.len() as u32);
+    }
+    println!();
+    ticks.sort_by_key(|t| std::cmp::Reverse(t.0));
+    for (time, tick, phases) in &ticks[..3] {
+        print!("  tick {tick:>3}: {time:.2?}");
+        for (name, d) in PhaseTimings::NAMES.iter().zip(phases.as_array()) {
+            if d >= Duration::from_millis(1) {
+                print!(", {name} {d:.2?}");
+            }
+        }
+        println!();
+    }
+    ticks.clear();
 }
 
 /// Plays `replay` back, keeping snapshots for seeking, and reports their

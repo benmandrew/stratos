@@ -337,6 +337,17 @@ fn gather(sim: &mut Sim, rows: &[usize], into: UnitTypeId) {
     if let Some(g) = sim.groups.get_mut(group) {
         g.fuse = true;
     }
+    // Most sets are neighbours on open ground. Those need no route, and an
+    // order to a whole army makes hundreds of sets in one tick.
+    if into.def().layer == Layer::Land {
+        for &i in rows {
+            let u = &mut sim.units;
+            let class = u.unit_type[i].def().clearance;
+            if sim.nav.line_clear(u.pos[i].xy(), u.dest[i], class) {
+                u.mv[i].flags = move_flags::DIRECT;
+            }
+        }
+    }
     // Group IDs only grow, so the list stays sorted.
     sim.brood.fusions.push(Fusion {
         group,
