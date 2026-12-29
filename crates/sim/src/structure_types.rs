@@ -62,6 +62,10 @@ pub enum StructureKind {
     /// structure, but when it is complete the unit stands in its place:
     /// see [`StructureType::assembles`].
     Assembly,
+    /// A Lattice rail hub: units board and leave trains here.
+    RailHub,
+    /// A Lattice rail junction: one step of a rail network.
+    RailJunction,
 }
 
 impl StructureKind {

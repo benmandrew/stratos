@@ -84,13 +84,38 @@ pub struct Icon {
     pub tier: u8,
 }
 
+/// The type of Bastion's whose model and icon a Lattice type borrows, as a
+/// placeholder until Lattice has its own. Every other type stands for
+/// itself.
+pub fn stand_in(t: UnitTypeId) -> UnitTypeId {
+    use UnitTypeId as U;
+    match t {
+        U::LATTICE_ENGINEER_T1 => U::ENGINEER_T1,
+        U::LATTICE_OUTRIDER => U::SCOUT,
+        U::LATTICE_LINE_TANK => U::LIGHT_TANK,
+        U::LATTICE_FIELD_GUN => U::LIGHT_ARTILLERY,
+        U::LATTICE_AA_CARRIER => U::MOBILE_AA,
+        U::LATTICE_SPOTTER => U::AIR_SCOUT,
+        U::LATTICE_FIGHTER => U::INTERCEPTOR,
+        U::LATTICE_ENGINEER_T2 => U::ENGINEER_T2,
+        U::LATTICE_MEDIUM_TANK => U::MAIN_BATTLE_TANK,
+        U::LATTICE_LEVEL_BOMBER => U::LIGHT_BOMBER,
+        U::LATTICE_ENGINEER_T3 => U::ENGINEER_T3,
+        U::LATTICE_HEAVY_TANK => U::ASSAULT_WALKER,
+        U::LATTICE_HEAVY_GUN => U::HEAVY_ARTILLERY,
+        U::LATTICE_HEAVY_AA_CARRIER => U::HEAVY_AA,
+        U::LATTICE_HEAVY_FIGHTER => U::AIR_SUPERIORITY,
+        _ => t,
+    }
+}
+
 /// The icon of a unit type.
 pub fn unit_icon(t: UnitTypeId) -> Icon {
     use Mark as M;
     use Shape as S;
     use UnitTypeId as U;
     let def = t.def();
-    let (shape, mark) = match t {
+    let (shape, mark) = match stand_in(t) {
         U::COMMANDER => (S::Commander, M::Commander),
         U::ENGINEER_T1 | U::ENGINEER_T2 | U::ENGINEER_T3 => (S::Land, M::Engineer),
         U::SCOUT => (S::Land, M::Intel),
@@ -130,7 +155,12 @@ pub fn structure_icon(t: StructureTypeId) -> Icon {
         StructureKind::EnergyStorage => (S::Structure, M::EnergyStorage),
         StructureKind::LandFactory => (S::Factory, M::LandFactory),
         StructureKind::AirFactory => (S::Factory, M::AirFactory),
-        StructureKind::Turret if t == T::ANTI_AIR_T1 || t == T::ANTI_AIR_T2 => {
+        StructureKind::Turret
+            if matches!(
+                t,
+                T::ANTI_AIR_T1 | T::ANTI_AIR_T2 | T::LATTICE_ANTI_AIR_T1 | T::LATTICE_ANTI_AIR_T2
+            ) =>
+        {
             (S::Structure, M::AntiAir)
         }
         StructureKind::Turret => (S::Structure, M::DirectFire),
@@ -142,6 +172,9 @@ pub fn structure_icon(t: StructureTypeId) -> Icon {
             S::Structure,
             def.assembles.map_or(M::None, |u| unit_icon(u).mark),
         ),
+        // Placeholders, until Lattice has marks of its own.
+        StructureKind::RailHub => (S::Structure, M::Transport),
+        StructureKind::RailJunction => (S::Structure, M::Sniper),
     };
     Icon {
         shape,
@@ -498,13 +531,15 @@ mod tests {
         (0..).map(StructureTypeId).take_while(|t| t.get().is_some())
     }
 
+    /// A faction may borrow another's icons for the same role, so icons
+    /// must differ within each faction, the shared types included.
     #[test]
     fn every_unit_type_has_its_own_icon() {
         let mut seen = HashMap::new();
         for t in every_unit() {
             let icon = unit_icon(t);
             assert_ne!(icon.mark, Mark::None, "{} has no marking", t.def().name);
-            if let Some(other) = seen.insert(icon, t) {
+            if let Some(other) = seen.insert((t.def().faction, icon), t) {
                 panic!("{} and {} share an icon", t.def().name, other.def().name);
             }
         }
@@ -519,7 +554,7 @@ mod tests {
             }
             let icon = structure_icon(t);
             assert_ne!(icon.mark, Mark::None, "{} has no marking", t.def().name);
-            if let Some(other) = seen.insert(icon, t) {
+            if let Some(other) = seen.insert((t.def().faction, icon), t) {
                 panic!("{} and {} share an icon", t.def().name, other.def().name);
             }
         }

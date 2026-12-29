@@ -1514,7 +1514,7 @@ fn strategic_bomber(r: f32) -> Model {
 pub fn unit_model(t: U) -> Model {
     let def = t.def();
     let r = def.radius;
-    match t {
+    match crate::icons::stand_in(t) {
         U::ENGINEER_T1 => engineer(r, 1),
         U::ENGINEER_T2 => engineer(r, 2),
         U::ENGINEER_T3 => engineer(r, 3),
@@ -1593,9 +1593,10 @@ mod tests {
 
     #[test]
     fn silhouettes_differ() {
-        // No two types share the same bounds and vertex count.
+        // No two types share the same bounds and vertex count, apart from
+        // those that borrow another faction's model.
         let mut seen: Vec<(String, [i32; 7])> = Vec::new();
-        for t in all() {
+        for t in all().filter(|&t| crate::icons::stand_in(t) == t) {
             let m = unit_model(t);
             let (lo, hi) = m.bounds();
             let r = t.def().radius;

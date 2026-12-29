@@ -591,6 +591,9 @@ pub fn structure_model(t: S) -> Model {
         StructureKind::Radar => radar(s, h, tier),
         StructureKind::Shield => shield(s, h),
         StructureKind::Artillery => artillery(s, h),
+        // Placeholders, until Lattice has models of its own.
+        StructureKind::RailHub => storage(s, h, false),
+        StructureKind::RailJunction => storage(s, h, true),
     }
 }
 
