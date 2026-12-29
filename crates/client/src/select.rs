@@ -213,7 +213,7 @@ fn preselect(
     let s = game.sim.structures();
     for j in 0..s.len() {
         let kind = s.types()[j].def().kind;
-        let pick = (options.select_factories && kind == sim::StructureKind::LandFactory)
+        let pick = (options.select_factories && kind.makes(sim::Layer::Land))
             || (options.select_radar && kind == sim::StructureKind::Radar);
         if s.owners()[j] == 0 && pick {
             selection.structures.insert(s.ids()[j].0);

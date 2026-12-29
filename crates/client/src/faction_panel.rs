@@ -4,6 +4,10 @@
 //! A faction with controls adds them in its function here, with a button
 //! action of its own in `ui.rs`.
 //!
+//! Brood's units fuse on a click of the Fuse button, which shows with any
+//! unit selected that can fuse, or on X. The nests' panel has a button that
+//! steps how far their units fuse on their own at the rally point.
+//!
 //! Bastion's power grid matters whatever is selected, so its control is a
 //! button in the player's row of the top bar instead: the focus and the
 //! share of the bonus reached. A click or B steps the focus.
@@ -13,25 +17,33 @@
 //! the rails, and the junctions an extractor or hub being placed would
 //! add. The factory panel gives each assembly line's speed.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use bevy::prelude::*;
 use sim::{
     CommandKind, Faction, GridFocus, PowerGrid, Sim, StructureHandle, StructureKind,
-    StructureTypeId, UnitTypeId,
+    StructureTypeId, UNIT_TYPES, UnitHandle, UnitTypeId, brood,
 };
 
 use crate::intel::Viewpoint;
 use crate::link::HeldGizmos;
 use crate::select::{Selection, send};
-use crate::ui::Control;
+use crate::ui::{Action, BRIGHT, BUTTON, Control, Live, font};
 use crate::{Game, to_world};
 
+/// The part of the command panel that is being filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    BuildMenu,
+    Factory,
+}
+
 /// Adds the controls of `faction` to the command panel.
-pub fn spawn(panel: &mut ChildSpawnerCommands, faction: Faction) {
+pub fn spawn(panel: &mut ChildSpawnerCommands, faction: Faction, place: Place) {
     match faction {
         Faction::Bastion => bastion(panel),
-        Faction::Brood => brood(panel),
+        Faction::Brood => brood(panel, place),
         Faction::Lattice => lattice(panel),
     }
 }
@@ -131,7 +143,154 @@ fn grid_tip(focus: GridFocus, grid: &PowerGrid) -> String {
     s
 }
 
-fn brood(_panel: &mut ChildSpawnerCommands) {}
+/// The auto-fuse setting, in the nests' panel.
+fn brood(panel: &mut ChildSpawnerCommands, place: Place) {
+    if place == Place::Factory {
+        panel.spawn((
+            Action::AutoFuse,
+            small_button(),
+            BackgroundColor(BUTTON),
+            children![(
+                Text::default(),
+                font(12.0),
+                TextColor(BRIGHT),
+                Live::AutoFuseLabel
+            )],
+        ));
+    }
+}
+
+fn small_button() -> Node {
+    Node {
+        padding: UiRect::axes(px(8), px(5)),
+        align_self: AlignSelf::Start,
+        ..default()
+    }
+}
+
+/// The Fuse button, for units that can fuse.
+pub fn fuse_button(panel: &mut ChildSpawnerCommands) {
+    panel.spawn((
+        Action::Fuse,
+        small_button(),
+        BackgroundColor(BUTTON),
+        children![(Text::new("Fuse (X)"), font(12.0), TextColor(BRIGHT))],
+    ));
+}
+
+/// The auto-fuse tier a click leads to: off, T2, T3, colossi, and round
+/// again; `forward` false goes the other way.
+pub fn next_auto_fuse(now: u8, forward: bool) -> u8 {
+    match (now, forward) {
+        (0 | 1, true) => 2,
+        (2 | 3, true) => now + 1,
+        (_, true) => 0,
+        (0 | 1, false) => 4,
+        (2, false) => 0,
+        (_, false) => now - 1,
+    }
+}
+
+pub fn auto_fuse_label(tier: u8) -> &'static str {
+    match tier {
+        0 | 1 => "Auto-fuse: off",
+        2 => "Auto-fuse: to T2",
+        3 => "Auto-fuse: to T3",
+        _ => "Auto-fuse: to colossi",
+    }
+}
+
+pub fn auto_fuse_tip() -> String {
+    format!(
+        "Auto-fuse: a left-click goes one step up, a right-click one down\n\
+         units that wait idle within {:.0} m of this group's rally point fuse on their own\n\
+         off, to T2, to T3, or to colossi",
+        brood::RALLY_M
+    )
+}
+
+pub fn fuse_tip() -> String {
+    format!(
+        "Fuse (X): every {} units of one type gather and become one of the next tier in {:.0} s\n\
+         {} T3 land units of any type become a colossus in {:.0} s\n\
+         they hold their fire meanwhile; a new order or a death ends it",
+        brood::FUSE_COUNT,
+        brood::FUSE_SECS,
+        brood::COLOSSUS_COUNT,
+        brood::COLOSSUS_SECS
+    )
+}
+
+/// Tooltip lines on what a unit type is fused from and into.
+pub fn fuse_lines(s: &mut String, t: UnitTypeId) {
+    let d = t.def();
+    let from = |f: &&sim::UnitType| f.fuses_into == Some(t);
+    let from: Vec<_> = UNIT_TYPES.iter().filter(from).map(|f| f.name).collect();
+    if !from.is_empty() {
+        let n = brood::fuse_count(t);
+        let _ = write!(s, "\nfused from {n} x {}", from.join(" or "));
+        let _ = write!(s, ", worth {:.0} mass, {:.0} energy", d.mass, d.energy);
+    }
+    if let Some(into) = d.fuses_into {
+        let n = brood::fuse_count(into);
+        let _ = write!(s, "\n{n} fuse into 1 {}", into.def().name);
+    }
+}
+
+/// Tooltip lines on a nest's income.
+pub fn nest_lines(s: &mut String, t: StructureTypeId) {
+    if t.def().kind == StructureKind::Nest {
+        let _ = write!(
+            s,
+            "\nproduces {} mass/s, unless an older nest stands within {:.0} m",
+            brood::NEST_INCOME,
+            brood::NEST_SPACING_M
+        );
+    }
+}
+
+/// The selection panel's line on units that gather or fuse.
+pub fn fusing_text(s: &mut String, sim: &Sim, rows: &[usize]) {
+    let sets: Vec<f32> = rows.iter().filter_map(|&i| sim.fusing(i)).collect();
+    if !sets.is_empty() {
+        let gathering = sets.iter().filter(|&&f| f == 0.0).count();
+        let most = sets.iter().copied().fold(0.0, f32::max);
+        if !s.ends_with('\n') {
+            s.push('\n');
+        }
+        let _ = write!(s, "{gathering} gather to fuse, ");
+        let _ = write!(s, "{} fusing", sets.len() - gathering);
+        if most > 0.0 {
+            let _ = write!(s, ", {:.0}%", most * 100.0);
+        }
+    }
+}
+
+/// Orders the selected units that can to fuse, by owner.
+pub fn fuse(game: &mut Game, selection: &mut Selection) {
+    let u = game.sim.units();
+    let mut by_owner: BTreeMap<u8, Vec<UnitHandle>> = BTreeMap::new();
+    for i in selection.unit_rows(game) {
+        if u.types()[i].def().fuses_into.is_some() {
+            let handles = by_owner.entry(u.owners()[i]).or_default();
+            handles.push(u.handle_at(i));
+        }
+    }
+    for (player, units) in by_owner {
+        send(game, selection, player, CommandKind::Fuse { units });
+    }
+}
+
+/// X fuses the selected units.
+pub fn fuse_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut game: ResMut<Game>,
+    mut selection: ResMut<Selection>,
+) {
+    if keys.just_pressed(KeyCode::KeyX) {
+        fuse(&mut game, &mut selection);
+    }
+}
 
 fn lattice(panel: &mut ChildSpawnerCommands) {
     panel.spawn((
@@ -397,6 +556,34 @@ mod tests {
         assert!(structure_note(StructureTypeId::LAND_FACTORY_T1).is_none());
         assert!(unit_note(UnitTypeId::LATTICE_RAILWAY_GUN).is_some());
         assert!(unit_note(UnitTypeId::LIGHT_TANK).is_none());
+    }
+
+    #[test]
+    fn the_auto_fuse_button_steps_both_ways() {
+        let mut tier = 0;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let next = next_auto_fuse(tier, true);
+            assert_eq!(next_auto_fuse(next, false), tier);
+            seen.push(auto_fuse_label(tier));
+            tier = next;
+        }
+        assert_eq!(tier, 0);
+        seen.dedup();
+        assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
+    fn stats_say_how_units_fuse() {
+        let stats = crate::ui::unit_stats;
+        let raider = stats(UnitTypeId::RAIDER);
+        assert!(raider.contains("4 fuse into 1 mauler"), "{raider}");
+        let colossus = stats(UnitTypeId::COLOSSUS);
+        assert!(colossus.contains("12 x ravager or bombard"), "{colossus}");
+        assert!(!colossus.contains("build time"), "{colossus}");
+        assert!(!stats(UnitTypeId::LIGHT_TANK).contains("fuse"));
+        let nest = crate::ui::structure_stats(StructureTypeId::NEST);
+        assert!(nest.contains("0.5 mass/s"), "{nest}");
     }
 
     #[test]

@@ -182,6 +182,14 @@ impl State {
     }
 }
 
+impl Sim {
+    /// How far the set in which unit row `i` gathers or fuses has come, 0
+    /// to 1: 0 while it gathers.
+    pub fn fusing(&self, i: usize) -> Option<f32> {
+        self.brood.progress(self.units.mv[i].group, self.tick)
+    }
+}
+
 /// Checks loaded state, once types and owners are known to be valid, and
 /// the invariants after a tick.
 pub(crate) fn validate(sim: &Sim) -> Result<(), String> {

@@ -27,6 +27,8 @@
 //!   time; hovering an Upgrade button shows its cost and time. The
 //!   selection panel shows the stats for a selection of one type, and is
 //!   hidden while nothing is selected.
+//! - Units of Brood that can fuse get a Fuse button, and its nests an
+//!   auto-fuse setting; see `faction_panel.rs`.
 //! - In play as Bastion, a button after the counts shows the power grid's
 //!   focus and bonus, and steps the focus; see `faction_panel.rs`.
 //! - While an order key waits for a click, or a structure is being
@@ -37,21 +39,22 @@ use std::fmt::Write;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use sim::{CommandKind, Faction, Layer, StructureTypeId, UNIT_TYPES, UnitTypeId};
+use sim::{CommandKind, Faction, StructureKind, StructureTypeId, UNIT_TYPES, UnitTypeId};
 
 use crate::camera::{RtsCamera, ground_at};
+use crate::faction_panel::Place;
 use crate::select::{Mode, Selection, send};
 use crate::view::{PLAYER_COLOURS, player_name};
 use crate::{Game, Options, faction_panel};
 
 /// Text colours.
 const DIM: Color = Color::srgb(0.6, 0.6, 0.6);
-const BRIGHT: Color = Color::srgb(0.92, 0.92, 0.92);
+pub const BRIGHT: Color = Color::srgb(0.92, 0.92, 0.92);
 const MASS: Color = Color::srgb(0.4, 0.9, 0.45);
 const ENERGY: Color = Color::srgb(1.0, 0.85, 0.25);
 const WARN: Color = Color::srgb(1.0, 0.3, 0.25);
 const PANEL: Color = Color::srgba(0.02, 0.03, 0.05, 0.78);
-const BUTTON: Color = Color::srgb(0.16, 0.19, 0.24);
+pub const BUTTON: Color = Color::srgb(0.16, 0.19, 0.24);
 const BUTTON_LOCKED: Color = Color::srgb(0.1, 0.11, 0.13);
 const BUTTON_ON: Color = Color::srgb(0.2, 0.42, 0.3);
 /// Width of the resource bars, in pixels.
@@ -144,7 +147,7 @@ pub struct Placing {
 
 /// What a button does.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-enum Action {
+pub enum Action {
     Build(StructureTypeId),
     Queue(UnitTypeId),
     Repeat,
@@ -152,6 +155,8 @@ enum Action {
     Upgrade,
     Clear,
     Grid,
+    Fuse,
+    AutoFuse,
 }
 
 /// Marks a panel that takes the pointer.
@@ -220,12 +225,13 @@ struct TooltipText;
 
 /// Factory panel parts updated every frame.
 #[derive(Component)]
-enum Live {
+pub enum Live {
     Header,
     Queue,
     Count(UnitTypeId),
     RepeatLabel,
     UpgradeLabel,
+    AutoFuseLabel,
 }
 
 /// The translucent box that shows where a structure would go.
@@ -238,7 +244,7 @@ struct GhostMaterials {
     invalid: Handle<StandardMaterial>,
 }
 
-fn font(size: f32) -> TextFont {
+pub fn font(size: f32) -> TextFont {
     TextFont {
         font_size: FontSize::Px(size),
         ..default()
@@ -711,6 +717,8 @@ fn show_tooltip(
         Some((Action::Build(t), at, size)) => (structure_stats(t), at, size),
         Some((Action::Queue(t), at, size)) => (unit_stats(t), at, size),
         Some((Action::Grid, at, size)) => (grid.0.clone(), at, size),
+        Some((Action::Fuse, at, size)) => (faction_panel::fuse_tip(), at, size),
+        Some((Action::AutoFuse, at, size)) => (faction_panel::auto_fuse_tip(), at, size),
         Some((Action::Upgrade, at, size)) if upgrade.0.is_some() => {
             (upgrade.0.map_or_else(String::new, upgrade_stats), at, size)
         }
@@ -862,6 +870,7 @@ pub fn unit_stat_lines(t: UnitTypeId) -> String {
         };
     }
     s.push_str(faction_panel::unit_note(t).unwrap_or_default());
+    faction_panel::fuse_lines(&mut s, t);
     s
 }
 
@@ -896,6 +905,7 @@ pub fn structure_stats(t: StructureTypeId) -> String {
             d.mass_income, d.energy_income
         );
     }
+    faction_panel::nest_lines(&mut s, t);
     if d.mass_storage > 0.0 || d.energy_storage > 0.0 {
         let _ = write!(
             s,
@@ -1052,6 +1062,7 @@ fn click_buttons(
         .find(|&&j| s.types()[j].def().kind.is_factory())
         .and_then(|&j| game.sim.factory_groups().get(s.factories()[j].group));
     let repeat = group.is_some_and(|g| g.repeat);
+    let auto_fuse = group.map_or(0, |g| g.auto_fuse);
     let queued: Vec<UnitTypeId> = group.map(|g| g.queue.clone()).unwrap_or_default();
     let count = if shift { 5 } else { 1 };
     let kind = match action {
@@ -1079,6 +1090,14 @@ fn click_buttons(
             faction_panel::step_grid(&mut game, &mut selection, player);
             return;
         }
+        Action::Fuse => {
+            faction_panel::fuse(&mut game, &mut selection);
+            return;
+        }
+        Action::AutoFuse => CommandKind::SetAutoFuse {
+            factories,
+            tier: faction_panel::next_auto_fuse(auto_fuse, left),
+        },
         Action::Group => CommandKind::GroupFactories { factories },
         Action::Upgrade => CommandKind::Upgrade { structures: mine },
         Action::Clear => {
@@ -1430,6 +1449,7 @@ fn update_selection_panel(
         if engineers > 0 {
             let _ = write!(s, "{engineers} engineers, {working} working");
         }
+        faction_panel::fusing_text(s, &game.sim, &rows);
         // Transports: passengers aboard and slots used.
         let carried = game.sim.transports();
         let (mut transports, mut passengers, mut used, mut slots) = (0, 0, 0, 0);
@@ -1493,7 +1513,7 @@ fn update_selection_panel(
     if def.mass_income > 0.0 || def.energy_income > 0.0 {
         let _ = writeln!(
             s,
-            "produces {:.0} mass/s, {:.0} energy/s",
+            "produces {} mass/s, {} energy/s",
             def.mass_income, def.energy_income
         );
     }
@@ -1541,16 +1561,18 @@ enum PanelKey {
     },
     Factory {
         faction: Faction,
-        layer: Layer,
+        kind: StructureKind,
         upgrade: Option<StructureTypeId>,
     },
+    /// Units that can fuse.
+    Fuse,
     Upgrade {
         to: StructureTypeId,
     },
 }
 
 /// The panel the selection calls for: the build menu for engineers, the
-/// factory panel for factories, an upgrade button for other structures
+/// Fuse button for units that can fuse, the factory panel for factories, an upgrade button for other structures
 /// that upgrade.
 fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey {
     let units = game.sim.units();
@@ -1568,7 +1590,13 @@ fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey 
         return PanelKey::Build { faction, tier };
     }
     if !selection.ids.is_empty() {
-        return PanelKey::None;
+        let fuses = (selection.unit_rows(game).into_iter())
+            .any(|i| own(units.owners()[i]) && units.types()[i].def().fuses_into.is_some());
+        return if fuses {
+            PanelKey::Fuse
+        } else {
+            PanelKey::None
+        };
     }
     let rows: Vec<usize> = selection
         .structure_rows(game)
@@ -1580,13 +1608,13 @@ fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey 
     };
     let def = s.types()[first].def();
     let upgrade = rows.iter().find_map(|&j| s.types()[j].def().upgrade_to);
-    match def.kind.builds() {
-        Some(layer) => PanelKey::Factory {
+    match def.kind {
+        kind if kind.is_factory() => PanelKey::Factory {
             faction,
-            layer,
+            kind,
             upgrade,
         },
-        None => def
+        _ => def
             .upgrade_to
             .map_or(PanelKey::None, |to| PanelKey::Upgrade { to }),
     }
@@ -1672,11 +1700,12 @@ fn rebuild_command_panel(
                     }
                 });
             }
-            faction_panel::spawn(panel, faction);
+            faction_panel::spawn(panel, faction, Place::BuildMenu);
         }
+        PanelKey::Fuse => faction_panel::fuse_button(panel),
         PanelKey::Factory {
             faction,
-            layer,
+            kind,
             upgrade,
         } => {
             panel.spawn((
@@ -1689,13 +1718,16 @@ fn rebuild_command_panel(
                     ..default()
                 },
             ));
+            let made = |id: UnitTypeId, t: u8| id.def().tier == t && kind.makes(id.def().layer);
             for t in 1..=3u8 {
+                if !faction.units().any(|id| made(id, t)) {
+                    continue;
+                }
                 panel.spawn(row()).with_children(|r| {
                     r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
                     for id in faction.units() {
-                        let def = id.def();
-                        if def.layer == layer && def.tier == t {
-                            button(r, Action::Queue(id), def.name);
+                        if made(id, t) {
+                            button(r, Action::Queue(id), id.def().name);
                         }
                     }
                 });
@@ -1753,7 +1785,7 @@ fn rebuild_command_panel(
                     ..default()
                 },
             ));
-            faction_panel::spawn(panel, faction);
+            faction_panel::spawn(panel, faction, Place::Factory);
         }
         PanelKey::Upgrade { to } => {
             let def = to.def();
@@ -1821,14 +1853,19 @@ fn update_command_panel(
                 t.clear();
                 let _ = write!(
                     t,
-                    "{} group {gid}, {} factor{}, T{top_tier}",
-                    if def.kind.builds() == Some(Layer::Air) {
-                        "Air"
-                    } else {
-                        "Land"
+                    "{} group {gid}, {} {}, T{top_tier}",
+                    match def.kind {
+                        StructureKind::Nest => "Nest",
+                        StructureKind::AirFactory => "Air",
+                        _ => "Land",
                     },
                     members.len(),
-                    if members.len() == 1 { "y" } else { "ies" },
+                    match (def.kind, members.len()) {
+                        (StructureKind::Nest, 1) => "nest",
+                        (StructureKind::Nest, _) => "nests",
+                        (_, 1) => "factory",
+                        _ => "factories",
+                    },
                 );
                 t.push('\n');
                 for (k, &j) in members.iter().enumerate().take(8) {
@@ -1884,6 +1921,10 @@ fn update_command_panel(
                 t.clear();
                 let _ = write!(t, "Repeat {}", if group.repeat { "on" } else { "off" });
             }
+            Live::AutoFuseLabel => {
+                t.clear();
+                t.push_str(faction_panel::auto_fuse_label(group.auto_fuse));
+            }
             Live::UpgradeLabel => {
                 t.clear();
                 if let Some(to) = next {
@@ -1896,6 +1937,7 @@ fn update_command_panel(
         bg.0 = match action {
             Action::Queue(u) if u.def().tier > top_tier => BUTTON_LOCKED,
             Action::Repeat if group.repeat => BUTTON_ON,
+            Action::AutoFuse if group.auto_fuse > 0 => BUTTON_ON,
             _ => BUTTON,
         };
     }

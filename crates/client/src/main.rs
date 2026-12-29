@@ -255,7 +255,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST]
   --select METRES    Start with every unit within METRES of the centre of
                      the view selected.
   --select-engineers Start with blue's engineers selected.
-  --select-factories Start with blue's land factories selected.
+  --select-factories Start with blue's land factories, or nests, selected.
   --select-radar     Start with blue's radar structures selected, showing
                      their ranges.
   --ghost TYPE       Start placing a structure, such as t1-land-factory or

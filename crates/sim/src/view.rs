@@ -325,10 +325,7 @@ impl<'a> PlayerView<'a> {
                     cargo: carried.map_or_else(Vec::new, |e| e.cargo.clone()),
                     carry_jobs: carried.map_or_else(Vec::new, |e| e.jobs.clone()),
                     board: group.and_then(|g| g.board),
-                    fusing: self
-                        .sim
-                        .brood
-                        .progress(u.mv[i].group, self.sim.current_tick()),
+                    fusing: self.sim.fusing(i),
                 }
             })
     }

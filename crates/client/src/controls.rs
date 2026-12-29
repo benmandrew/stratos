@@ -16,7 +16,8 @@
 //! - C centres the camera on the commander, F on the selection, and J on
 //!   the last alert. Alt with a digit goes to a camera bookmark, and Ctrl
 //!   and Alt with a digit sets one.
-//! - B steps the power grid of a Bastion player; see `faction_panel.rs`.
+//! - X fuses the selected units of a Brood player, and B steps the power
+//!   grid of a Bastion player; see `faction_panel.rs`.
 //! - Alt with a right-click orders a march, without Lattice's rail; see
 //!   `select.rs`.
 //! - `?` shows or hides the key help.
@@ -74,6 +75,7 @@ Orders     right-click: move, attack, guard your own, reclaim, repair, or a rall
            Shift queues waypoints, engineer jobs and structures to build
            H stop units, or halt structures' upgrades and units in production
            Delete or Backspace cancel unfinished sites
+           X fuse the selected units (Brood)
            B power grid: balanced, factories, shields, guns (Bastion)
            Alt+right-click march: go on foot, not by rail (Lattice)
 Game       Space pause   +/- speed   . one tick while paused   F6 save   F9 load
@@ -103,6 +105,7 @@ impl Plugin for ControlsPlugin {
                     idle_keys,
                     camera_keys,
                     crate::faction_panel::grid_key,
+                    crate::faction_panel::fuse_key,
                     toggle_help,
                 )
                     .chain()
