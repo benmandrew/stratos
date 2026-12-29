@@ -83,7 +83,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
 - A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.4 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one. The first draft gave 1.5 mass/s, which paid for a nest in under three minutes.
-- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.5 mass/s, and 2.75 at T2, against Bastion's 2, 6 and 18.
+- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.5 mass/s, and 2.85 at T2, against Bastion's 2, 6 and 18.
 - Every Brood land combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m of its edge at 2 mass/s. Its owner gains half of what it takes. It never leaves its path to do so. Aircraft do not eat.
 
 ### Provisional rules: fusing
@@ -105,7 +105,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
-- Against Bastion, on seeds 1 to 96 (10 km, 90 minutes) with each in turn as player 1, Brood wins 46, Bastion 42, and 104 stall. That is 52% for Brood, with a standard error of about 5 points; the aim is for Bastion to be slightly ahead. What a T2 siphon gives moves the result: at 2.85 mass/s Brood wins 43 to 37 over the same matches, and at 2.95 it wins 33 to 23 on seeds 1 to 64. Small samples mislead here: at 2.95, seeds 1 to 32 gave 14 to 15 and seeds 33 to 64 gave 19 to 8. Brood tends to win in the first hour, and Bastion, with about 4 times Brood's income by then, after it.
+- Against Bastion, on seeds 1 to 96 (10 km, 90 minutes) with each in turn as player 1, Brood wins 45, Bastion 50, and 97 stall. That is 47% for Brood, with a standard error of about 5 points, and fits the aim of Bastion slightly ahead. What a T2 siphon gives sets the result: over the same matches Brood wins 41% at 2.75 mass/s and 52% at 2.9. Small samples mislead here: before Bastion's lanes, one setting gave 14 wins to 15 on seeds 1 to 32 and 19 to 8 on seeds 33 to 64. All but 2 of Brood's wins come within an hour, and Bastion, with about 4 times Brood's income by then, wins from 64 minutes on.
 - Colossi are rare. In 8 of those matches, played to a result, one Brood AI fused a colossus: seed 13 as player 2, at 42 minutes. It lived for 18 minutes. The AI holds back T3 units for one only above 60 mass/s of income and with no enemy land unit near its base.
 
 ## Lattice
