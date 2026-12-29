@@ -77,7 +77,7 @@ pub(super) fn role(t: U) -> Role {
     }
     match t {
         U::SCOUT | U::LATTICE_OUTRIDER => Role::Scout,
-        U::AIR_SCOUT | U::LATTICE_SPOTTER => Role::AirScout,
+        U::AIR_SCOUT | U::GNAT | U::LATTICE_SPOTTER => Role::AirScout,
         // A railway gun goes where its track goes: see `lattice`.
         _ if d.rail_bound => Role::None,
         _ if d.weapons.is_empty() => Role::None,

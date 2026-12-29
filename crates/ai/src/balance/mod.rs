@@ -85,6 +85,16 @@ impl Tracker {
             for (owner, mass) in gone(&self.units, &units) {
                 self.lost[usize::from(owner)][0] += mass;
             }
+            // Units that fused are gone, but not lost: the new unit holds
+            // their mass.
+            let u = sim.units();
+            for i in 0..u.len() {
+                let (id, d) = (u.ids()[i], u.types()[i].def());
+                let fused = !d.buildable && d.faction.is_some();
+                if fused && self.units.binary_search_by_key(&id, |x| x.0).is_err() {
+                    self.lost[usize::from(u.owners()[i])][0] -= d.mass;
+                }
+            }
             self.units = units;
             let structures = alive_structures(sim);
             for (owner, mass) in gone(&self.structures, &structures) {

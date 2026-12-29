@@ -568,7 +568,7 @@ fn strategic(sim: &Sim, p: u8) -> (u8, usize, usize) {
         }
         let d = st.types()[j].def();
         match d.kind {
-            StructureKind::LandFactory | StructureKind::AirFactory => tier = tier.max(d.tier),
+            kind if kind.is_factory() => tier = tier.max(d.tier),
             StructureKind::Shield => shields += 1,
             StructureKind::Artillery => guns += 1,
             _ => {}

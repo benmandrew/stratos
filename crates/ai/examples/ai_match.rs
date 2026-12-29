@@ -501,7 +501,7 @@ fn print_report(sim: &Sim, players: usize) {
             }
             let d = st.types()[j].def();
             match d.kind {
-                StructureKind::LandFactory | StructureKind::AirFactory => {
+                kind if kind.is_factory() => {
                     factories += 1;
                     tier = tier.max(d.tier);
                 }

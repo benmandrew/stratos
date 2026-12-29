@@ -1,10 +1,11 @@
 //! The strategic layer: economy, factories, engineers and upgrades.
 
 use sim::{
-    Active, CommandKind, Footprint, Job, Layer, OwnStructureInfo, StructureKind,
+    Active, CommandKind, Faction, Footprint, Job, Layer, OwnStructureInfo, StructureKind,
     StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2,
 };
 
+use super::army::{Role, role};
 use super::transport::{LIFT_M, TRANSPORTS};
 use super::{Brain, stream};
 
@@ -29,6 +30,26 @@ const LAND_MIX: [&[(U, u32)]; 3] = [
         (U::SNIPER, 1),
     ],
 ];
+/// More artillery, against an enemy that plays Brood and comes in crowds.
+const LAND_MIX_AGAINST_BROOD: [&[(U, u32)]; 3] = [
+    &[
+        (U::LIGHT_TANK, 5),
+        (U::SCOUT, 1),
+        (U::LIGHT_ARTILLERY, 5),
+        (U::MOBILE_AA, 2),
+    ],
+    &[
+        (U::MAIN_BATTLE_TANK, 5),
+        (U::MISSILE_LAUNCHER, 2),
+        (U::MOBILE_FLAK, 2),
+    ],
+    &[
+        (U::ASSAULT_WALKER, 3),
+        (U::HEAVY_ARTILLERY, 3),
+        (U::HEAVY_AA, 1),
+        (U::SNIPER, 1),
+    ],
+];
 const AIR_MIX: [&[(U, u32)]; 3] = [
     &[(U::INTERCEPTOR, 3), (U::LIGHT_BOMBER, 2), (U::AIR_SCOUT, 1)],
     &[(U::GUNSHIP, 3), (U::INTERCEPTOR, 1)],
@@ -37,6 +58,12 @@ const AIR_MIX: [&[(U, u32)]; 3] = [
         (U::STRATEGIC_BOMBER, 2),
         (U::HEAVY_GUNSHIP, 2),
     ],
+];
+/// Bombers rather than fighters, for the same reason.
+const AIR_MIX_AGAINST_BROOD: [&[(U, u32)]; 3] = [
+    &[(U::INTERCEPTOR, 1), (U::LIGHT_BOMBER, 3), (U::AIR_SCOUT, 1)],
+    AIR_MIX[1],
+    AIR_MIX[2],
 ];
 /// Weight factor of a group's highest tier in its mix.
 const TOP_TIER_WEIGHT: u32 = 3;
@@ -104,6 +131,20 @@ const DEFENCES: [(S, usize, u32); 10] = [
     (S::SHIELD_GENERATOR, 2, 9_000),
     (S::ARTILLERY_T3, 1, 9_600),
     (S::ARTILLERY_T3, 2, 13_200),
+];
+/// Turrets wanted early against an enemy that plays Brood, whose crowds of
+/// T1 units come long before the other defences are due.
+const TURRETS_AGAINST_BROOD: [(S, usize, u32); 10] = [
+    (S::POINT_DEFENCE_T1, 2, 1_800),
+    (S::ANTI_AIR_T1, 2, 2_700),
+    (S::POINT_DEFENCE_T1, 4, 3_000),
+    (S::POINT_DEFENCE_T1, 6, 4_200),
+    (S::ANTI_AIR_T1, 4, 5_400),
+    (S::POINT_DEFENCE_T1, 10, 6_000),
+    (S::ANTI_AIR_T1, 6, 7_200),
+    (S::POINT_DEFENCE_T2, 4, 7_800),
+    (S::POINT_DEFENCE_T2, 8, 10_800),
+    (S::POINT_DEFENCE_T2, 12, 14_400),
 ];
 /// With mass to spare and nothing else to build, engineers add
 /// long-range guns up to this count: structures do not count toward the
@@ -227,9 +268,28 @@ fn upgrading(s: &OwnStructureInfo) -> bool {
 impl Brain<'_> {
     /// The strategic layer, in order: upgrades, factories, engineers.
     pub(super) fn economy(&mut self) {
-        let saving = self.start_upgrades(&UPGRADES);
+        // Against Brood, production waits for an upgrade only once the army
+        // can hold its crowds.
+        let due = self.start_upgrades(&UPGRADES);
+        let saving = due && !(self.against_brood() && self.army_size() < self.guard_wanted());
         self.run_factories(saving);
         self.task_engineers(|b, tier, here, reach, id| b.next_build(tier, here, reach, id));
+    }
+
+    /// Whether a standing enemy plays Brood.
+    fn against_brood(&self) -> bool {
+        let brood = |p| p != self.me && self.s.factions.get(p) == Faction::Brood;
+        self.s.match_state.standing().any(brood)
+    }
+
+    fn army_size(&self) -> usize {
+        let own = self.s.units.iter();
+        own.filter(|u| role(u.info.unit_type) == Role::Land).count()
+    }
+
+    /// Land units wanted before upgrades come first, against Brood.
+    fn guard_wanted(&self) -> usize {
+        (self.tick / 240).min(30) as usize
     }
 
     /// Structures of a type, finished or not, plus planned ones.
@@ -618,10 +678,11 @@ impl Brain<'_> {
                 } else {
                     QUEUE_PER_FACTORY
                 };
-            let mix = if layer == Layer::Land {
-                LAND_MIX
-            } else {
-                AIR_MIX
+            let mix = match layer {
+                Layer::Air if self.against_brood() => AIR_MIX_AGAINST_BROOD,
+                Layer::Air => AIR_MIX,
+                Layer::Land if self.against_brood() => LAND_MIX_AGAINST_BROOD,
+                Layer::Land => LAND_MIX,
             };
             let mut shares: Vec<u8> = Vec::new();
             let missing = (per_factory * finished.len()).saturating_sub(queue.len());
@@ -738,7 +799,8 @@ impl Brain<'_> {
                 _ => false,
             }
         };
-        let lands = self.count_kind(StructureKind::LandFactory);
+        let lands =
+            self.count_kind(StructureKind::LandFactory) + self.count_kind(StructureKind::Nest);
         // A tier 4 site takes only the engineers the economy can feed.
         // Those over that number leave it, as when the stores run low.
         let crew = self.assembly_crew();
@@ -1063,6 +1125,16 @@ impl Brain<'_> {
             && let Some(b) = try_build(S::SIEGE_WALKER_SITE)
         {
             return Some(b);
+        }
+        if self.against_brood() {
+            for &(t, n, after) in &TURRETS_AGAINST_BROOD {
+                if tick >= after
+                    && self.count(t) < n
+                    && let Some(b) = try_build(t)
+                {
+                    return Some(b);
+                }
+            }
         }
         let rich =
             e.mass_income >= 40.0 && e.mass >= 0.8 * e.mass_capacity && lands < MAX_LAND_FACTORIES;

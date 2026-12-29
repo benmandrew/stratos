@@ -392,6 +392,33 @@ pub fn standard() -> Vec<Scenario> {
             &t3,
             &t2,
         ),
+        field(
+            "brood-t1-vs-bastion-t1",
+            "Does a crowd of raiders and spitters hold against an equal mass of T1?",
+            &Force {
+                units: vec![(U::RAIDER, 80), (U::SPITTER, 30)],
+                structures: vec![],
+            },
+            &t1,
+        ),
+        field(
+            "brood-t3-vs-bastion-t3",
+            "Do fused T3 units hold against an equal mass of built ones?",
+            &Force {
+                units: vec![(U::RAVAGER, 5), (U::BOMBARD, 2)],
+                structures: vec![],
+            },
+            &t3,
+        ),
+        field(
+            "brood-t1-vs-bastion-t3",
+            "Do walkers, snipers and heavy artillery punish an equal mass of raiders?",
+            &Force {
+                units: vec![(U::RAIDER, 80), (U::SPITTER, 30)],
+                structures: vec![],
+            },
+            &t3,
+        ),
         Scenario {
             name: "wave-massed",
             question: "A wave arriving together against a defended base: what does it trade?",
