@@ -35,12 +35,12 @@ use std::fmt::Write;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use sim::{CommandKind, Layer, StructureTypeId, UNIT_TYPES, UnitTypeId};
+use sim::{CommandKind, Faction, Layer, StructureTypeId, UNIT_TYPES, UnitTypeId};
 
 use crate::camera::{RtsCamera, ground_at};
 use crate::select::{Mode, Selection, send};
 use crate::view::{PLAYER_COLOURS, player_name};
-use crate::{Game, Options};
+use crate::{Game, Options, faction_panel};
 
 /// Text colours.
 const DIM: Color = Color::srgb(0.6, 0.6, 0.6);
@@ -1442,9 +1442,11 @@ enum PanelKey {
     #[default]
     None,
     Build {
+        faction: Faction,
         tier: u8,
     },
     Factory {
+        faction: Faction,
         layer: Layer,
         upgrade: Option<StructureTypeId>,
     },
@@ -1461,6 +1463,7 @@ fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey 
     let s = game.sim.structures();
     let owner = selection_owner(game, selection, control);
     let own = |o: u8| owner == Some(o);
+    let faction = owner.map_or(Faction::default(), |o| game.sim.faction(o));
     let tier = selection
         .unit_rows(game)
         .into_iter()
@@ -1468,7 +1471,7 @@ fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey 
         .map(|i| units.types()[i].def().tier)
         .max();
     if let Some(tier) = tier {
-        return PanelKey::Build { tier };
+        return PanelKey::Build { faction, tier };
     }
     if !selection.ids.is_empty() {
         return PanelKey::None;
@@ -1484,7 +1487,11 @@ fn panel_for(game: &Game, selection: &Selection, control: &Control) -> PanelKey 
     let def = s.types()[first].def();
     let upgrade = rows.iter().find_map(|&j| s.types()[j].def().upgrade_to);
     match def.kind.builds() {
-        Some(layer) => PanelKey::Factory { layer, upgrade },
+        Some(layer) => PanelKey::Factory {
+            faction,
+            layer,
+            upgrade,
+        },
         None => def
             .upgrade_to
             .map_or(PanelKey::None, |to| PanelKey::Upgrade { to }),
@@ -1562,17 +1569,22 @@ fn rebuild_command_panel(
     };
     commands.entity(entity).with_children(|panel| match new {
         PanelKey::None => {}
-        PanelKey::Build { tier } => {
+        PanelKey::Build { faction, tier } => {
             for t in 1..=tier {
                 panel.spawn(row()).with_children(|r| {
                     r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
-                    for stype in StructureTypeId::buildable().filter(|s| s.def().tier == t) {
+                    for stype in faction.structures().filter(|s| s.def().tier == t) {
                         button(r, Action::Build(stype), stype.def().name);
                     }
                 });
             }
+            faction_panel::spawn(panel, faction);
         }
-        PanelKey::Factory { layer, upgrade } => {
+        PanelKey::Factory {
+            faction,
+            layer,
+            upgrade,
+        } => {
             panel.spawn((
                 Text::default(),
                 font(13.0),
@@ -1586,10 +1598,9 @@ fn rebuild_command_panel(
             for t in 1..=3u8 {
                 panel.spawn(row()).with_children(|r| {
                     r.spawn((Text::new(format!("T{t}")), font(13.0), TextColor(DIM)));
-                    for (k, def) in UNIT_TYPES.iter().enumerate() {
-                        // The commander is not buildable.
-                        if def.buildable && def.layer == layer && def.tier == t {
-                            let id = UnitTypeId(k as u8);
+                    for id in faction.units() {
+                        let def = id.def();
+                        if def.layer == layer && def.tier == t {
                             button(r, Action::Queue(id), def.name);
                         }
                     }
@@ -1648,6 +1659,7 @@ fn rebuild_command_panel(
                     ..default()
                 },
             ));
+            faction_panel::spawn(panel, faction);
         }
         PanelKey::Upgrade { to } => {
             let def = to.def();

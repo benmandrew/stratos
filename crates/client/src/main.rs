@@ -15,6 +15,7 @@ mod battle;
 mod camera;
 mod controls;
 mod demo;
+mod faction_panel;
 mod feedback;
 mod frame;
 mod frame_bench;
@@ -49,8 +50,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::window::{ExitCondition, WindowCloseRequested, WindowResolution};
 use bevy::winit::WinitPlugin;
 use sim::{
-    Controller, Divergence, MapSpec, PhaseTimings, Playback, Recorder, Replay, SaveInfo, Sim,
-    generate_skirmish_map,
+    Controller, Divergence, Faction, MapSpec, PhaseTimings, Playback, Recorder, Replay, SaveInfo,
+    Sim, generate_skirmish_map,
 };
 
 use crate::demo::{Demo, DemoStats};
@@ -167,6 +168,9 @@ pub struct Skirmish {
     pub ai: usize,
     /// Each AI player's difficulty, in order; the last repeats.
     pub difficulty: Vec<Difficulty>,
+    /// Each player's faction, from player 1; the last repeats, and an
+    /// empty list is all Bastion.
+    pub factions: Vec<Faction>,
     /// Map size in kilometres.
     pub map_km: u32,
     /// Watch AI players only.
@@ -199,8 +203,8 @@ pub enum Focus {
 }
 
 const USAGE: &str = "\
-Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
-               [--spectate] [--seed S]]
+Usage: client [--skirmish [--ai N] [--difficulty LIST]
+               [--factions LIST] [--map-km K] [--spectate] [--seed S]]
               [--play] [--start-tick N] [--zoom strategic|close]
               [--focus base|hotspot] [--distance METRES] [--select METRES]
               [--select-engineers] [--select-factories] [--select-radar]
@@ -224,6 +228,9 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST] [--map-km K]
                      normal (the default) or hard. The last one repeats.
                      Easy has 0.8x income and reacts in 2 s, normal 1x
                      and 1 s, hard 1.5x and 0.5 s.
+  --factions LIST    Each player's faction in a skirmish, comma-separated,
+                     from player 1 on: bastion (the default), brood or
+                     lattice. The last one repeats.
   --map-km K         Skirmish map size: 10, 20 or 40 km (default 10 for two
                      players, otherwise 20).
   --spectate         Watch a skirmish of AI players only, all-seeing; V
@@ -371,6 +378,7 @@ impl Options {
         let mut skirmish = false;
         let mut ai: Option<usize> = None;
         let mut difficulty = vec![Difficulty::Normal];
+        let mut factions = Vec::new();
         let mut map_km: Option<u32> = None;
         let mut spectate = false;
         let mut seed = SEED;
@@ -463,6 +471,11 @@ impl Options {
                         .map(|d| Difficulty::parse(d).ok_or_else(|| format!("bad difficulty: {d}")))
                         .collect::<Result<_, _>>()?;
                 }
+                "--factions" => {
+                    let v = value()?;
+                    factions =
+                        Faction::parse_list(&v).ok_or_else(|| format!("bad factions: {v}"))?;
+                }
                 "--map-km" => {
                     let v = value()?;
                     map_km = Some(match v.as_str() {
@@ -548,7 +561,7 @@ impl Options {
         } else if o.record.is_none() && !o.offscreen() && o.headless.is_none() {
             o.record = Some(RecordTo::default_folder());
         }
-        if spectate || ai.is_some() || map_km.is_some() {
+        if spectate || ai.is_some() || map_km.is_some() || !factions.is_empty() {
             skirmish = true;
         }
         if o.replay.is_some() || o.load.is_some() {
@@ -577,9 +590,13 @@ impl Options {
                 return Err(format!("--ai must be {lo} to {hi}"));
             }
             let players = ai + usize::from(!spectate);
+            if factions.len() > players {
+                return Err("--factions names more factions than players".into());
+            }
             o.skirmish = Some(Skirmish {
                 ai,
                 difficulty,
+                factions,
                 map_km: map_km.unwrap_or(if players > 2 { 20 } else { 10 }),
                 spectate,
                 seed,
@@ -689,6 +706,7 @@ impl Game {
             samples,
             players: players as u8,
         });
+        sim.set_factions(players, &setup.factions);
         let first = usize::from(!setup.spectate);
         let ais: Vec<AiPlayer> = (0..setup.ai)
             .map(|k| AiPlayer {
@@ -1509,11 +1527,27 @@ mod tests {
     }
 
     #[test]
+    fn factions_set_up_a_skirmish() {
+        let o = Options::from_args_iter(["--factions", "bastion,brood", "--ai", "2"]);
+        let setup = o.expect("valid").skirmish.expect("a skirmish");
+        let game = Game::skirmish(&setup);
+        let of = |p| game.sim.faction(p);
+        assert_eq!(
+            [of(0), of(1), of(2)],
+            [Faction::Bastion, Faction::Brood, Faction::Brood]
+        );
+        assert!(Options::from_args_iter(["--factions", "vanguard"]).is_err());
+        let three = Options::from_args_iter(["--factions", "brood,brood,brood"]);
+        assert!(three.is_err(), "two players by default");
+    }
+
+    #[test]
     #[cfg_attr(debug_assertions, ignore = "needs a release build")]
     fn loaded_skirmish_continues_identically() {
         let setup = Skirmish {
             ai: 2,
             difficulty: vec![Difficulty::Hard, Difficulty::Easy],
+            factions: vec![Faction::Lattice, Faction::Brood],
             map_km: 10,
             spectate: true,
             seed: 3,
@@ -1526,6 +1560,7 @@ mod tests {
         let mut b = Game::from_save(&bytes, None).expect("the save loads");
         assert_eq!(b.kinds, a.kinds);
         assert_eq!(b.human(), None);
+        assert_eq!(b.sim.faction(0), Faction::Lattice);
         keep_step(&mut a, &mut b, 1_200);
     }
 

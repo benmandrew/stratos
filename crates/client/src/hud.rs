@@ -9,7 +9,7 @@
 use std::fmt::Write;
 
 use bevy::prelude::*;
-use sim::PhaseTimings;
+use sim::{Faction, PhaseTimings};
 
 use crate::Game;
 use crate::camera::RtsCamera;
@@ -358,6 +358,8 @@ fn kind_label(game: &Game, p: u8) -> String {
 struct PlayerLine<'a> {
     name: &'a str,
     who: &'a str,
+    /// The player's faction, which everyone knows.
+    faction: Faction,
     /// Highest finished factory tier, or the highest seen; 0 for none.
     tier: u8,
     units: usize,
@@ -372,9 +374,14 @@ struct PlayerLine<'a> {
 }
 
 /// One player's summary line, in columns of the monospaced font, such as
-/// `Blue   AI normal   T3    282 units    24 air    302 lost`.
+/// `Blue   AI normal   Bastion  T3    282 units    24 air    302 lost`.
 fn player_line(l: &PlayerLine) -> String {
-    let mut s = format!("{:<7}{:<12}", capitalised(l.name), l.who);
+    let mut s = format!(
+        "{:<7}{:<12}{:<9}",
+        capitalised(l.name),
+        l.who,
+        capitalised(l.faction.name())
+    );
     let tier = match l.tier {
         0 => "--".to_owned(),
         t => format!("T{t}"),
@@ -424,6 +431,7 @@ fn update_hud(
         let line = player_line(&PlayerLine {
             name: player_name(p as u8),
             who: &who,
+            faction: game.sim.faction(p as u8),
             tier: match &seen_tiers {
                 Some(tiers) if seen => tiers.get(p).copied().unwrap_or(0),
                 _ => stats.tier[p],
@@ -664,6 +672,7 @@ mod tests {
         let own = player_line(&PlayerLine {
             name: "blue",
             who: "AI normal",
+            faction: Faction::Bastion,
             tier: 3,
             units: 282,
             aircraft: 24,
@@ -674,11 +683,12 @@ mod tests {
         });
         assert_eq!(
             own,
-            "Blue   AI normal   T3    282 units    24 air    302 lost   24 waves"
+            "Blue   AI normal   Bastion  T3    282 units    24 air    302 lost   24 waves"
         );
         let seen = player_line(&PlayerLine {
             name: "red",
             who: "AI hard",
+            faction: Faction::Lattice,
             tier: 0,
             units: 7,
             aircraft: 0,
@@ -689,10 +699,10 @@ mod tests {
         });
         assert_eq!(
             seen,
-            "Red    AI hard     --      7 units seen     0 air  defeated"
+            "Red    AI hard     Lattice  --      7 units seen     0 air  defeated"
         );
         // The columns before the counts line up.
-        assert_eq!(own.find("units"), Some(29));
-        assert_eq!(seen.find("units"), Some(29));
+        assert_eq!(own.find("units"), Some(38));
+        assert_eq!(seen.find("units"), Some(38));
     }
 }
