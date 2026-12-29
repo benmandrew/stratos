@@ -48,6 +48,9 @@ An idle engineer has no jobs and is standing still. The commander is not counted
 | Escape | Disarm Q, P, G, R, T, U or E; stop placing; hide the key help |
 | H | Stop the selected units, which ends their waypoints, patrol and guard. Selected finished structures halt their upgrade, or drop the unit their factory is building |
 | Delete, Backspace | Cancel the selected unfinished sites, with a refund; also a finished siege walker site that waits for a unit slot |
+| B | Bastion: step the power grid's focus through balanced, factories, shields, and guns, whatever is selected. A click on the grid button in the top bar does the same |
+
+The grid button shows the focus and the share of its full bonus reached in the last tick; balanced, it shows the shares of factories, shields, and guns. Its tooltip shows the surplus energy, how much of it the grid spends, and what each bonus gives.
 
 The selected units' waypoints still to come show as a path coloured by order: green for a move, amber for an attack-move and violet for a patrol, whose loop is closed. Guards show a blue line to what they guard. Selected transports show their jobs: a lime ring where they load, a yellow ring where they unload, and a pink line for a ferry route, with a double ring at the drop-off. The selection panel counts the passengers aboard. A factory whose rally point is within 50 m of a ferry's pick-up point sends the units it builds to that ferry.
 

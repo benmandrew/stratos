@@ -51,9 +51,14 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: power grid
 
 - The player sets the grid's *focus*: balanced, factories, shields or guns. The change takes effect at once.
-- *Surplus energy* is the income that would overflow a full store. The grid spends only surplus, so it can never stall the economy.
-- Surplus sent to factories raises their build rate by up to 50%, and they use mass at the higher rate. Sent to shields, it raises regeneration by up to 3×. Sent to guns, it shortens the reload of turrets and long-range artillery by up to a third.
-- The share of the full bonus is the surplus divided by the demand of everything in focus. Balanced splits the surplus evenly between the three.
+- *Surplus energy* is the income left over after all spending that does not fit in a full store. The grid spends only surplus, so it can never stall the economy.
+- Surplus sent to factories raises their build rate by up to 50%, and they use mass and energy at the higher rate. The extra mass must be overflow too, so the bonus needs a full mass store. A factory that took its extra mass from the store would bring the next stall nearer.
+- Sent to shields, surplus raises regeneration by up to 3×, for the siege walker's personal shield as well. It costs 2.5 energy per extra point of health, which is what a generator's upkeep pays for its own regeneration. A shield that is down gains nothing.
+- Sent to guns, surplus shortens the reload of turrets and long-range artillery by up to a third. It costs 1 energy per extra point of damage: 133 energy/s for a long-range gun and 50 for a T2 point defence.
+- The share of the full bonus is the surplus divided by the demand of everything in focus that can use it in that tick: factories with a unit in production, damaged shields, and guns that are reloading.
+- Balanced gives each of the three a third of the surplus. What one cannot use does not go to the others, so a focus gets more from a small surplus.
+- A match starts balanced. Only Bastion players have a grid; a faction that borrows Bastion's types does not.
+- The AI sets the focus to shields when one falls below half its health, until all are above 90%. Otherwise it picks guns when an armed enemy is within 50 m of a turret's range, until none is within 250 m of it. Otherwise it picks factories, unless mass is short and a long-range gun has a known structure in range; then it picks guns.
 
 ### Provisional rules: siege walker
 
