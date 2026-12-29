@@ -79,7 +79,7 @@ pub(super) const TYPES: &[StructureType] = &[
         energy: 3_500.0,
         work: 0.0,
         upgrade_secs: 50.0,
-        mass_income: 2.95,
+        mass_income: 2.75,
         buildable: false,
         vision: 140.0,
         ..brood("T2 siphon", StructureKind::MassExtractor, 2)
