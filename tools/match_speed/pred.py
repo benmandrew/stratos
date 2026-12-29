@@ -32,6 +32,7 @@ if __name__=='__main__':
             r=[]
             for mod in (make_pipeline(StandardScaler(),LogisticRegression(C=.05,max_iter=500)),RandomForestClassifier(400,min_samples_leaf=8,n_jobs=4)):
                 P=cross_val_predict(mod,X,y,cv=GroupKFold(8),groups=g,method='predict_proba')
+                P=np.column_stack([P[:,list(np.unique(y)).index(k)] if k in y else np.zeros(len(y)) for k in (-1,0,1)])  # late on, an outcome may be gone
                 f=P[:,2]*(1-pw)-P[:,0]*pw; res=((Z[I]-f)**2).sum()/n
                 v=P[:,2]*(1-pw)**2+P[:,0]*pw**2-f**2   # model's own residual variance
                 rest=np.array([M[i]['c'][t:].sum() for i in I]); 
