@@ -18,6 +18,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
+import client::lighting::lighting::{EnvParams, baked_at, shade_surface, add_sky, air};
 
 struct TerrainParams {
     // x: lowest height, y: height span, z: fine tile, w: coarse tile (m).
@@ -43,6 +44,13 @@ struct TerrainParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var detail_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var normal_texture: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var normal_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> env: EnvParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var bake_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var bake_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var noise_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var noise_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var sky_texture: texture_cube<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var sky_sampler: sampler;
 
 const GRASS: i32 = 0;
 const DIRT: i32 = 1;
@@ -237,8 +245,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     pbr_input.N = normal;
 
+    let baked = baked_at(env, bake_texture, bake_sampler, p);
+    pbr_input = shade_surface(pbr_input, env, baked, noise_texture, noise_sampler, 1.0);
+
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+    out.color = add_sky(out.color, pbr_input, env, sky_texture, sky_sampler);
+    out.color = air(out.color, env, baked, noise_texture, noise_sampler, p);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

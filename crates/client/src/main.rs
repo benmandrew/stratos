@@ -25,6 +25,7 @@ mod hud;
 mod icons;
 mod instancing;
 mod intel;
+mod lighting;
 mod link;
 mod markers;
 mod models;
@@ -162,6 +163,8 @@ pub struct Options {
     pub mute: bool,
     /// Master volume, 0 to 1.
     pub volume: f32,
+    /// Lighting effects turned off.
+    pub without: lighting::Without,
 }
 
 /// A skirmish's setup.
@@ -220,6 +223,7 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST]
        client --battle | --gallery units|structures|instanced|factions [view options]
               [--frame-bench N | --frame-bench-live N]
        Sound, with any of the above: [--mute | --no-audio] [--volume PCT]
+       Lighting, with any of the above: [--without LIST]
 
   --skirmish         Play blue (player 1) against AI players on a generated
                      map, from the start of the match. Without it the
@@ -327,7 +331,11 @@ Usage: client [--skirmish [--ai N] [--difficulty LIST]
   --no-audio         Open no sound device and mix no sound. Offscreen runs
                      (--screenshot, --frame-bench) never open a device:
                      they mix into a null sink.
-  --volume PCT       Master volume, 0 to 100 (default 70).";
+  --volume PCT       Master volume, 0 to 100 (default 70).
+  --without LIST     Turn lighting effects off, for comparison: a
+                     comma-separated list of shadows, terrain-shadow,
+                     openness, sky, occlusion, contact, bloom, grading,
+                     haze, valley-fog, clouds and soft-particles.";
 
 /// A structure type by its name in lower case with dashes, such as
 /// `t1-land-factory`.
@@ -382,6 +390,7 @@ impl Options {
             sound: audio::Sink::Device,
             mute: false,
             volume: 0.7,
+            without: lighting::Without::default(),
         };
         let mut no_record = false;
         let mut skirmish = false;
@@ -530,6 +539,10 @@ impl Options {
                     o.frame_bench = Some(n * frame_bench::SWITCH_EVERY as u32);
                 }
                 "--mute" => o.mute = true,
+                "--without" => {
+                    let v = value()?;
+                    o.without = o.without.and(lighting::Without::parse(&v)?);
+                }
                 "--no-audio" => o.sound = audio::Sink::Off,
                 "--volume" => {
                     let v = value()?;
@@ -1323,6 +1336,7 @@ fn main() -> AppExit {
                 .after(link::Launch),
         )
         .add_plugins((
+            lighting::LightingPlugin,
             models::ModelsPlugin,
             instancing::InstancingPlugin,
             warm_up::WarmUpPlugin,

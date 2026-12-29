@@ -18,8 +18,10 @@ use bevy::render::render_resource::PipelineCache;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::Game;
+use crate::fx::particles::SoftMaterial;
 use crate::instancing::{Batch, BatchKind, Instance, InstanceBatches, Line, LineMesh};
 use crate::intel::FogMaterial;
+use crate::lighting::contact::{ContactMesh, Footing};
 use crate::models::ModelAssets;
 use crate::models::material::TeamMaterial;
 
@@ -57,6 +59,13 @@ pub enum WarmMaterial {
     Standard(Handle<StandardMaterial>),
     Team(Handle<TeamMaterial>),
     Fog(Handle<FogMaterial>),
+    Soft(Handle<SoftMaterial>),
+}
+
+impl From<Handle<SoftMaterial>> for WarmMaterial {
+    fn from(h: Handle<SoftMaterial>) -> Self {
+        Self::Soft(h)
+    }
 }
 
 impl From<Handle<StandardMaterial>> for WarmMaterial {
@@ -117,6 +126,7 @@ fn start(
     game: Res<Game>,
     models: Res<ModelAssets>,
     line_mesh: Res<LineMesh>,
+    contact: Res<ContactMesh>,
     mut warm: ResMut<WarmUp>,
     mut batches: ResMut<InstanceBatches>,
 ) {
@@ -132,6 +142,7 @@ fn start(
             WarmMaterial::Standard(m) => e.insert(MeshMaterial3d(m.clone())),
             WarmMaterial::Team(m) => e.insert(MeshMaterial3d(m.clone())),
             WarmMaterial::Fog(m) => e.insert(MeshMaterial3d(m.clone())),
+            WarmMaterial::Soft(m) => e.insert(MeshMaterial3d(m.clone())),
         };
         warm.entities.push(e.id());
     }
@@ -144,11 +155,23 @@ fn start(
     ] {
         let mut batch = Batch::new(unit.body.clone(), kind);
         // An icon of scale 0 has no area; a model ignores the scale.
-        batch.instances.push(Instance::icon(at, at, 0, 0.0));
+        let still = Instance::icon(at, at, 0, 0.0);
+        batch.instances.push(still);
+        if matches!(kind, BatchKind::Model { .. }) {
+            batch.casters.both.push(still);
+        }
         batch.version = 1;
         batches.batches.push(batch);
         warm.batches.push(batches.batches.len() - 1);
     }
+    let mut batch = Batch::new(contact.0.clone(), BatchKind::Contact);
+    let still = Instance::body(at, 0.0, at, 0.0, 0);
+    batch
+        .instances
+        .push(Instance::contact(still, Footing::default(), 1.0));
+    batch.version = 1;
+    batches.batches.push(batch);
+    warm.batches.push(batches.batches.len() - 1);
     // A line of no width has no area.
     let mut batch = Batch::new(line_mesh.0.clone(), BatchKind::Line);
     batch
@@ -184,6 +207,7 @@ fn finish(
     for k in warm.batches.drain(..) {
         let b = &mut batches.batches[k];
         b.instances.clear();
+        b.casters.clear();
         b.version += 1;
     }
     debug!("pipeline warm-up done after {} frames", warm.frames);

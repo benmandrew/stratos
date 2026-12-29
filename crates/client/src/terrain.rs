@@ -1,12 +1,12 @@
 //! Terrain: one mesh over the whole heightmap at reduced resolution, lit
-//! by a low sun. Its material blends grass, dirt, rock and snow by height
-//! and slope from generated textures (see `terrain/terrain.wesl`).
+//! as `lighting` describes. Its material blends grass, dirt, rock and
+//! snow by height and slope from generated textures (see
+//! `terrain/terrain.wesl`).
 //! Quadtree LOD is later work.
 
 mod texture;
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
-use bevy::light::GlobalAmbientLight;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -16,6 +16,7 @@ use sim::Heightmap;
 use sim::heightmap::{METRES_PER_UNIT, SAMPLE_SPACING_M};
 
 use crate::Game;
+use crate::lighting::{EnvMaps, EnvParams};
 
 /// Use every `STRIDE`th sample in each direction: 501 × 501 vertices for a
 /// 10 km map, 20 m apart.
@@ -27,11 +28,6 @@ impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "terrain/terrain.wesl");
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
-            .insert_resource(GlobalAmbientLight {
-                color: Color::WHITE,
-                brightness: 400.0,
-                ..default()
-            })
             .add_systems(Startup, spawn_terrain);
     }
 }
@@ -61,6 +57,18 @@ pub struct TerrainExt {
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     pub normal: Handle<Image>,
+    /// The light every lit shader shares: see [`crate::lighting`].
+    #[uniform(105)]
+    pub env: EnvParams,
+    #[texture(106)]
+    #[sampler(107)]
+    pub bake: Handle<Image>,
+    #[texture(108)]
+    #[sampler(109)]
+    pub noise: Handle<Image>,
+    #[texture(110, dimension = "cube")]
+    #[sampler(111)]
+    pub sky: Handle<Image>,
 }
 
 impl MaterialExtension for TerrainExt {
@@ -131,6 +139,7 @@ fn spawn_terrain(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    env: Res<EnvMaps>,
 ) {
     let map = game.sim.heightmap();
     let (detail, normal) = texture::texture_images();
@@ -147,17 +156,12 @@ fn spawn_terrain(
                 params: terrain_params(map),
                 detail: images.add(detail),
                 normal: images.add(normal),
+                env: env.params,
+                bake: env.bake.clone(),
+                noise: env.noise.clone(),
+                sky: env.sky.clone(),
             },
         })),
-    ));
-    // A low sun from the south-west picks out the relief.
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 9_000.0,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(-1.0, 0.8, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
 

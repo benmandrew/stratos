@@ -9,6 +9,7 @@ use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
 use super::texture;
+use crate::lighting::{EnvMaps, EnvParams};
 use crate::view::{PLAYER_COLOURS, PLAYERS};
 
 pub type TeamMaterial = ExtendedMaterial<StandardMaterial, TeamExt>;
@@ -31,6 +32,18 @@ pub struct TeamExt {
     #[texture(103, dimension = "2d_array")]
     #[sampler(104)]
     pub normal: Handle<Image>,
+    /// The light every lit shader shares: see [`crate::lighting`].
+    #[uniform(105)]
+    pub env: EnvParams,
+    #[texture(106)]
+    #[sampler(107)]
+    pub bake: Handle<Image>,
+    #[texture(108)]
+    #[sampler(109)]
+    pub noise: Handle<Image>,
+    #[texture(110, dimension = "cube")]
+    #[sampler(111)]
+    pub sky: Handle<Image>,
 }
 
 impl MaterialExtension for TeamExt {
@@ -68,6 +81,10 @@ impl Plugin for TeamMaterialPlugin {
         app.add_plugins(MaterialPlugin::<TeamMaterial>::default());
         let (albedo, normal) = texture::atlas_images();
         let world = app.world_mut();
+        let env = world
+            .get_resource::<EnvMaps>()
+            .expect("the models need the LightingPlugin")
+            .clone();
         let mut images = world.resource_mut::<Assets<Image>>();
         let albedo = images.add(albedo);
         let normal = images.add(normal);
@@ -89,6 +106,10 @@ impl Plugin for TeamMaterialPlugin {
                     },
                     albedo: albedo.clone(),
                     normal: normal.clone(),
+                    env: env.params,
+                    bake: env.bake.clone(),
+                    noise: env.noise.clone(),
+                    sky: env.sky.clone(),
                 },
             })
         };

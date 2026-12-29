@@ -31,6 +31,7 @@ use sim::{INTEL_CELL_M, INTEL_PERIOD, Sim, StructureKind};
 
 use crate::Game;
 use crate::camera::{RtsCamera, metres_per_px};
+use crate::lighting::{EnvMaps, EnvParams};
 use crate::select::Selection;
 use crate::terrain::{STRIDE, terrain_mesh};
 use crate::ui::Control;
@@ -134,6 +135,18 @@ pub struct FogExt {
     #[texture(101)]
     #[sampler(102)]
     pub mask: Handle<Image>,
+    /// The light every lit shader shares: see [`crate::lighting`].
+    #[uniform(105)]
+    pub env: EnvParams,
+    #[texture(106)]
+    #[sampler(107)]
+    pub bake: Handle<Image>,
+    #[texture(108)]
+    #[sampler(109)]
+    pub noise: Handle<Image>,
+    #[texture(110, dimension = "cube")]
+    #[sampler(111)]
+    pub sky: Handle<Image>,
 }
 
 impl MaterialExtension for FogExt {
@@ -167,6 +180,7 @@ fn spawn_fog_layer(
     mut materials: ResMut<Assets<FogMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut warm: ResMut<crate::warm_up::WarmUp>,
+    env: Res<EnvMaps>,
 ) {
     let intel = game.sim.intel();
     let mut image = Image::new_fill(
@@ -210,6 +224,10 @@ fn spawn_fog_layer(
                 edge: Vec4::new(FOG_EDGE.0, FOG_EDGE.1, 0.0, 0.0),
             },
             mask: image.clone(),
+            env: env.params,
+            bake: env.bake.clone(),
+            noise: env.noise.clone(),
+            sky: env.sky.clone(),
         },
     });
     let mesh = meshes.add(terrain_mesh(game.sim.heightmap(), STRIDE).translated_by(Vec3::Y * 1.0));

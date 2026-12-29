@@ -38,6 +38,8 @@ use crate::frame::Frame;
 use crate::icons;
 use crate::instancing::{Attitude, Batch, BatchKind, Instance, InstanceBatches, InstanceGlobals};
 use crate::intel::Viewpoint;
+use crate::lighting::contact::{ContactMesh, Footing};
+use crate::lighting::{CascadeDepths, fit_cascades, shadow_length};
 use crate::models::ModelAssets;
 use crate::models::material::{TeamMaterial, TeamMaterials};
 use crate::models::rig::{Motion, Rig};
@@ -91,7 +93,9 @@ impl Plugin for ViewPlugin {
             .add_systems(Startup, (load_assets, register_warm_up).chain())
             .add_systems(
                 PostUpdate,
-                cull_unit_batches.after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+                cull_unit_batches
+                    .after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta)
+                    .after(fit_cascades),
             )
             .add_systems(
                 Update,
@@ -261,6 +265,8 @@ struct UnitBatches {
     types: Vec<TypeBatches>,
     /// Icons by unit type.
     icons: Vec<usize>,
+    /// The dark patches under land units.
+    contact: usize,
     staged: Vec<Staged>,
 }
 
@@ -271,6 +277,8 @@ struct TypeBatches {
     body: usize,
     turret: Option<(usize, Vec3)>,
     far: usize,
+    /// Where the body meets the ground.
+    foot: Footing,
 }
 
 /// Every instance of one batch as of the last fill. Each frame the
@@ -281,6 +289,8 @@ struct Staged {
     /// The radius of a sphere about each instance's origin that holds
     /// its mesh, or `None` for icons, which are not culled.
     radius: Option<f32>,
+    /// How far down the sun's rays its shadow falls, in metres.
+    reach: f32,
     instances: Vec<Instance>,
 }
 
@@ -427,29 +437,36 @@ const TICK_S: f32 = 0.1;
 /// between ticks, so the detail level follows the camera while paused.
 const REFILL_MOVE_M: f32 = 20.0;
 
+/// Above the highest cruise height, in metres, with room for a valley
+/// under the aircraft.
+const AIR_HEIGHT_M: f32 = 130.0;
+
 /// Adds a batch for every unit mesh and icon.
 fn make_batches(
     models: &ModelAssets,
     assets: &UnitAssets,
     meshes: &Assets<Mesh>,
     batches: &mut InstanceBatches,
+    contact: &ContactMesh,
 ) -> UnitBatches {
     let mut staged = Vec::new();
-    let mut add = |mesh: &Handle<Mesh>, kind, radius, rig: &Option<Arc<Rig>>| {
+    let mut add = |mesh: &Handle<Mesh>, kind, radius, reach, rig: &Option<Arc<Rig>>| {
         let batch = Batch::new(mesh.clone(), kind).rigged(rig.clone());
         batches.batches.push(batch);
         staged.push(Staged {
             batch: batches.batches.len() - 1,
             radius,
+            reach,
             instances: Vec::new(),
         });
         staged.len() - 1
     };
     let live = BatchKind::Model { scorch: 0.0 };
-    let types = models
+    let types: Vec<_> = models
         .units
         .iter()
-        .map(|m| {
+        .enumerate()
+        .map(|(k, m)| {
             // The whole model at rest, about the body's origin, with
             // room for the turret to swing its barrel round.
             let radius = meshes
@@ -462,26 +479,34 @@ fn make_batches(
                         .map(|&v| Vec3::from(v).length())
                         .fold(0.0, f32::max)
                 });
-            let body = add(&m.body, live, Some(radius), &m.rig);
+            let air = sim::UnitTypeId(k as u8).def().layer == sim::Layer::Air;
+            let reach = shadow_length(radius + if air { AIR_HEIGHT_M } else { 0.0 });
+            let foot = meshes.get(&m.body).and_then(Footing::of);
+            let body = add(&m.body, live, Some(radius), reach, &m.rig);
             let turret = m
                 .turret
                 .as_ref()
-                .map(|(mesh, pivot)| (add(mesh, live, Some(radius), &None), *pivot));
+                .map(|(mesh, pivot)| (add(mesh, live, Some(radius), reach, &None), *pivot));
             TypeBatches {
                 body,
                 turret,
-                far: add(&m.far, live, Some(radius), &None),
+                far: add(&m.far, live, Some(radius), reach, &None),
+                foot: foot.unwrap_or_default(),
             }
         })
         .collect();
     let icons = assets
         .unit_icons
         .iter()
-        .map(|mesh| add(mesh, BatchKind::Icon { px: ICON_PX }, None, &None))
+        .map(|mesh| add(mesh, BatchKind::Icon { px: ICON_PX }, None, 0.0, &None))
         .collect();
+    let widest = types.iter().map(|t: &TypeBatches| t.foot.half.length());
+    let widest = 2.0 * widest.fold(1.0, f32::max);
+    let contact = add(&contact.0, BatchKind::Contact, Some(widest), 0.0, &None);
     UnitBatches {
         types,
         icons,
+        contact,
         staged,
     }
 }
@@ -498,6 +523,7 @@ fn fill_unit_batches(
     models: Res<ModelAssets>,
     assets: Res<UnitAssets>,
     meshes: Res<Assets<Mesh>>,
+    contact: Res<ContactMesh>,
     mut views: ResMut<UnitViews>,
     mut batches: ResMut<InstanceBatches>,
 ) {
@@ -509,7 +535,7 @@ fn fill_unit_batches(
     let views = &mut *views;
     let index = views
         .batches
-        .get_or_insert_with(|| make_batches(&models, &assets, &meshes, &mut batches));
+        .get_or_insert_with(|| make_batches(&models, &assets, &meshes, &mut batches, &contact));
     if views.resets != frame.resets {
         // A load or seek: turret bearings and detail levels start afresh.
         views.resets = frame.resets;
@@ -599,7 +625,12 @@ fn fill_unit_batches(
         }
         let drawn = views.by_id.entry(units.ids[i]).or_default();
         drawn.far = is_far(drawn.far, eye.distance_squared(units.cur[i]));
-        let TypeBatches { body, turret, far } = index.types[usize::from(t.0)];
+        let TypeBatches {
+            body,
+            turret,
+            far,
+            foot,
+        } = index.types[usize::from(t.0)];
         let instance = Instance::body(
             units.prev[i],
             units.prev_headings[i],
@@ -608,6 +639,9 @@ fn fill_unit_batches(
             owner,
         )
         .tilted(drawn.attitude_prev, drawn.attitude);
+        staged[index.contact]
+            .instances
+            .push(Instance::contact(instance, foot, 1.0));
         if drawn.far {
             staged[far].instances.push(instance);
             continue;
@@ -640,7 +674,8 @@ fn fill_unit_batches(
 /// when they or the view have changed. Runs after Bevy updates the
 /// camera's frustum, so the cull matches the frame being drawn.
 fn cull_unit_batches(
-    camera: Single<Ref<Frustum>, With<Camera3d>>,
+    camera: Single<(Ref<Frustum>, &GlobalTransform), With<Camera3d>>,
+    depths: Res<CascadeDepths>,
     mut views: ResMut<UnitViews>,
     mut batches: ResMut<InstanceBatches>,
 ) {
@@ -648,23 +683,46 @@ fn cull_unit_batches(
     let Some(index) = &views.batches else {
         return;
     };
-    if !views.staged_changed && !camera.is_changed() {
+    let (frustum, eye) = &*camera;
+    if !views.staged_changed && !frustum.is_changed() {
         return;
     }
     views.staged_changed = false;
     for s in &index.staged {
         let b = &mut batches.batches[s.batch];
         b.instances.clear();
+        b.casters.clear();
         b.version += 1;
         let Some(radius) = s.radius else {
             b.instances.extend_from_slice(&s.instances);
             continue;
         };
-        b.instances.extend(
-            s.instances
-                .iter()
-                .filter(|i| camera.intersects_sphere(&tick_bounds(i, radius), true)),
-        );
+        for i in &s.instances {
+            let bounds = tick_bounds(i, radius);
+            if frustum.intersects_sphere(&bounds, true) {
+                b.instances.push(*i);
+            }
+            if s.reach == 0.0 {
+                continue;
+            }
+            let shadow = shadow_bounds(&bounds, s.reach);
+            if !frustum.intersects_sphere(&shadow, true) {
+                continue;
+            }
+            // The depths at which its shadow may fall.
+            let depth = (Vec3::from(shadow.center) - eye.translation()).dot(*eye.forward());
+            b.casters.add(*i, depth, shadow.radius, &depths);
+        }
+    }
+}
+
+/// A sphere that holds what is in `b` and its shadow, which reaches
+/// `reach` metres down the sun's rays.
+fn shadow_bounds(b: &Bounds, reach: f32) -> Bounds {
+    let to_sun = crate::lighting::to_sun();
+    Bounds {
+        center: (Vec3::from(b.center) - to_sun * reach * 0.5).into(),
+        radius: b.radius + reach * 0.5,
     }
 }
 
@@ -1506,6 +1564,24 @@ mod tests {
             let c = Vec3::from(b.center);
             // Every point of the mesh, up to 3 m from its origin.
             assert!(p.distance(c) + 3.0 <= b.radius + 1e-4, "{k}");
+        }
+    }
+
+    #[test]
+    fn shadow_bounds_hold_the_mesh_and_its_shadow() {
+        let height = 60.0;
+        let bounds = tick_bounds(
+            &Instance::body(Vec3::Y * height, 0.0, Vec3::Y * height, 0.0, 0),
+            5.0,
+        );
+        let reach = shadow_length(height);
+        let b = shadow_bounds(&bounds, reach);
+        let c = Vec3::from(b.center);
+        let shadow = Vec3::Y * height - crate::lighting::to_sun() * reach;
+        // The shadow of its centre lies on the ground.
+        assert!(shadow.y.abs() < 1e-3, "{shadow}");
+        for p in [Vec3::Y * height, shadow] {
+            assert!(p.distance(c) + 5.0 <= b.radius + 1e-3);
         }
     }
 

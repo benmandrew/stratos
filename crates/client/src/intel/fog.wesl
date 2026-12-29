@@ -12,6 +12,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::main_pass_post_lighting_processing,
 };
+import client::lighting::lighting::{EnvParams, baked_at, air};
 
 struct FogParams {
     // Premultiplied linear colours in vision, on radar only, and with
@@ -28,6 +29,11 @@ struct FogParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> params: FogParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var mask_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var mask_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> env: EnvParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var bake_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var bake_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var noise_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var noise_sampler: sampler;
 
 fn tap(uv: vec2<f32>) -> vec2<f32> {
     return textureSampleLevel(mask_texture, mask_sampler, uv, 0.0).rg;
@@ -63,7 +69,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let e = smoothstep(vec2(params.edge.x), vec2(params.edge.y), m);
     let c = mix(mix(params.dark, params.radar, e.y), params.vision, e.x);
     // The material blends straight alpha.
-    let colour = vec4(c.rgb / max(c.a, 1e-4), c.a);
+    // The air lies in front of the fog too.
+    let p = in.world_position.xyz;
+    let baked = baked_at(env, bake_texture, bake_sampler, p);
+    let colour = air(vec4(c.rgb / max(c.a, 1e-4), c.a), env, baked, noise_texture, noise_sampler, p);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr_input, colour);
     return out;

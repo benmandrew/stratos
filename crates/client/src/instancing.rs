@@ -37,38 +37,49 @@
 //!
 //! Batches are drawn in the `Transparent3d` phase, models and icons
 //! opaque with depth writes, sorted before every truly transparent item,
-//! so shields and smoke still blend over them. Line batches follow them,
-//! blended, and write depth as gizmo lines do. The GPU draws every
+//! so shields and smoke still blend over them. Contact batches come first
+//! of all: dark patches on the ground, blended, without depth. Line
+//! batches come last, blended, and write depth as gizmo lines do. The GPU draws every
 //! instance; there is no frustum culling. The camera needs no special
 //! components.
+//!
+//! Model batches are drawn into the sun's shadow maps too, with the same
+//! vertex shader, whatever mesh they hold. [`Batch::casters`] are drawn
+//! only there: they stand outside the view, but their shadows may not.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use bevy::asset::embedded_asset;
-use bevy::core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d};
+use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, Transparent3d, TransparentSortingInfo3d};
 use bevy::ecs::query::ROQueryItem;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::{Read, SRes};
 use bevy::mesh::{MeshVertexBufferLayoutRef, VertexBufferLayout};
 use bevy::pbr::{
-    MeshPipeline, MeshPipelineKey, MeshPipelineSystems, SetMeshViewBindGroup,
-    SetMeshViewBindingArrayBindGroup, ViewKeyCache,
+    LightEntity, MeshPipeline, MeshPipelineKey, MeshPipelineSystems, PrepassPipeline,
+    SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup, SetPrepassViewBindGroup,
+    SetPrepassViewEmptyBindGroup, Shadow, ShadowBatchSetKey, ShadowBinKey, ViewKeyCache,
+    init_prepass_pipeline,
 };
 use bevy::prelude::*;
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::{
-    AddRenderCommand, DrawFunctions, PhaseItem, PhaseItemExtraIndex, RenderCommand,
-    RenderCommandResult, SetItemPipeline, TrackedRenderPass, ViewSortedRenderPhases,
+    AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem,
+    PhaseItemExtraIndex, RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass,
+    ViewBinnedRenderPhases, ViewSortedRenderPhases,
 };
-use bevy::render::render_resource::binding_types::{sampler, texture_2d_array, uniform_buffer};
+use bevy::render::render_resource::binding_types::{
+    sampler, texture_2d, texture_2d_array, texture_cube, uniform_buffer,
+};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
-    BufferDescriptor, BufferUsages, DynamicUniformBuffer, PipelineCache, SamplerBindingType,
-    ShaderStages, ShaderType, SpecializedMeshPipeline, SpecializedMeshPipelineError,
-    SpecializedMeshPipelines, TextureSampleType, UniformBuffer, VertexAttribute, VertexFormat,
-    VertexStepMode,
+    BufferDescriptor, BufferUsages, CompareFunction, DepthBiasState, DepthStencilState,
+    DynamicUniformBuffer, MultisampleState, PipelineCache, SamplerBindingType, ShaderStages,
+    ShaderType, SpecializedMeshPipeline, SpecializedMeshPipelineError, SpecializedMeshPipelines,
+    StencilState, TextureSampleType, UniformBuffer, VertexAttribute, VertexFormat, VertexStepMode,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::MainEntity;
@@ -79,6 +90,8 @@ use bevy::render::{
     render_resource::RenderPipelineDescriptor,
 };
 
+use crate::lighting::contact::Footing;
+use crate::lighting::{CASCADES, CascadeDepths, EnvMaps, EnvParams};
 use crate::models::material::TeamAtlas;
 use crate::models::mesh::ATTRIBUTE_RIG;
 use crate::models::rig::{JOINTS, Joint, Motion, Rig};
@@ -105,7 +118,7 @@ pub struct InstanceBatches {
 impl InstanceBatches {
     /// Instances in every model and icon batch.
     pub fn instance_count(&self) -> usize {
-        self.count(|k| k != BatchKind::Line)
+        self.count(|k| !matches!(k, BatchKind::Line | BatchKind::Contact))
     }
 
     /// Lines in every line batch.
@@ -128,6 +141,9 @@ pub struct Batch {
     pub mesh: Handle<Mesh>,
     pub kind: BatchKind,
     pub instances: Vec<Instance>,
+    /// Models whose shadows may fall in the view, whether they are in it
+    /// or not: see [`Casters`].
+    pub casters: Casters,
     pub version: u64,
     /// How the mesh's joints move. Its instances then carry a [`Motion`]
     /// in place of a turret: see [`Instance::moving`].
@@ -140,6 +156,7 @@ impl Batch {
             mesh,
             kind,
             instances: Vec::new(),
+            casters: Casters::default(),
             version: 0,
             rig: None,
         }
@@ -148,6 +165,44 @@ impl Batch {
     /// The same, its joints moved by `rig`.
     pub fn rigged(self, rig: Option<Arc<Rig>>) -> Self {
         Self { rig, ..self }
+    }
+}
+
+/// What a batch draws in the sun's shadow maps, by the cascades its
+/// shadows reach. Those that reach both lie between the others, so that
+/// each cascade draws one run of instances.
+#[derive(Clone, Debug, Default)]
+pub struct Casters {
+    pub near: Vec<Instance>,
+    pub both: Vec<Instance>,
+    pub far: Vec<Instance>,
+}
+
+impl Casters {
+    pub fn clear(&mut self) {
+        self.near.clear();
+        self.both.clear();
+        self.far.clear();
+    }
+
+    /// Adds a model whose shadow falls within `radius` of `depth` along
+    /// the camera's axis.
+    pub fn add(&mut self, i: Instance, depth: f32, radius: f32, cascades: &CascadeDepths) {
+        if depth - radius > cascades.split {
+            self.far.push(i);
+        } else if depth + radius < cascades.far_from() {
+            self.near.push(i);
+        } else {
+            self.both.push(i);
+        }
+    }
+
+    /// The run that each cascade draws, when the first caster is instance
+    /// `at`.
+    fn runs(&self, at: u32) -> [Range<u32>; CASCADES] {
+        let both = at + self.near.len() as u32;
+        let far = both + self.both.len() as u32;
+        [at..far, both..far + self.far.len() as u32]
     }
 }
 
@@ -165,6 +220,10 @@ pub enum BatchKind {
     /// Line segments: each instance is a [`Line`], and the mesh is the
     /// [`LineMesh`].
     Line,
+    /// Dark patches on the ground: each instance is an
+    /// [`Instance::contact`], and the mesh is the
+    /// [`crate::lighting::contact::ContactMesh`].
+    Contact,
 }
 
 /// One instance, as the vertex shader reads it: 64 bytes.
@@ -262,6 +321,24 @@ impl Instance {
             turret_cur: prev.phase,
             scale: cur.phase,
             ..self
+        }
+    }
+
+    /// The dark patch under the body `body`, whose foot is `foot`. It
+    /// fades out over a margin round the foot, which its pivot's z holds
+    /// after the half extents. `pull` is how far to draw it out of the
+    /// ground towards the eye: 1 for a model drawn over it, and less for
+    /// one drawn before it, whose low parts it would cover.
+    pub fn contact(body: Self, foot: Footing, pull: f32) -> Self {
+        let centre = Vec3::new(foot.centre.x, 0.0, foot.centre.y);
+        let margin = 0.6 + 0.45 * foot.half.min_element().min(14.0);
+        Self {
+            prev: body.prev + Quat::from_rotation_y(body.prev_yaw) * centre,
+            cur: body.cur + Quat::from_rotation_y(body.cur_yaw) * centre,
+            pivot: foot.half.extend(margin),
+            turret_prev: 0.0,
+            scale: pull,
+            ..body
         }
     }
 
@@ -426,12 +503,18 @@ impl Plugin for InstancingPlugin {
             .init_resource::<RenderBatches>()
             .init_resource::<SpecializedMeshPipelines<InstancePipeline>>()
             .add_render_command::<Transparent3d, DrawInstances>()
-            .add_systems(RenderStartup, init_pipeline.after(MeshPipelineSystems))
+            .add_render_command::<Shadow, DrawShadows>()
+            .add_systems(
+                RenderStartup,
+                init_pipeline
+                    .after(MeshPipelineSystems)
+                    .after(init_prepass_pipeline),
+            )
             .add_systems(ExtractSchedule, extract)
             .add_systems(
                 Render,
                 (
-                    queue.in_set(RenderSystems::QueueMeshes),
+                    (queue, queue_shadows).in_set(RenderSystems::QueueMeshes),
                     prepare_buffers.in_set(RenderSystems::PrepareResources),
                     prepare_bind_group.in_set(RenderSystems::PrepareBindGroups),
                 ),
@@ -444,10 +527,22 @@ impl Plugin for InstancingPlugin {
             .get_resource::<TeamAtlas>()
             .expect("InstancingPlugin needs the ModelsPlugin")
             .clone();
+        let env = app
+            .world()
+            .get_resource::<EnvMaps>()
+            .expect("InstancingPlugin needs the LightingPlugin")
+            .clone();
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.insert_resource(RenderAtlas {
                 albedo: atlas.albedo.id(),
                 normal: atlas.normal.id(),
+            });
+            render_app.insert_resource(RenderEnv {
+                params: UniformBuffer::from(env.params),
+                bake: env.bake.id(),
+                noise: env.noise.id(),
+                sky: env.sky.id(),
+                shadows: env.shadows,
             });
         }
     }
@@ -458,6 +553,17 @@ impl Plugin for InstancingPlugin {
 struct RenderAtlas {
     albedo: AssetId<Image>,
     normal: AssetId<Image>,
+}
+
+/// The shared light in the render world.
+#[derive(Resource)]
+struct RenderEnv {
+    params: UniformBuffer<EnvParams>,
+    bake: AssetId<Image>,
+    noise: AssetId<Image>,
+    sky: AssetId<Image>,
+    /// Whether models cast shadows.
+    shadows: bool,
 }
 
 /// Globals in the shader's layout.
@@ -493,7 +599,7 @@ impl BatchParams {
                 ..default()
             },
             BatchKind::Icon { px } => Self { px, ..default() },
-            BatchKind::Line => Self::default(),
+            BatchKind::Line | BatchKind::Contact => Self::default(),
         };
         if let Some(rig) = rig {
             p.rig = 1;
@@ -521,18 +627,23 @@ struct RenderBatch {
     mesh: AssetId<Mesh>,
     kind: BatchKind,
     rig: Option<Arc<Rig>>,
-    /// Instances extracted this frame, waiting to be uploaded.
+    /// Instances extracted this frame, waiting to be uploaded: those in
+    /// view, then the casters.
     staged: Option<Vec<Instance>>,
     buffer: Option<Buffer>,
-    len: u32,
+    /// Instances in view.
+    seen: u32,
+    /// The casters that each cascade draws.
+    runs: [Range<u32>; CASCADES],
     params_offset: u32,
 }
 
-impl RenderBatch {
-    /// Instances to draw this frame.
-    fn count(&self) -> usize {
-        self.staged.as_ref().map_or(self.len as usize, Vec::len)
-    }
+/// The key of batch `k` in the shadow phases, which keep items between
+/// frames by main-world entity. Batches have none, so they take indices
+/// far beyond any the main world reaches.
+fn shadow_key(k: usize) -> MainEntity {
+    let index = u32::MAX / 2 + k as u32;
+    MainEntity::from(Entity::from_raw_u32(index).expect("below the reserved index"))
 }
 
 #[derive(Resource, Default)]
@@ -569,7 +680,8 @@ fn extract(
                 rig: None,
                 staged: None,
                 buffer: None,
-                len: 0,
+                seen: 0,
+                runs: default(),
                 params_offset: 0,
             });
         }
@@ -579,7 +691,10 @@ fn extract(
         r.rig.clone_from(&b.rig);
         if r.version != Some(b.version) {
             r.version = Some(b.version);
-            r.staged = Some(b.instances.clone());
+            r.seen = b.instances.len() as u32;
+            r.runs = b.casters.runs(r.seen);
+            let c = &b.casters;
+            r.staged = Some([&b.instances[..], &c.near, &c.both, &c.far].concat());
         }
     }
     let n = batches.batches.len();
@@ -593,14 +708,17 @@ fn extract(
 /// Uploads changed batches and this frame's uniforms.
 fn prepare_buffers(
     mut render: ResMut<RenderBatches>,
+    mut env: ResMut<RenderEnv>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
+    if env.params.binding().is_none() {
+        env.params.write_buffer(&device, &queue);
+    }
     let render = &mut *render;
     render.params.clear();
     for b in &mut render.batches {
         if let Some(staged) = b.staged.take() {
-            b.len = staged.len() as u32;
             let bytes: &[u8] = bytemuck::cast_slice(&staged);
             if !bytes.is_empty() {
                 let size = bytes.len() as u64;
@@ -641,13 +759,25 @@ fn prepare_bind_group(
     device: Res<RenderDevice>,
     images: Res<RenderAssets<GpuImage>>,
     atlas: Res<RenderAtlas>,
+    env: Res<RenderEnv>,
 ) {
     let render = &mut *render;
     render.bind_group = None;
     let (Some(albedo), Some(normal)) = (images.get(atlas.albedo), images.get(atlas.normal)) else {
         return;
     };
-    let (Some(globals), Some(params)) = (render.globals.binding(), render.params.binding()) else {
+    let (Some(bake), Some(noise), Some(sky)) = (
+        images.get(env.bake),
+        images.get(env.noise),
+        images.get(env.sky),
+    ) else {
+        return;
+    };
+    let (Some(globals), Some(params), Some(light)) = (
+        render.globals.binding(),
+        render.params.binding(),
+        env.params.binding(),
+    ) else {
         return;
     };
     render.bind_group = Some(device.create_bind_group(
@@ -660,6 +790,13 @@ fn prepare_bind_group(
             (103, &normal.texture_view),
             (104, &normal.sampler),
             (105, params),
+            (106, light),
+            (107, &bake.texture_view),
+            (108, &bake.sampler),
+            (109, &noise.texture_view),
+            (110, &noise.sampler),
+            (111, &sky.texture_view),
+            (112, &sky.sampler),
         )),
     ));
 }
@@ -671,12 +808,20 @@ struct InstancePipeline {
     mesh: MeshPipeline,
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
+    /// The view's layouts in the shadow pass, groups 0 and 1.
+    shadow_layouts: [BindGroupLayoutDescriptor; 2],
+    unclipped_depth: bool,
 }
 
 /// The bind group the instance shader reads at group 2.
 const INSTANCE_GROUP: usize = 2;
 
-fn init_pipeline(mut commands: Commands, mesh: Res<MeshPipeline>, asset_server: Res<AssetServer>) {
+fn init_pipeline(
+    mut commands: Commands,
+    mesh: Res<MeshPipeline>,
+    prepass: Res<PrepassPipeline>,
+    asset_server: Res<AssetServer>,
+) {
     let layout = BindGroupLayoutDescriptor::new(
         "unit instances",
         &BindGroupLayoutEntries::with_indices(
@@ -694,6 +839,22 @@ fn init_pipeline(mut commands: Commands, mesh: Res<MeshPipeline>, asset_server: 
                 ),
                 (104, sampler(SamplerBindingType::Filtering)),
                 (105, uniform_buffer::<BatchParams>(true)),
+                (106, uniform_buffer::<EnvParams>(false)),
+                (
+                    107,
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                ),
+                (108, sampler(SamplerBindingType::Filtering)),
+                (
+                    109,
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                ),
+                (110, sampler(SamplerBindingType::Filtering)),
+                (
+                    111,
+                    texture_cube(TextureSampleType::Float { filterable: true }),
+                ),
+                (112, sampler(SamplerBindingType::Filtering)),
             ),
         ),
     );
@@ -702,6 +863,11 @@ fn init_pipeline(mut commands: Commands, mesh: Res<MeshPipeline>, asset_server: 
         mesh: mesh.clone(),
         shader,
         layout,
+        shadow_layouts: [
+            prepass.view_layout_no_motion_vectors.clone(),
+            prepass.empty_layout.clone(),
+        ],
+        unclipped_depth: prepass.depth_clip_control_supported,
     });
 }
 
@@ -715,8 +881,11 @@ struct InstanceKey {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Shading {
     Model,
+    /// A model in a shadow map: depth alone.
+    Shadow,
     Icon,
     Line,
+    Contact,
 }
 
 impl From<BatchKind> for Shading {
@@ -725,6 +894,7 @@ impl From<BatchKind> for Shading {
             BatchKind::Model { .. } => Self::Model,
             BatchKind::Icon { .. } => Self::Icon,
             BatchKind::Line => Self::Line,
+            BatchKind::Contact => Self::Contact,
         }
     }
 }
@@ -747,7 +917,8 @@ impl SpecializedMeshPipeline for InstancePipeline {
         d.layout.truncate(INSTANCE_GROUP);
         d.set_layout(INSTANCE_GROUP, self.layout.clone());
         let (vertex, fragment) = match key.shader {
-            Shading::Model => ("model_vertex", "model_fragment"),
+            Shading::Model | Shading::Shadow => ("model_vertex", "model_fragment"),
+            Shading::Contact => ("contact_vertex", "contact_fragment"),
             Shading::Icon => ("icon_vertex", "icon_fragment"),
             Shading::Line => ("line_vertex", "line_fragment"),
         };
@@ -785,7 +956,7 @@ impl SpecializedMeshPipeline for InstancePipeline {
                 attribute(VertexFormat::Snorm8x4, 60, 6),
             ]
         };
-        if key.shader == Shading::Model {
+        if matches!(key.shader, Shading::Model | Shading::Shadow) {
             // The mesh pipeline knows nothing of the rig attribute.
             let rig = layout
                 .0
@@ -797,6 +968,30 @@ impl SpecializedMeshPipeline for InstancePipeline {
             step_mode: VertexStepMode::Instance,
             attributes,
         });
+        if key.shader == Shading::Contact
+            && let Some(depth) = d.depth_stencil.as_mut()
+        {
+            depth.depth_write_enabled = Some(false);
+        }
+        if key.shader == Shading::Shadow {
+            d.label = Some("unit instance shadows".into());
+            for (k, layout) in self.shadow_layouts.iter().enumerate() {
+                d.set_layout(k, layout.clone());
+            }
+            d.fragment = None;
+            d.primitive.cull_mode = None;
+            // Casters between the sun and the cascade still count.
+            d.primitive.unclipped_depth = self.unclipped_depth;
+            d.multisample = MultisampleState::default();
+            d.depth_stencil = Some(DepthStencilState {
+                format: CORE_3D_DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            });
+            return Ok(d);
+        }
         let f = d
             .fragment
             .as_mut()
@@ -827,18 +1022,26 @@ fn queue(
         let Some(&view_key) = view_keys.get(&view.retained_view_entity) else {
             continue;
         };
-        // Models and icons first, then lines, which blend over them: the
-        // phase keeps the order of items that sort alike.
-        let solid = render.batches.iter().filter(|b| b.kind != BatchKind::Line);
-        let lines = render.batches.iter().filter(|b| b.kind == BatchKind::Line);
-        for b in solid.chain(lines) {
-            if b.count() == 0 {
+        // Contact patches first, then models and icons, then lines, which
+        // blend over them: the phase keeps the order of items that sort
+        // alike.
+        let layer = |n: u8| {
+            render.batches.iter().filter(move |b| {
+                n == match b.kind {
+                    BatchKind::Contact => 0,
+                    BatchKind::Model { .. } | BatchKind::Icon { .. } => 1,
+                    BatchKind::Line => 2,
+                }
+            })
+        };
+        for b in layer(0).chain(layer(1)).chain(layer(2)) {
+            if b.seen == 0 {
                 continue;
             }
             let Some(mesh) = meshes.get(b.mesh) else {
                 continue;
             };
-            let blend = if b.kind == BatchKind::Line {
+            let blend = if matches!(b.kind, BatchKind::Line | BatchKind::Contact) {
                 MeshPipelineKey::BLEND_ALPHA
             } else {
                 MeshPipelineKey::NONE
@@ -871,6 +1074,69 @@ fn queue(
     }
 }
 
+/// Puts every model batch in each of the sun's cascades. The phases keep
+/// their items from frame to frame, so each batch is taken out first.
+#[allow(clippy::too_many_arguments)]
+fn queue_shadows(
+    draw_functions: Res<DrawFunctions<Shadow>>,
+    pipeline: Res<InstancePipeline>,
+    mut pipelines: ResMut<SpecializedMeshPipelines<InstancePipeline>>,
+    pipeline_cache: Res<PipelineCache>,
+    meshes: Res<RenderAssets<RenderMesh>>,
+    allocator: Res<MeshAllocator>,
+    render: Res<RenderBatches>,
+    env: Res<RenderEnv>,
+    mut phases: ResMut<ViewBinnedRenderPhases<Shadow>>,
+    lights: Query<(&LightEntity, &ExtractedView)>,
+) {
+    if !env.shadows {
+        return;
+    }
+    let draw = draw_functions.read().id::<DrawShadows>();
+    for (light, view) in &lights {
+        let LightEntity::Directional { cascade_index, .. } = light else {
+            continue;
+        };
+        let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
+            continue;
+        };
+        for (k, b) in render.batches.iter().enumerate() {
+            phase.remove(shadow_key(k));
+            if b.runs.get(*cascade_index).is_none_or(Range::is_empty) {
+                continue;
+            }
+            let (Some(mesh), Some(slabs)) = (meshes.get(b.mesh), allocator.mesh_slabs(&b.mesh))
+            else {
+                continue;
+            };
+            let key = InstanceKey {
+                mesh: MeshPipelineKey::from_primitive_topology_and_strip_index(
+                    mesh.primitive_topology(),
+                    mesh.index_format(),
+                ),
+                shader: Shading::Shadow,
+            };
+            let Ok(id) = pipelines.specialize(&pipeline_cache, &pipeline, key, &mesh.layout) else {
+                continue;
+            };
+            phase.add(
+                ShadowBatchSetKey {
+                    pipeline: id,
+                    draw_function: draw,
+                    material_bind_group_index: None,
+                    slabs,
+                },
+                ShadowBinKey {
+                    asset_id: b.mesh.untyped(),
+                },
+                (b.entity, shadow_key(k)),
+                InputUniformIndex::default(),
+                BinnedRenderPhaseType::NonMesh,
+            );
+        }
+    }
+}
+
 type DrawInstances = (
     SetItemPipeline,
     SetMeshViewBindGroup<0>,
@@ -878,15 +1144,18 @@ type DrawInstances = (
     DrawBatch,
 );
 
-/// Binds a batch's mesh, instances and parameters, and draws it.
+type DrawShadows = (
+    SetItemPipeline,
+    SetPrepassViewBindGroup<0>,
+    SetPrepassViewEmptyBindGroup<1>,
+    DrawCasters,
+);
+
+/// Draws a batch's instances in view.
 struct DrawBatch;
 
 impl<P: PhaseItem> RenderCommand<P> for DrawBatch {
-    type Param = (
-        SRes<RenderBatches>,
-        SRes<RenderAssets<RenderMesh>>,
-        SRes<MeshAllocator>,
-    );
+    type Param = DrawParam;
     type ViewQuery = ();
     type ItemQuery = Read<BatchItem>;
 
@@ -894,50 +1163,91 @@ impl<P: PhaseItem> RenderCommand<P> for DrawBatch {
         _: &P,
         _: ROQueryItem<'w, '_, Self::ViewQuery>,
         item: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-        (render, meshes, allocator): SystemParamItem<'w, '_, Self::Param>,
+        param: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
-        let render = render.into_inner();
-        let allocator = allocator.into_inner();
-        let Some(b) = item.and_then(|i| render.batches.get(i.0)) else {
-            return RenderCommandResult::Skip;
-        };
-        let (Some(bind_group), Some(buffer)) = (&render.bind_group, &b.buffer) else {
-            return RenderCommandResult::Skip;
-        };
-        let Some(mesh) = meshes.into_inner().get(b.mesh) else {
-            return RenderCommandResult::Skip;
-        };
-        let Some(vertices) = allocator.mesh_vertex_slice(&b.mesh) else {
-            return RenderCommandResult::Skip;
-        };
-        if b.len == 0 {
-            return RenderCommandResult::Skip;
-        }
-        pass.set_bind_group(INSTANCE_GROUP, bind_group, &[b.params_offset]);
-        pass.set_vertex_buffer(0, vertices.buffer.slice(..));
-        pass.set_vertex_buffer(1, buffer.slice(..));
-        match &mesh.buffer_info {
-            RenderMeshBufferInfo::Indexed {
-                index_format,
-                count,
-            } => {
-                let Some(indices) = allocator.mesh_index_slice(&b.mesh) else {
-                    return RenderCommandResult::Skip;
-                };
-                pass.set_index_buffer(indices.buffer.slice(..), *index_format);
-                pass.draw_indexed(
-                    indices.range.start..indices.range.start + count,
-                    vertices.range.start as i32,
-                    0..b.len,
-                );
-            }
-            RenderMeshBufferInfo::NonIndexed => {
-                pass.draw(vertices.range.clone(), 0..b.len);
-            }
-        }
-        RenderCommandResult::Success
+        draw(item, |b| 0..b.seen, param, pass)
     }
+}
+
+/// Draws a batch's casters into one of the sun's cascades.
+struct DrawCasters;
+
+impl<P: PhaseItem> RenderCommand<P> for DrawCasters {
+    type Param = DrawParam;
+    type ViewQuery = Read<LightEntity>;
+    type ItemQuery = Read<BatchItem>;
+
+    fn render<'w>(
+        _: &P,
+        light: ROQueryItem<'w, '_, Self::ViewQuery>,
+        item: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
+        param: SystemParamItem<'w, '_, Self::Param>,
+        pass: &mut TrackedRenderPass<'w>,
+    ) -> RenderCommandResult {
+        let LightEntity::Directional { cascade_index, .. } = light else {
+            return RenderCommandResult::Skip;
+        };
+        let run = |b: &RenderBatch| b.runs.get(*cascade_index).cloned().unwrap_or_default();
+        draw(item, run, param, pass)
+    }
+}
+
+type DrawParam = (
+    SRes<RenderBatches>,
+    SRes<RenderAssets<RenderMesh>>,
+    SRes<MeshAllocator>,
+);
+
+/// Binds a batch's mesh, instances and parameters, and draws the
+/// instances that `run` picks.
+fn draw<'w>(
+    item: Option<&BatchItem>,
+    run: impl Fn(&RenderBatch) -> Range<u32>,
+    (render, meshes, allocator): SystemParamItem<'w, '_, DrawParam>,
+    pass: &mut TrackedRenderPass<'w>,
+) -> RenderCommandResult {
+    let render = render.into_inner();
+    let allocator = allocator.into_inner();
+    let Some(b) = item.and_then(|i| render.batches.get(i.0)) else {
+        return RenderCommandResult::Skip;
+    };
+    let (Some(bind_group), Some(buffer)) = (&render.bind_group, &b.buffer) else {
+        return RenderCommandResult::Skip;
+    };
+    let Some(mesh) = meshes.into_inner().get(b.mesh) else {
+        return RenderCommandResult::Skip;
+    };
+    let Some(vertices) = allocator.mesh_vertex_slice(&b.mesh) else {
+        return RenderCommandResult::Skip;
+    };
+    let run = run(b);
+    if run.is_empty() {
+        return RenderCommandResult::Skip;
+    }
+    pass.set_bind_group(INSTANCE_GROUP, bind_group, &[b.params_offset]);
+    pass.set_vertex_buffer(0, vertices.buffer.slice(..));
+    pass.set_vertex_buffer(1, buffer.slice(..));
+    match &mesh.buffer_info {
+        RenderMeshBufferInfo::Indexed {
+            index_format,
+            count,
+        } => {
+            let Some(indices) = allocator.mesh_index_slice(&b.mesh) else {
+                return RenderCommandResult::Skip;
+            };
+            pass.set_index_buffer(indices.buffer.slice(..), *index_format);
+            pass.draw_indexed(
+                indices.range.start..indices.range.start + count,
+                vertices.range.start as i32,
+                run,
+            );
+        }
+        RenderMeshBufferInfo::NonIndexed => {
+            pass.draw(vertices.range.clone(), run);
+        }
+    }
+    RenderCommandResult::Success
 }
 
 #[cfg(test)]
@@ -1006,6 +1316,28 @@ mod tests {
         // Without the flag, offsets are in the world's axes.
         let (a, _) = line_ends(&Line { flags: 0, ..line }, 1.0, Vec3::Z);
         assert!(a.distance(Vec3::new(9.0, 2.0, 0.0)) < 1e-5, "{a}");
+    }
+
+    #[test]
+    fn each_cascade_draws_one_run_of_casters() {
+        let i = Instance::default();
+        let c = Casters {
+            near: vec![i; 3],
+            both: vec![i; 2],
+            far: vec![i; 4],
+        };
+        assert_eq!(c.runs(10), [10..15, 13..19]);
+        let cascades = CascadeDepths {
+            near: 10.0,
+            split: 100.0,
+            far: 1_000.0,
+        };
+        let mut c = Casters::default();
+        for depth in [50.0, 95.0, 120.0] {
+            c.add(i, depth, 10.0, &cascades);
+        }
+        assert_eq!((c.near.len(), c.both.len(), c.far.len()), (1, 1, 1));
+        assert!(Casters::default().runs(7).iter().all(Range::is_empty));
     }
 
     #[test]

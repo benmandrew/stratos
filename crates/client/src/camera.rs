@@ -1,7 +1,7 @@
 //! RTS camera: panning with keys and screen edges, and continuous zoom from
 //! close to the ground up to the whole map, towards the cursor.
 
-use bevy::camera::{PerspectiveProjection, Projection, RenderTarget};
+use bevy::camera::{CameraUpdateSystems, PerspectiveProjection, Projection, RenderTarget};
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
@@ -29,6 +29,10 @@ const ZOOM_STEP: f32 = 1.15;
 const TERRAIN_CEILING_M: f32 = 1_024.0;
 pub const FOV: f32 = std::f32::consts::FRAC_PI_4;
 
+/// The near plane's share of the distance to the focus. The shaders read
+/// the distance back from it (`focus_distance` in `lighting.wesl`).
+pub const NEAR_SHARE: f32 = 0.01;
+
 /// The camera orbits a focus point on the ground, at a distance that sets
 /// both height and pitch.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -48,6 +52,21 @@ impl RtsCamera {
         PITCH_CLOSE + (PITCH_FAR - PITCH_CLOSE) * t.clamp(0.0, 1.0)
     }
 
+    /// How far from the eye, along its view, the ground lies at the bottom
+    /// and at the top of a view `fov` high, with some room for hills on
+    /// either side. The ground may fall `drop` metres below the focus.
+    pub fn depth_range(&self, fov: f32, drop: f32) -> (f32, f32) {
+        let pitch = self.pitch();
+        let height = pitch.sin() * self.dist;
+        let half = fov * 0.5;
+        // Along the view, not along the ray to the ground.
+        let depth = |height: f32, angle: f32| height * half.cos() / angle.max(0.12).sin();
+        (
+            depth(height, pitch + half) * 0.75,
+            depth(height + drop, pitch - half) * 1.2,
+        )
+    }
+
     /// The camera transform, looking north at the focus point, kept above
     /// the terrain.
     pub fn transform(&self, map: &Heightmap) -> Transform {
@@ -64,7 +83,19 @@ pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_camera)
-            .add_systems(Update, control_camera);
+            .add_systems(Update, control_camera)
+            .add_systems(PostUpdate, fit_near.before(CameraUpdateSystems));
+    }
+}
+
+/// Keeps the near plane at its share of the distance to the focus.
+fn fit_near(rts: Res<RtsCamera>, mut camera: Single<&mut Projection, With<Camera3d>>) {
+    if !rts.is_changed() {
+        return;
+    }
+    if let Projection::Perspective(p) = &mut **camera {
+        p.near = rts.dist * NEAR_SHARE;
+        p.near_clip_plane = Vec4::new(0.0, 0.0, -1.0, -p.near);
     }
 }
 
@@ -105,7 +136,6 @@ fn spawn_camera(
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: FOV,
-            near: 1.0,
             far: 60_000.0,
             ..default()
         }),

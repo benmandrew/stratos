@@ -19,6 +19,7 @@ import bevy_pbr::render::{
         calculate_view,
     },
 };
+import client::lighting::lighting::{EnvParams, baked_at, openness_of, shade_surface, add_sky, air};
 
 struct Globals {
     // Linear RGB team colours.
@@ -59,6 +60,13 @@ struct Joint {
 @group(2) @binding(103) var normal_texture: texture_2d_array<f32>;
 @group(2) @binding(104) var normal_sampler: sampler;
 @group(2) @binding(105) var<uniform> params: BatchParams;
+@group(2) @binding(106) var<uniform> env: EnvParams;
+@group(2) @binding(107) var bake_texture: texture_2d<f32>;
+@group(2) @binding(108) var bake_sampler: sampler;
+@group(2) @binding(109) var noise_texture: texture_2d<f32>;
+@group(2) @binding(110) var noise_sampler: sampler;
+@group(2) @binding(111) var sky_texture: texture_cube<f32>;
+@group(2) @binding(112) var sky_sampler: sampler;
 
 const TAU: f32 = 6.283185307179586;
 const FRAC_PI_2: f32 = 1.5707963267948966;
@@ -315,7 +323,12 @@ fn model_fragment(in: ModelOutput, @builtin(front_facing) is_front: bool) -> @lo
     }
     pbr.N = n;
 
+    let p = in.world_position.xyz;
+    let baked = baked_at(env, bake_texture, bake_sampler, p);
+    pbr = shade_surface(pbr, env, baked, noise_texture, noise_sampler, openness_of(in.uv_b.x));
     var colour_out = apply_pbr_lighting(pbr);
+    colour_out = add_sky(colour_out, pbr, env, sky_texture, sky_sampler);
+    colour_out = air(colour_out, env, baked, noise_texture, noise_sampler, p);
     return main_pass_post_lighting_processing(pbr, colour_out);
 }
 
@@ -360,6 +373,64 @@ fn icon_fragment(in: IconOutput) -> @location(0) vec4<f32> {
     var pbr = material_input(in.position, in.world_position);
     pbr.material.base_color = vec4(in.colour, 1.0);
     return main_pass_post_lighting_processing(pbr, pbr.material.base_color);
+}
+
+// Contact patches: a grid from -1 to 1 in x and z, laid over the baked
+// ground round the foot of a model and darkest under it.
+
+struct ContactVertex {
+    @location(0) position: vec3<f32>,
+    @location(8) prev: vec4<f32>,
+    @location(9) cur: vec4<f32>,
+    // The foot's half extents and the margin it fades over.
+    @location(10) foot: vec4<f32>,
+    // How far to pull the patch out of the ground.
+    @location(13) pull: f32,
+}
+
+struct ContactOutput {
+    @builtin(position) position: vec4<f32>,
+    // Metres from the foot's centre.
+    @location(0) local: vec2<f32>,
+    @location(1) @interpolate(flat) foot: vec3<f32>,
+    @location(2) @interpolate(flat) strength: f32,
+}
+
+@vertex
+fn contact_vertex(v: ContactVertex) -> ContactOutput {
+    let p = mix(v.prev.xyz, v.cur.xyz, globals.fraction);
+    let yaw = lerp_angle(v.prev.w, v.cur.w, globals.fraction);
+    let local = v.position.xz * (v.foot.xy + v.foot.z);
+    var world = p + rotate_y(vec3(local.x, 0.0, local.y), yaw);
+    // The bake has a texel per vertex of the terrain's mesh, so this is
+    // the ground as drawn.
+    let under = env.grid.z + baked_at(env, bake_texture, bake_sampler, p).ground;
+    world.y = env.grid.z + baked_at(env, bake_texture, bake_sampler, world).ground;
+    // Pull it towards the eye, in place on the screen, out of the ground.
+    let to_eye = view.world_position - world;
+    let d = length(to_eye);
+    world += to_eye / d * min(v.pull * (0.6 + 0.004 * d), 0.5 * d);
+
+    var out: ContactOutput;
+    out.position = view.clip_from_world * vec4(world, 1.0);
+    out.local = local;
+    out.foot = v.foot.xyz;
+    out.strength = env.misc.z * (1.0 - smoothstep(3.0, 12.0, p.y - under));
+    if out.strength == 0.0 {
+        // Too high up to darken the ground: draw nothing.
+        out.position = vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    return out;
+}
+
+@fragment
+fn contact_fragment(in: ContactOutput) -> @location(0) vec4<f32> {
+    // Rounded, as few feet fill the corners of their bounds.
+    let round = 0.6 * min(in.foot.x, in.foot.y);
+    let past = max(abs(in.local) - in.foot.xy + round, vec2(0.0));
+    let out_by = max(length(past) - round, 0.0) / in.foot.z;
+    let k = saturate(1.0 - out_by);
+    return vec4(0.0, 0.0, 0.0, in.strength * k * k * (3.0 - 2.0 * k));
 }
 
 // Lines, as Bevy's gizmo lines draw them: each instance is a segment
@@ -437,6 +508,9 @@ fn line_vertex(v: LineVertex) -> LineOutput {
     let across = vec2(-along.y, along.x);
 
     var colour = mix(srgb_to_linear(v.colour_a), srgb_to_linear(v.colour_b), t);
+    // Tone mapping dims bright colours; lines are markers, so make up
+    // for it.
+    colour = vec4(colour.rgb * 1.6, colour.a);
     var width = v.prev.w;
     // Thinner than a pixel: a pixel wide and fainter.
     if width > 0.0 && width < 1.0 {

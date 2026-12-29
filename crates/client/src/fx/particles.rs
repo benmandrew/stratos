@@ -9,14 +9,47 @@
 
 use std::collections::VecDeque;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::image::Image;
 use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
+use bevy::shader::ShaderRef;
 
 use crate::camera::RtsCamera;
+use crate::lighting::{EnvMaps, EnvParams};
+
+/// The particles' material: unlit, and faded where a quad nears the
+/// ground, so that smoke does not end in a hard line.
+pub type SoftMaterial = ExtendedMaterial<StandardMaterial, SoftExt>;
+
+/// The light every lit shader shares: see [`crate::lighting`].
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct SoftExt {
+    #[uniform(105)]
+    #[reflect(ignore)]
+    pub env: EnvParams,
+    #[texture(106)]
+    #[sampler(107)]
+    pub bake: Handle<Image>,
+    #[texture(108)]
+    #[sampler(109)]
+    pub noise: Handle<Image>,
+    #[texture(110, dimension = "cube")]
+    #[sampler(111)]
+    pub sky: Handle<Image>,
+}
+
+impl MaterialExtension for SoftExt {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://client/fx/soft.wesl".into()
+    }
+}
+
+/// Height over which a particle fades into the ground, in its radii.
+const SOFT_RADII: f32 = 0.6;
 
 /// Glowing particles kept at most: muzzle flashes, explosions, sparks.
 pub const MAX_GLOW: usize = 4_096;
@@ -32,7 +65,9 @@ pub struct ParticlesPlugin;
 
 impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Particles::default())
+        embedded_asset!(app, "soft.wesl");
+        app.add_plugins(MaterialPlugin::<SoftMaterial>::default())
+            .insert_resource(Particles::default())
             .add_systems(Startup, spawn_layers)
             .add_systems(PostUpdate, draw_particles);
     }
@@ -189,7 +224,8 @@ struct Layer {
 fn spawn_layers(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SoftMaterial>>,
+    env: Res<EnvMaps>,
     mut images: ResMut<Assets<Image>>,
     mut warm: ResMut<crate::warm_up::WarmUp>,
 ) {
@@ -198,14 +234,22 @@ fn spawn_layers(
         (LayerKind::Smoke, smoke_texture(), AlphaMode::Blend),
     ] {
         let mesh = meshes.add(quad_mesh(MIN_QUADS));
-        let material = materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(images.add(texture)),
-            alpha_mode,
-            unlit: true,
-            cull_mode: None,
-            fog_enabled: false,
-            ..default()
+        let material = materials.add(SoftMaterial {
+            base: StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(images.add(texture)),
+                alpha_mode,
+                unlit: true,
+                cull_mode: None,
+                fog_enabled: false,
+                ..default()
+            },
+            extension: SoftExt {
+                env: env.params,
+                bake: env.bake.clone(),
+                noise: env.noise.clone(),
+                sky: env.sky.clone(),
+            },
         });
         warm.add(&mesh, material.clone());
         commands.spawn((
@@ -249,6 +293,8 @@ fn quad_indices(quads: usize) -> Indices {
 struct QuadBuffers {
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    /// x: metres above the ground over which the quad fades out.
+    softness: Vec<[f32; 2]>,
     colours: Vec<[f32; 4]>,
 }
 
@@ -264,6 +310,7 @@ impl QuadBuffers {
     fn reserve(&mut self, quads: usize) {
         self.positions.reserve(quads * 4);
         self.uvs.reserve(quads * 4);
+        self.softness.reserve(quads * 4);
         self.colours.reserve(quads * 4);
     }
 
@@ -271,11 +318,12 @@ impl QuadBuffers {
         self.positions.len() / 4
     }
 
-    fn push(&mut self, corners: [Vec3; 4], colour: LinearRgba) {
+    fn push(&mut self, corners: [Vec3; 4], colour: LinearRgba, soft: f32) {
         const UV: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         for (p, uv) in corners.into_iter().zip(UV) {
             self.positions.push(p.to_array());
             self.uvs.push(uv);
+            self.softness.push([soft, 0.0]);
             self.colours.push(colour.to_f32_array());
         }
     }
@@ -283,7 +331,7 @@ impl QuadBuffers {
     /// Fills up to `quads` with degenerate, transparent quads.
     fn pad(&mut self, quads: usize) {
         while self.quads() < quads {
-            self.push([Vec3::ZERO; 4], LinearRgba::NONE);
+            self.push([Vec3::ZERO; 4], LinearRgba::NONE, 0.0);
         }
     }
 }
@@ -291,6 +339,7 @@ impl QuadBuffers {
 fn write_quads(mesh: &mut Mesh, b: QuadBuffers) {
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, b.positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, b.uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, b.softness);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, b.colours);
 }
 
@@ -374,7 +423,12 @@ fn draw_particles(
         let air = pool.iter().rev().filter(|p| p.ground == Vec3::ZERO);
         for p in ground.chain(air) {
             let (c, r, colour) = p.state(now);
-            b.push(corners(c, r, p, now - p.born, eye, right, up), colour);
+            let soft = if p.ground == Vec3::ZERO {
+                SOFT_RADII * r
+            } else {
+                0.0
+            };
+            b.push(corners(c, r, p, now - p.born, eye, right, up), colour, soft);
         }
         b.pad(quads);
         let Some(mut mesh) = meshes.get_mut(&layer.mesh) else {

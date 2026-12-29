@@ -23,6 +23,8 @@ use bevy::prelude::*;
 use mesh::{MeshBuilder, Paint, z_to_y};
 use rig::Rig;
 
+use crate::lighting::occlusion;
+
 /// A model: a body, and optionally a turret that turns about its pivot.
 pub struct Model {
     pub body: MeshBuilder,
@@ -166,14 +168,29 @@ pub fn far_parts(vertices: usize) -> usize {
     if vertices > 2_000 { 18 } else { 12 }
 }
 
-fn add_model(meshes: &mut Assets<Mesh>, m: Model) -> ModelMeshes {
+/// Builds a model's meshes and bakes their occlusion. A `grounded` model
+/// stands on the ground at y = 0.
+fn add_model(meshes: &mut Assets<Mesh>, m: Model, grounded: bool) -> ModelMeshes {
     let rig = (!m.body.rig.joints.is_empty()).then(|| Arc::new(m.body.rig.clone()));
     let merged = m.merged();
-    let far = meshes.add(merged.low_detail(far_parts(merged.vertex_count())).build());
-    let whole = meshes.add(merged.build());
-    let turret = m.turret.map(|t| (meshes.add(t.mesh.build()), t.pivot));
+    let mut far = merged.low_detail(far_parts(merged.vertex_count())).build();
+    let baked = occlusion::occlusion(&far, grounded);
+    occlusion::write(&mut far, &baked);
+    let mut whole = merged.build();
+    let baked = occlusion::occlusion(&whole, grounded);
+    occlusion::write(&mut whole, &baked);
+    // The whole is the body's vertices, then the turret's.
+    let (on_body, on_turret) = baked.split_at(m.body.vertex_count().min(baked.len()));
+    let mut body = m.body.build();
+    occlusion::write(&mut body, on_body);
+    let turret = m.turret.map(|t| {
+        let mut mesh = t.mesh.build();
+        occlusion::write(&mut mesh, on_turret);
+        (meshes.add(mesh), t.pivot)
+    });
+    let (far, whole) = (meshes.add(far), meshes.add(whole));
     ModelMeshes {
-        body: meshes.add(m.body.build()),
+        body: meshes.add(body),
         turret,
         whole,
         far,
@@ -189,19 +206,24 @@ impl Plugin for ModelsPlugin {
         app.add_plugins(material::TeamMaterialPlugin);
         let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
         let units = (0..sim::UNIT_TYPES.len())
-            .map(|k| add_model(&mut meshes, units::unit_model(sim::UnitTypeId(k as u8))))
+            .map(|k| {
+                let t = sim::UnitTypeId(k as u8);
+                let grounded = t.def().layer == sim::Layer::Land;
+                add_model(&mut meshes, units::unit_model(t), grounded)
+            })
             .collect();
         let structures = (0..sim::STRUCTURE_TYPES.len())
             .map(|k| {
                 add_model(
                     &mut meshes,
                     structures::structure_model(sim::StructureTypeId(k as u8)),
+                    true,
                 )
             })
             .collect();
         let samples = samples::samples()
             .into_iter()
-            .map(|s| add_model(&mut meshes, s.model))
+            .map(|s| add_model(&mut meshes, s.model, true))
             .collect();
         let mut foundation = MeshBuilder::new();
         foundation.block(

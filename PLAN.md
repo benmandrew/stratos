@@ -201,6 +201,15 @@ The looks agreed in `docs/game-design.md`, "Faction looks". Technical approach i
 - [ ] Bastion's older tanks and walkers reworked with cast turrets.
 - [ ] Lattice trains that bend in turns, and the railway gun's fold-out braces.
 
+## Light
+
+Lighting effects from any mesh, on the branch `lighting`. Technical approach in `docs/architecture.md`, "Graphics".
+
+- [x] Cascaded sun shadows, instanced units included; baked terrain shadow and sky openness.
+- [x] Sky light and reflections; occlusion baked into models; contact patches.
+- [x] High dynamic range with bloom, tone mapping and grading.
+- [x] Aerial haze, valley fog, drifting cloud shadows and soft particles.
+
 ## Log
 
 - **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.

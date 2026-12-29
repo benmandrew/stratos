@@ -18,7 +18,7 @@
 //! player's own shots.
 
 mod lines;
-mod particles;
+pub mod particles;
 
 use bevy::prelude::*;
 use sim::WeaponKind;
