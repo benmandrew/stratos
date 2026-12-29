@@ -398,7 +398,7 @@ impl Brain<'_> {
                     Some(unit) => self.can_leave(unit, &fp),
                     None => self.roomy(&fp, lane),
                 };
-                free.then_some((pos, fp))
+                (free && self.off_track(&fp)).then_some((pos, fp))
             })
         };
         find(self.lane).or_else(|| (self.lane > 0).then(|| find(0)).flatten())

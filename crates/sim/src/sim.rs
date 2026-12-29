@@ -876,7 +876,9 @@ impl Sim {
         if on_rails && !crate::lattice::gun::may_site(self, player, footprint.centre()) {
             return None;
         }
-        (!self.nav.has_structure(footprint)).then_some(footprint)
+        let free =
+            !self.nav.has_structure(footprint) && !self.on_track(player, stype, footprint, true);
+        free.then_some(footprint)
     }
 
     /// Rows of the player's live structures among `handles`, sorted and

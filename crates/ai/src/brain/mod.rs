@@ -144,6 +144,9 @@ pub(crate) struct Brain<'a> {
     /// Structures engineers are on their way to build, or ordered to.
     planned: Vec<(S, Footprint)>,
     occupied: Occupancy,
+    /// The links of the player's own track as planned, end to end; empty
+    /// for a player that is not Lattice.
+    track: Vec<(Vec2, Vec2)>,
     /// Navigation cells kept free round each new structure, where there is
     /// room.
     lane: u32,
@@ -280,6 +283,7 @@ impl<'a> Brain<'a> {
             busy,
             planned,
             occupied,
+            track: Vec::new(),
             lane: 0,
             out: Vec::new(),
         })

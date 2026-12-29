@@ -316,6 +316,8 @@ impl Sim {
                 None if footprint.distance(p) > range => Step::Approach {
                     at: footprint.centre(),
                 },
+                // Track laid since the order was given.
+                None if self.on_track(owner, stype, footprint, false) => Step::Done,
                 None => Step::Place { stype, footprint },
             },
             Job::Repair(t) => {

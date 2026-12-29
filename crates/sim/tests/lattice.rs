@@ -298,6 +298,163 @@ fn an_extractor_brings_its_track() {
     );
 }
 
+/// Whether a player's track runs over any structure but a junction.
+fn track_over_buildings(sim: &Sim, player: u8) -> bool {
+    let (net, s) = (sim.rail(player), sim.structures());
+    net.links.iter().any(|&(a, b)| {
+        let ends = (net.nodes[a as usize].pos, net.nodes[b as usize].pos);
+        (0..s.len()).any(|j| {
+            s.types()[j] != StructureTypeId::LATTICE_JUNCTION
+                && sim::track_crosses(&s.footprints()[j], ends.0, ends.1)
+        })
+    })
+}
+
+/// New track goes round the buildings in its way, and still links.
+#[test]
+fn new_track_goes_round_buildings() {
+    let mut s = Scene::new();
+    let block = StructureTypeId::LATTICE_ENERGY_GENERATOR_T3;
+    s.build(&[
+        (StructureTypeId::LATTICE_HUB, HUB),
+        (block, at(1_250.0, 950.0)),
+        (block, at(1_250.0, 1_050.0)),
+    ]);
+    let extractor = StructureTypeId::LATTICE_MASS_EXTRACTOR_T1;
+    let route = s.sim.rail_route(0, extractor, DEPOSIT);
+    assert!(!route.is_empty());
+    let mut list = vec![(extractor, DEPOSIT)];
+    list.extend(
+        route
+            .iter()
+            .map(|&p| (StructureTypeId::LATTICE_JUNCTION, p)),
+    );
+    s.build(&list);
+    s.tick();
+    assert!(s.sim.rail(0).nodes.iter().all(|n| n.linked), "{route:?}");
+    assert!(!track_over_buildings(&s.sim, 0));
+}
+
+/// A player cannot build on its own track, but for the junctions and
+/// extractors that track then links to.
+#[test]
+fn nothing_is_built_on_track() {
+    let mut s = Scene::new();
+    s.railway();
+    let site = |s: &Scene, player, t, p| s.sim.check_site(player, t, p).is_some();
+    let depot = StructureTypeId::LATTICE_ENERGY_STORAGE;
+    let on = at(2_000.0, 1_000.0);
+    assert!(!site(&s, 0, depot, on));
+    assert!(!site(&s, 0, StructureTypeId::LATTICE_HUB, on));
+    assert!(site(&s, 0, depot, at(2_000.0, 1_060.0)));
+    let links = s.sim.rail(0).links.len();
+    assert!(site(&s, 0, StructureTypeId::LATTICE_JUNCTION, on));
+    // Another player's building is not refused, and cuts the track.
+    let other = StructureTypeId::ENERGY_STORAGE;
+    assert!(site(&s, 1, other, on));
+    s.command(
+        1,
+        CommandKind::DebugStructure {
+            structure_type: other,
+            pos: on,
+        },
+    );
+    s.tick();
+    s.tick();
+    let net = s.sim.rail(0);
+    assert_eq!(net.links.len(), links - 1);
+    assert!(!track_over_buildings(&s.sim, 0));
+    // It links again once the building is gone.
+    let j = s.sim.structures().len() - 1;
+    let h = s.sim.structures().handle_at(j);
+    s.command(
+        1,
+        CommandKind::DebugRemoveStructure {
+            structures: vec![h],
+        },
+    );
+    s.tick();
+    s.tick();
+    assert_eq!(s.sim.rail(0).links.len(), links);
+}
+
+/// Ordered track keeps its ground too, and a building ordered first is
+/// given up if track gets there before it.
+#[test]
+fn ordered_track_and_buildings_do_not_meet() {
+    let mut s = Scene::new();
+    s.build(&[(StructureTypeId::LATTICE_HUB, HUB)]);
+    let e = s.spawn(
+        0,
+        &[
+            (UnitTypeId::LATTICE_ENGINEER_T1, at(1_100.0, 1_050.0)),
+            (UnitTypeId::LATTICE_ENGINEER_T1, at(700.0, 1_600.0)),
+        ],
+    );
+    let depot = StructureTypeId::LATTICE_ENERGY_STORAGE;
+    let order = |s: &mut Scene, unit, structure_type, pos| {
+        s.command(
+            0,
+            CommandKind::Build {
+                units: vec![unit],
+                structure_type,
+                pos,
+                queue: false,
+            },
+        );
+        s.tick();
+    };
+    let jobs = |s: &Scene, h| {
+        let u = s.sim.units();
+        u.work()[u.dense_index(h).unwrap()].jobs.len()
+    };
+    let between = at(1_000.0, 1_600.0);
+    order(&mut s, e[1], depot, between);
+    assert_eq!(jobs(&s, e[1]), 1);
+    // Junctions either side of it, there before the engineer is.
+    let j = StructureTypeId::LATTICE_JUNCTION;
+    s.build(&[(j, cell(920.0, 1_600.0)), (j, cell(1_080.0, 1_600.0))]);
+    s.run_until(60, "the job is given up", |s| jobs(s, e[1]) == 0);
+    assert!(s.sim.structures().types().iter().all(|&t| t != depot));
+    // Track that is only ordered.
+    order(
+        &mut s,
+        e[0],
+        StructureTypeId::LATTICE_MASS_EXTRACTOR_T1,
+        DEPOSIT,
+    );
+    let i = s.sim.units().dense_index(e[0]).unwrap();
+    let sites: Vec<Vec2> = (s.sim.units().work()[i].jobs.iter())
+        .filter_map(|j| match j {
+            sim::Job::Build { footprint, .. } => Some(footprint.centre()),
+            _ => None,
+        })
+        .collect();
+    assert!(sites.len() >= 2);
+    let mid = (sites[0] + sites[1]) * 0.5;
+    assert!(s.sim.check_site(0, depot, mid).is_none());
+    assert!(
+        s.sim
+            .check_site(1, StructureTypeId::ENERGY_STORAGE, mid)
+            .is_some()
+    );
+}
+
+/// An extractor on a deposit that track already crosses joins that track.
+#[test]
+fn an_extractor_joins_the_track_over_its_deposit() {
+    let mut s = Scene::new();
+    let j = StructureTypeId::LATTICE_JUNCTION;
+    let ends = [DEPOSIT.x - 80.0, DEPOSIT.x + 80.0].map(|x| (j, cell(x, DEPOSIT.y)));
+    s.build(&ends);
+    s.tick();
+    assert_eq!(s.sim.rail(0).links, [(0, 1)]);
+    s.build(&[(StructureTypeId::LATTICE_MASS_EXTRACTOR_T1, DEPOSIT)]);
+    s.tick();
+    assert_eq!(s.sim.rail(0).links, [(0, 2), (1, 2)]);
+    assert!(!track_over_buildings(&s.sim, 0));
+}
+
 /// One order's track search has a bounded cost: walled off, it gives up.
 #[test]
 fn no_way_gives_no_track() {
@@ -533,7 +690,8 @@ fn hubs_board_eight_a_second() {
 }
 
 /// Walls the first hub in 75 m out on every side, with one gap a cell wide
-/// to the west: small units get through, larger ones do not.
+/// to the west: small units get through, larger ones do not. Where track
+/// runs through the wall, junctions fill it.
 fn wall_in(s: &mut Scene) {
     use StructureTypeId as S;
     // Yards 30 m square stand wall to wall.
@@ -541,9 +699,20 @@ fn wall_in(s: &mut Scene) {
     for k in 0..6 {
         let along = -70.0 + 30.0 * k as f32;
         for out in [-70.0, 80.0] {
-            list.push((S::LATTICE_ENERGY_STORAGE, HUB + at(along, out)));
+            let mut pieces = vec![at(along, out)];
             if (1..5).contains(&k) && (out > 0.0 || k != 2) {
-                list.push((S::LATTICE_ENERGY_STORAGE, HUB + at(out, along)));
+                pieces.push(at(out, along));
+            }
+            for p in pieces {
+                let yard = S::LATTICE_ENERGY_STORAGE;
+                if s.sim.check_site(0, yard, HUB + p).is_some() {
+                    list.push((yard, HUB + p));
+                    continue;
+                }
+                for c in 0..9 {
+                    let c = at((c % 3) as f32 - 1.0, (c / 3) as f32 - 1.0) * 10.0;
+                    list.push((S::LATTICE_JUNCTION, HUB + p + c));
+                }
             }
         }
     }

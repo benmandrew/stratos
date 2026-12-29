@@ -20,9 +20,9 @@
 //!   it towards the objective.
 
 use sim::{
-    Active, CommandKind, Footprint, Job, Layer, OrderInfo, OwnStructureInfo, OwnUnitInfo,
-    SITE_TRACK_M, StructureKind, StructureTypeId as S, Target, UNIT_CAP, UnitTypeId as U, Vec2,
-    is_rail, plan_track, track_fits,
+    Active, CommandKind, Footprint, Job, Layer, Obstacles, OrderInfo, OwnStructureInfo,
+    OwnUnitInfo, SITE_TRACK_M, StructureKind, StructureTypeId as S, Target, UNIT_CAP,
+    UnitTypeId as U, Vec2, is_rail, plan_track, track_crosses, track_fits,
 };
 
 use super::army::{Role, role};
@@ -259,10 +259,11 @@ impl Track {
         nodes.dedup_by_key(|n| n.0);
         let (at, kind): (Vec<_>, Vec<_>) = nodes.into_iter().unzip();
         let n = at.len();
+        let around = b.obstacles();
         let mut links = vec![Vec::new(); n];
         for i in 0..n {
             for j in i + 1..n {
-                if track_fits(b.s.map.terrain(), at[i], at[j]) {
+                if track_fits(b.s.map.terrain(), at[i], at[j]) && around.clear(at[i], at[j]) {
                     links[i].push(j);
                     links[j].push(i);
                 }
@@ -292,6 +293,15 @@ impl Track {
             links,
             linked,
         }
+    }
+
+    /// The ends of every link, each once.
+    fn spans(&self) -> Vec<(Vec2, Vec2)> {
+        let ends = |i: usize| {
+            let later = self.links[i].iter().filter(move |&&j| j > i);
+            later.map(move |&j| (self.at[i], self.at[j]))
+        };
+        (0..self.at.len()).flat_map(ends).collect()
     }
 
     /// Metres of track from node `from` to every node, up to `reach`.
@@ -335,6 +345,7 @@ impl Track {
 
 pub(super) fn plan(b: &mut Brain) {
     b.lane = LANE_CELLS;
+    b.track = Track::new(b).spans();
     let saving = b.start_upgrades(&UPGRADES);
     b.run_lines(saving);
     b.lay_track();
@@ -351,6 +362,24 @@ fn is_junction(t: S) -> bool {
 }
 
 impl Brain<'_> {
+    /// What track must go round: every structure the player knows of,
+    /// built or planned.
+    fn obstacles(&self) -> Obstacles {
+        let own = (self.structures().iter()).map(|s| (s.info.stype, s.info.footprint));
+        let enemy = (self.s.enemy_structures.iter()).map(|s| (s.stype, s.footprint));
+        let ghosts = self.s.ghosts.iter().map(|g| (g.stype, g.footprint));
+        Obstacles::new(
+            own.chain(enemy)
+                .chain(ghosts)
+                .chain(self.planned.iter().copied()),
+        )
+    }
+
+    /// Whether no track of the player's runs over a site.
+    pub(super) fn off_track(&self, fp: &Footprint) -> bool {
+        !(self.track.iter()).any(|&(a, b)| track_crosses(fp, a, b))
+    }
+
     /// Units of a type, riders included.
     fn have(&self, t: U) -> usize {
         let walking = self.s.units.iter().filter(|u| u.info.unit_type == t);
@@ -588,7 +617,13 @@ impl Brain<'_> {
     fn join(&mut self, from: Vec2, targets: &[Vec2], new: bool) {
         let map = &self.s.map;
         let site = |p: Vec2| map.site(S::LATTICE_JUNCTION, p).filter(|fp| self.clear(fp));
-        let Some(route) = plan_track(map.terrain(), |p| site(p).is_some(), from, targets) else {
+        let Some(route) = plan_track(
+            map.terrain(),
+            &self.obstacles(),
+            |p| site(p).is_some(),
+            from,
+            targets,
+        ) else {
             return;
         };
         let Some(engineer) = self
@@ -776,6 +811,7 @@ impl Brain<'_> {
                 let pos = at + self.forward * (i as f32 * 80.0) + side * (j as f32 * 80.0);
                 if let Some(fp) = self.s.map.site(S::LATTICE_HUB, pos)
                     && self.clear(&fp)
+                    && self.off_track(&fp)
                     && self.s.map.joined(pos, self.base, 2)
                 {
                     return Some((S::LATTICE_HUB, pos, fp));
@@ -805,7 +841,7 @@ impl Brain<'_> {
                 let pos = at + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * r;
                 let fp = self.s.map.site(t, pos)?;
                 let near = (fp.centre() - at).length() <= reach;
-                (near && self.roomy(&fp, lane)).then_some((t, pos, fp))
+                (near && self.roomy(&fp, lane) && self.off_track(&fp)).then_some((t, pos, fp))
             })
         })
     }

@@ -168,7 +168,7 @@ pub(crate) fn may_site(sim: &Sim, player: u8, pos: Vec2) -> bool {
 /// The nearest point of a player's finished track to `pos`, within
 /// `reach` metres.
 pub(crate) fn track_near(sim: &Sim, player: u8, pos: Vec2, reach: f32) -> Option<Vec2> {
-    let net = sim.lattice.net.0.get(usize::from(player))?;
+    let net = sim.lattice.net.players.get(usize::from(player))?;
     nearest(net, pos, |_| true)
         .filter(|(_, d)| *d <= reach)
         .map(|(s, _)| s.pos)
@@ -231,7 +231,7 @@ pub(crate) fn drive(sim: &mut Sim) {
             _ => (g.plan.first().map(|w| w.pos), false),
         };
         let attacks = matches!(sim.units.order[i], Order::Attack(_));
-        let net = &mut sim.lattice.net.0[usize::from(owner)];
+        let net = &mut sim.lattice.net.players[usize::from(owner)];
         let mut passed = false;
         let mut spot = goal.and_then(|p| reachable(net, at, p));
         if !attacks && !g.plan.is_empty() && spot.is_none_or(|s| (s.pos - at).length() < ARRIVE_M) {

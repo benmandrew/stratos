@@ -207,9 +207,9 @@ impl Sim {
         let Some((from, to)) = self.quicker_by_rail(owner, centre, wp.pos, speed, &riders) else {
             return rows;
         };
-        let hub = &self.lattice.net.0[usize::from(owner)].nodes[from as usize];
+        let hub = &self.lattice.net.players[usize::from(owner)].nodes[from as usize];
         let (from, at) = (hub.handle, hub.pos);
-        let to = self.lattice.net.0[usize::from(owner)].nodes[to as usize].handle;
+        let to = self.lattice.net.players[usize::from(owner)].nodes[to as usize].handle;
         let id = self.order_group(Layer::Land, &riders, at, Order::Move, None);
         if let Some(g) = self.groups.get_mut(id) {
             g.board = Some(Board::Rail);
@@ -243,19 +243,21 @@ impl Sim {
         if far < MIN_RIDE_M {
             return None;
         }
-        let mut entries: Vec<(f32, u32)> = (self.lattice.net.0.get(usize::from(owner))?.nodes)
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.hub)
-            .map(|(k, n)| ((n.pos - a).length(), k as u32))
-            .collect();
+        let mut entries: Vec<(f32, u32)> =
+            (self.lattice.net.players.get(usize::from(owner))?.nodes)
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.hub)
+                .map(|(k, n)| ((n.pos - a).length(), k as u32))
+                .collect();
         entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         entries.truncate(ENTRY_HUBS);
         entries.retain(|&(_, k)| {
-            let gate = self.gate(self.lattice.net.0[usize::from(owner)].nodes[k as usize].pos);
+            let gate =
+                self.gate(self.lattice.net.players[usize::from(owner)].nodes[k as usize].pos);
             rows.iter().all(|&i| self.can_reach(i, &gate))
         });
-        let net = &mut self.lattice.net.0[usize::from(owner)];
+        let net = &mut self.lattice.net.players[usize::from(owner)];
         let queue = rows.len() as f32 * BOARD_PERIOD as f32 / BOARD_COUNT as f32 * TICK_SECONDS;
         let mut best: Option<(f32, (u32, u32))> = None;
         for &(walk, from) in &entries {
@@ -403,7 +405,7 @@ impl Sim {
     /// The node of a structure, if it is one of the player's.
     fn node_of(&self, owner: u8, h: StructureHandle) -> Option<u32> {
         let j = self.structures.dense_index(h)?;
-        self.lattice.net.0[usize::from(owner)].find(self.structures.id[j])
+        self.lattice.net.players[usize::from(owner)].find(self.structures.id[j])
     }
 
     /// Whether units can still board a trip's hub and reach its end.
@@ -412,7 +414,7 @@ impl Sim {
         else {
             return false;
         };
-        let net = &self.lattice.net.0[usize::from(t.owner)];
+        let net = &self.lattice.net.players[usize::from(t.owner)];
         net.nodes[a as usize].part == net.nodes[b as usize].part
     }
 
@@ -425,7 +427,7 @@ impl Sim {
     ) -> bool {
         let Some(at) = self
             .node_of(t.owner, t.from)
-            .map(|a| self.lattice.net.0[usize::from(t.owner)].nodes[a as usize].pos)
+            .map(|a| self.lattice.net.players[usize::from(t.owner)].nodes[a as usize].pos)
         else {
             return false;
         };
@@ -578,7 +580,7 @@ impl Sim {
             let Some(there) = self.node_of(owner, end) else {
                 return Step::NoWay;
             };
-            let net = &mut self.lattice.net.0[usize::from(owner)];
+            let net = &mut self.lattice.net.players[usize::from(owner)];
             let next = net.field(there).next[here as usize];
             if next == NOWHERE {
                 return Step::NoWay;
@@ -592,7 +594,7 @@ impl Sim {
     /// The node nearest to `goal` that a rider at node `at` can get to.
     fn nearest_end(&self, owner: u8, at: StructureHandle, goal: Vec2) -> Option<StructureHandle> {
         let here = self.node_of(owner, at)?;
-        let nodes = &self.lattice.net.0[usize::from(owner)].nodes;
+        let nodes = &self.lattice.net.players[usize::from(owner)].nodes;
         nodes
             .iter()
             .filter(|n| n.part == nodes[here as usize].part)

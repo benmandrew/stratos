@@ -32,6 +32,7 @@ use crate::units::EntityId;
 /// Constants the mechanics depend on, for the balance fingerprint.
 pub(crate) const BALANCE: &[f32] = &[
     net::LINK_M,
+    net::TRACK_HALF_M,
     ride::RAIL_SPEED,
     ride::BOARD_COUNT as f32,
     ride::BOARD_PERIOD as f32,
@@ -217,7 +218,7 @@ impl Sim {
         let s = &self.structures;
         self.lattice
             .net
-            .0
+            .players
             .get(usize::from(s.owner[j]))
             .and_then(|net| net.find(s.id[j]).map(|k| net.nodes[k as usize].linked))
             .unwrap_or(false)
@@ -228,7 +229,7 @@ impl Sim {
     /// indices of its ends.
     pub fn rail(&self, player: u8) -> RailView {
         let mut view = RailView::default();
-        let Some(net) = self.lattice.net.0.get(usize::from(player)) else {
+        let Some(net) = self.lattice.net.players.get(usize::from(player)) else {
             return view;
         };
         for (k, n) in net.nodes.iter().enumerate() {

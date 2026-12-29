@@ -187,6 +187,7 @@ Design in `docs/factions.md`. Models, textures and icons for new types are place
 ## M18: Faction balance
 
 - [x] Sweeps over the three mixed pairings, then tuning towards 45 to 55%. Two are in the band; Lattice against Bastion is above it, at 64%, with 84 of 128 matches undecided.
+- [ ] Retune after the longer point defence and the rule that track keeps clear of buildings: Lattice beats Brood 34–2 and Bastion 12–1 on seeds 1 to 32, both ways round.
 - [x] Tick and frame benchmarks with all three factions.
 - [x] Review of the whole.
 

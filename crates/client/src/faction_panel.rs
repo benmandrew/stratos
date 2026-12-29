@@ -411,7 +411,7 @@ pub fn draw_route(
             .rail(player)
             .nodes
             .into_iter()
-            .filter(|n| sim::track_fits(sim.nav(), n.pos, first))
+            .filter(|n| sim::track_fits(sim.nav(), n.pos, first) && sim.track_clear(n.pos, first))
             .min_by(|a, b| {
                 let d = |n: &sim::RailNode| (n.pos - first).length();
                 d(a).total_cmp(&d(b))

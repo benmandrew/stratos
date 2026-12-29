@@ -44,6 +44,8 @@ The figures above predate the longer point defence. Its effect was measured on s
 
 The samples show the change between rows on the same seeds. They are too small to give the win shares themselves.
 
+Keeping track and buildings apart then moved Lattice against Brood far out of the band, and it has not been retuned. On seeds 1 to 32, both ways round, on a 10 km map to 90 minutes, Lattice's wins, losses, and undecided matches against Brood went from 18–14–32 to 34–2–28, and against Bastion from 11–0–53 to 12–1–51. In matches to 45 minutes with Lattice as player 1, Brood wins 1 of 32 with the rule, 5 if buildings may stand on track, and 8 if track may also run through buildings.
+
 ## Common rules
 
 - Each player has one faction for the whole match, chosen at the start. Every player can see every other player's faction.
@@ -131,7 +133,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - *Outpost.* Against Lattice the army gathers 3 km from the enemy start. The first 3 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds none of those.
 - *Strike.* Once 2,500 mass waits at the outpost, it goes for the enemy base in one mass. While at least 1,500 mass is still fighting there, groups of 800 follow. Two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
 - *Raids.* From 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next. Raids alone won no match on seeds 1 to 12.
-- Against Lattice, on seeds 1 to 64 (10 km, 90 minutes) with each in turn as player 1, Brood wins 41, Lattice 35, and 52 reach no result. That is 54% for Brood, with a standard error of about 6 points. All but two of Brood's wins come between 24 and 41 minutes. The number of nests kept at home sets the result, and steeply: with Lattice's T3 extractor at 18 mass/s, Brood wins 47% with 3, 79% with 2, and on seeds 33 to 64 it wins 21% with 4. Anything that slows or speeds Brood's opening can therefore move this match-up a long way.
+- Against Lattice, before track kept clear of buildings (see the start of this file for the result since), on seeds 1 to 64 (10 km, 90 minutes) with each in turn as player 1, Brood wins 41, Lattice 35, and 52 reach no result. That is 54% for Brood, with a standard error of about 6 points. All but two of Brood's wins come between 24 and 41 minutes. The number of nests kept at home sets the result, and steeply: with Lattice's T3 extractor at 18 mass/s, Brood wins 47% with 3, 79% with 2, and on seeds 33 to 64 it wins 21% with 4. Anything that slows or speeds Brood's opening can therefore move this match-up a long way.
 - Colossi are rare against Lattice, because the strikes take the T3 units first. In 8 matches at 18 mass/s, played to a result, one Brood AI fused a colossus: seed 13 as player 2, at 42 minutes. It lived for 18 minutes. The AI holds back T3 units for one only above 60 mass/s of income and with no enemy land unit near its base.
 
 ## Lattice
@@ -147,8 +149,10 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - A *hub* is a structure. The commander's start gives each Lattice player one free hub. Another costs 200 mass and 2,000 energy, and has 3,000 health.
 - Track is a graph of hubs, junctions and extractors. A *junction* is a small, cheap structure (10 mass, 400 health), and a link joins two rail structures at most 200 m apart over ground that land units can cross. Track itself cannot be hit; destroying a junction cuts its links.
 - Placing an extractor or hub also places the junctions of the shortest valid route to the nearest linked rail structure, as engineer jobs. The junctions are built first. The search for a route has a fixed limit; if it finds none, the site is built without track. The player can place further junctions by hand, and every pair in reach links by itself, which makes loops.
+- Track does not run through buildings (decided by the user). Routes for new track go round them, and no link forms across one. A player cannot build on their own track, finished, unfinished, or ordered. Junctions and extractors are the exception: track then links to them. If track gets to a site before the engineer does, the engineer drops the job.
+- Another player may build on track, which cuts it there until the building is gone. Nothing warns that player of the track, since that would give away track they cannot see.
 - An extractor pays only while a path of finished links joins it to a finished hub.
-- Links are recomputed when rail structures change, never every tick.
+- Links are recomputed when structures change, never every tick.
 - Track shows as rails on a pale bed that follows the ground. The strip between the rails glows while the track joins a hub, and is dark, with a red line over it, once it is cut off. At strategic zoom both are lines.
 
 ### Provisional rules: riding

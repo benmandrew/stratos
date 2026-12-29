@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BinaryHeap};
 
-use super::net::{LINK_M, Open, is_rail, pairs, parts, track_fits};
+use super::net::{LINK_M, Obstacles, Open, is_rail, pairs, parts, track_fits};
 use crate::engineers::Job;
 use crate::faction::Faction;
 use crate::math::Vec2;
@@ -31,14 +31,17 @@ pub(crate) const NEAR_TARGETS: usize = 16;
 /// The points of a chain of junctions from `from` to the nearest of
 /// `targets`, first the one that links to `from`: none if a link reaches
 /// a target from there, and `None` if the search finds no way. `open`
-/// says whether a junction may stand at a point, the centre of a cell.
+/// says whether a junction may stand at a point, the centre of a cell, and
+/// the track goes round the structures `around`.
 pub fn plan_track(
     nav: &NavGrid,
+    around: &Obstacles,
     open: impl Fn(Vec2) -> bool,
     from: Vec2,
     targets: &[Vec2],
 ) -> Option<Vec<Vec2>> {
-    let reaches = |p: Vec2| targets.iter().any(|&t| track_fits(nav, p, t));
+    let fits = |a: Vec2, b: Vec2| track_fits(nav, a, b) && around.clear(a, b);
+    let reaches = |p: Vec2| targets.iter().any(|&t| fits(p, t));
     if targets.is_empty() || reaches(from) {
         return (!targets.is_empty()).then(Vec::new);
     }
@@ -87,10 +90,7 @@ pub fn plan_track(
         for k in around(p) {
             let q = point(k);
             let next = cost + (q - p).length() + JUNCTION_COST;
-            if seen.get(&k).is_some_and(|s| s.2 || s.0 <= next)
-                || !track_fits(nav, p, q)
-                || !open(q)
-            {
+            if seen.get(&k).is_some_and(|s| s.2 || s.0 <= next) || !open(q) || !fits(p, q) {
                 continue;
             }
             seen.insert(k, (next, at, false));
@@ -141,8 +141,11 @@ impl Sim {
         }
         let s = &self.structures;
         let mut sites: Vec<Footprint> = vec![site];
+        // What stands and what is ordered.
+        let mut around: Vec<(StructureTypeId, Footprint)> = vec![(stype, site)];
         let mut nodes: Vec<(Vec2, bool)> = Vec::new();
         for j in 0..s.len() {
+            around.push((s.stype[j], s.footprint[j]));
             if s.owner[j] == player && is_rail(s.stype[j].def()) {
                 let hub = s.stype[j].def().kind == StructureKind::RailHub;
                 nodes.push((s.footprint[j].centre(), hub));
@@ -159,6 +162,7 @@ impl Sim {
             for job in &u.work[i].jobs {
                 if let Job::Build { stype, footprint } = *job {
                     sites.push(footprint);
+                    around.push((stype, footprint));
                     if is_rail(stype.def()) {
                         let hub = stype.def().kind == StructureKind::RailHub;
                         nodes.push((footprint.centre(), hub));
@@ -172,9 +176,13 @@ impl Sim {
             key(a).cmp(&key(b))
         });
         nodes.dedup();
+        let around = Obstacles::new(around);
         let at: Vec<Vec2> = nodes.iter().map(|n| n.0).collect();
         let mut links = vec![Vec::new(); at.len()];
         for (a, b) in pairs(&self.nav, &at) {
+            if !around.clear(at[a], at[b]) {
+                continue;
+            }
             links[a].push(b);
             links[b].push(a);
         }
@@ -194,6 +202,7 @@ impl Sim {
         };
         let route = plan_track(
             &self.nav,
+            &around,
             |p| junction(p).is_some(),
             site.centre(),
             &targets,
