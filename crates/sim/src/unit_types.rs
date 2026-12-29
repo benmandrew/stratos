@@ -599,9 +599,9 @@ const AA_MISSILE: Weapon = Weapon {
     ..weapon("SAM", WeaponKind::Homing { turn_rate: 3.0 }, Targets::AIR)
 };
 const SNIPER_RIFLE: Weapon = Weapon {
-    range: 600.0,
-    reload: 6.0,
-    damage: 900.0,
+    range: 450.0,
+    reload: 20.0,
+    damage: 600.0,
     speed: 400.0,
     spread: 0.002,
     ..weapon("rail rifle", WeaponKind::Direct, Targets::LAND)
@@ -971,17 +971,18 @@ const BASTION: [UnitType; 24] = [
         vision: 420.0,
         ..unit("heavy anti-air", 3, Layer::Land)
     },
-    // Long range, slow heavy shots; fragile up close.
+    // Long range, slow heavy shots; fragile up close. Its combat value is
+    // under its tier's, since range lets it fire long before it is hit.
     UnitType {
         radius: 6.0,
         max_speed: 8.0,
         clearance: 2,
-        health: 1_500.0,
+        health: 1_000.0,
         mass: 220.0,
         energy: 2_200.0,
         build_time: 50.0,
         weapons: &[SNIPER_RIFLE],
-        vision: 640.0,
+        vision: 490.0,
         ..unit("sniper", 3, Layer::Land)
     },
     // ---- T3 air ----
