@@ -473,6 +473,7 @@ mod tests {
 
     use sim::{Command, Heightmap, MapInfo, Sim};
 
+    use super::super::brood::HOME_NESTS;
     use super::*;
     use crate::snapshot::{MapData, Snapshot};
 
@@ -716,17 +717,17 @@ mod tests {
         };
         let far = f32::INFINITY;
         let lattice = Faction::Lattice;
-        let first = next(lattice, vec![at(1_200.0)], far).unwrap();
-        assert!((first - HOME).length() < 500.0, "{first:?}");
-        let two = || vec![at(1_200.0), at(1_400.0)];
-        let third = next(lattice, two(), far).unwrap();
-        assert!((third - POST).length() < 500.0, "{third:?}");
+        let home = |n: usize| (0..n).map(|k| at(1_200.0 + 200.0 * k as f32)).collect();
+        let last = next(lattice, home(HOME_NESTS - 1), far).unwrap();
+        assert!((last - HOME).length() < 1_000.0, "{last:?}");
+        let front = next(lattice, home(HOME_NESTS), far).unwrap();
+        assert!((front - POST).length() < 500.0, "{front:?}");
         // The commander stays at home.
-        assert!(next(lattice, two(), 400.0).is_none());
-        let third = next(Faction::Bastion, two(), far).unwrap();
-        assert!((third - HOME).length() < 1_000.0, "{third:?}");
+        assert!(next(lattice, home(HOME_NESTS), 400.0).is_none());
+        let other = next(Faction::Bastion, home(HOME_NESTS), far).unwrap();
+        assert!((other - HOME).length() < 1_000.0, "{other:?}");
 
-        let mut nests = two();
+        let mut nests: Vec<Order> = home(2);
         nests.push(at(5_800.0));
         let s = view(lattice, OUTPOST_TICK, nests);
         let mut b = Brain::new(&s).unwrap();

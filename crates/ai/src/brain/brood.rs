@@ -67,9 +67,11 @@ const NEST_GRID_M: f32 = NEST_SPACING_M + 10.0;
 /// The nest grid reaches this many steps from the base.
 const NEST_REACH: i32 = 14;
 /// Against Lattice, from this tick on and with this many nests at home,
-/// nests go up behind the outpost instead, this far back from it.
+/// nests go up behind the outpost instead, this far back from it. The
+/// count sets how hard the first strikes hit, and with them the result of
+/// the match-up; see `docs/factions.md`.
 const FRONT_NEST_TICK: u32 = 1_500;
-const HOME_NESTS: usize = 2;
+pub(super) const HOME_NESTS: usize = 3;
 const FRONT_NEST_BACK_M: f32 = 200.0;
 /// Nests this close to the base are at home.
 const NEST_HOME_M: f32 = 1_500.0;
