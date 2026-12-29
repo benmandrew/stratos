@@ -26,16 +26,17 @@ The code is written, reviewed, and unit tested, and the maps are done. The march
 
 ## Faction balance
 
-- [ ] Sweep the three mixed pairings again with `--both`, after the M19 tuning, and tune towards 45 to 55%. Every result below is from the old maps and AI. After the longer point defence and the rule that track keeps clear of buildings, Lattice beat Brood 34–2 and Bastion 12–1 on seeds 1 to 32, both ways round.
-- **Before those two changes.** Brood won 47% against Bastion and 54% against Lattice, and Lattice won 64% against Bastion with 84 of 128 matches undecided.
-- **Sample size.** Play at least 128 matches: one Brood setting won 25% of decided matches on seeds 1 to 32 and 54% on seeds 1 to 96.
-- **Brood's nests.** The number of nests that Brood's AI keeps at home moves its result against Lattice by 25 to 30 points a nest, so any change to its opening needs a new sweep.
+- [x] Sweep the three mixed pairings after the march tuning. Two are in the band. The results are at the start of `docs/factions.md`.
+- [ ] Lattice won 44% against Bastion on seeds 2001 to 2256, one point under the band. Raise it by 1 to 3 points on tuning seeds, and check on seeds from 3001 on, since 2001 to 2256 have now been seen.
+- [ ] Play longer and larger matches with the bomber raids: every tuning match had 2 players on a 10 km map. Results after 90 minutes are not measured.
+- **Sample size.** Play at least 256 matches a pairing: one setting won 46% of decided matches on seeds 1 to 16 and 36% on seeds 17 to 128.
+- **Brood's nests.** The number of nests that Brood's AI keeps at home moved its result against Lattice by 25 to 30 points a nest on the old maps, so any change to its opening needs a new sweep.
 - **Power grid.** Factories got a bonus in 0 to 4% of ticks, because mass is almost always the limit. Letting them use income left over below a full store would raise that to 6 to 19%, but fills the store more slowly.
 - **Not measured.** Matches of more than 2 players between factions, other than one of 8 players that had no winner in 90 minutes, and what a person can do with each faction.
 
 ## Match length
 
-- [ ] Matches between equal AI players last too long: 12 of seeds 1 to 36 ended within 120 minutes on a 10 km map, before flight, and 7 of seeds 1 to 12 after it. The target is about 45 minutes for 8 players on a 20 km map. Waves arrived strung out over 5 to 7 km, which M19's formations and AI groups address, so measure again after the tuning.
+- [ ] The target is about 45 minutes for 8 players on a 20 km map, which has not been measured since the bomber raids. In 2-player matches between factions on a 10 km map, `docs/factions.md` gives the share that ends within 90 minutes and the median end. Between two AI players of one faction, on seeds 1 to 8 (`tools/match_speed/golden.csv`), 8 of 8 Lattice matches end within 90 minutes, but only 1 of 8 for Bastion and none for Brood.
 
 ## Match speed
 

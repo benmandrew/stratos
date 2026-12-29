@@ -21,6 +21,22 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
 - **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
 
+Over seeds 2001 to 2256, which no tuning used, with each faction in turn as player 1, on a 10 km map to 90 minutes (`cargo run --release -p ai --example balance -- sweep --seeds 2001-2256 --both --minutes 90 --factions A,B`), 1129 of 1536 matches end, half of those by 64 minutes. The results are wins, losses, and undecided matches, then the share of decided matches won with its standard error.
+
+| Pairing | Result | Wins | Decided | Median end |
+|---|---|---|---|---|
+| Bastion against Brood | 152–156–204 | 49% ± 3 | 60% | 66 min |
+| Brood against Lattice | 191–162–159 | 54% ± 3 | 69% | 40 min |
+| Lattice against Bastion | 206–262–44 | 44% ± 2 | 91% | 67 min |
+
+Lattice against Bastion is one point under the band. On the 1,152 matches of seeds 49 to 240 with the same values, Lattice won 51% of its matches against Bastion, Bastion 49% against Brood, and Brood 47% against Lattice.
+
+Three changes since the results further down produced these: marching blocks keep at least 80% of their pace, Bastion's and Lattice's AI save up their bombers for raids on the enemy commander, and Brood's siphons and Lattice's T3 extractor give more. If income only makes a faction stronger or weaker overall, the log-odds of the three pairings add up to a total that no income changes. Set that total first, with something that acts on one pairing more than on the others, such as the size of the raids or the number of Brood's home nests. Then level the pairings with income.
+
+### Earlier measurements
+
+These are from the old maps, marches, and AI. They show what each change did at the time, and their win shares no longer hold.
+
 Lattice against Bastion, over seeds 1 to 64 on a 10 km map with each in turn as player 1: 44 of 128 matches ended within 120 minutes, and Lattice won 28 of them (64%), 14 of 25 as player 1 and 14 of 19 as player 2. That is above the aim, though with so few matches decided the true share could be anywhere from about 49 to 76%.
 
 What Lattice's T3 extractor gives moves both of its pairings, over the same seeds, and no value tried puts both in the band. Each cell has wins, losses, and undecided matches; the 16.5 run against Bastion was stopped at 64 matches, once Brood's result had ruled the value out.
