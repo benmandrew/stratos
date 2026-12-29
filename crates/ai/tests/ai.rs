@@ -844,11 +844,33 @@ fn builds_up_and_carries_units() -> String {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "needs a release build")]
 fn lattice_units_can_leave_their_base() {
-    test_cache::once("lattice_units_can_leave_their_base", || {
+    units_can_leave(
+        "lattice_units_can_leave_their_base",
+        Faction::Lattice,
+        2,
+        100,
+    );
+}
+
+/// The same for Bastion, whose land factories were shut at 30 minutes on
+/// this seed without lanes.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "needs a release build")]
+fn bastion_units_can_leave_their_base() {
+    units_can_leave(
+        "bastion_units_can_leave_their_base",
+        Faction::Bastion,
+        1,
+        20,
+    );
+}
+
+fn units_can_leave(name: &str, faction: Faction, seed: u64, built_up: usize) {
+    test_cache::once(name, || {
         in_pool(1, || {
             let ais = [(0, Difficulty::Normal), (1, Difficulty::Normal)];
-            let (mut sim, mut driver) = new_match(2, 10, 2, &ais, Threads::Inline);
-            sim.set_factions(2, &[Faction::Lattice]);
+            let (mut sim, mut driver) = new_match(seed, 10, 2, &ais, Threads::Inline);
+            sim.set_factions(2, &[faction]);
             let mut most = 0;
             for minute in [30, 35, 40] {
                 play(&mut sim, &mut driver, minute * MINUTE, |_| {});
@@ -856,7 +878,7 @@ fn lattice_units_can_leave_their_base() {
                 assert!(shut.is_empty(), "shut at {minute} minutes: {shut:?}");
                 most = most.max(exits);
             }
-            assert!(most >= 100, "only {most} exits, not a built-up base");
+            assert!(most >= built_up, "only {most} exits, not a built-up base");
             format!("{most} exits open")
         })
     });

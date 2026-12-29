@@ -58,6 +58,10 @@ pub(crate) mod stream {
 
 /// Units are kept this far from the map edge.
 const EDGE_MARGIN_M: f32 = 150.0;
+/// Navigation cells Bastion and Lattice keep free round each structure of
+/// the base: the width a unit of clearance 2 needs, such as a heavy tank.
+/// Without them up to a quarter of the army stood walled in.
+const LANE_CELLS: u32 = 3;
 /// Navigation cells per side of an occupancy bucket.
 const BUCKET_CELLS: u32 = 16;
 

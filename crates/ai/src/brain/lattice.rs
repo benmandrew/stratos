@@ -21,7 +21,7 @@ use sim::{
 };
 
 use super::economy::{Upgrade, complete, scheduled};
-use super::{Brain, stream};
+use super::{Brain, LANE_CELLS, stream};
 
 /// What the land factories build, by tier: the factory at place `k` keeps
 /// to entry `k`, round and round.
@@ -165,11 +165,6 @@ const BUSY_LINKS: usize = 4;
 const GUARDED_JUNCTIONS: usize = 8;
 /// A turret this close to a hub or junction guards it.
 const GUARD_M: f32 = 90.0;
-
-/// Navigation cells kept free round each structure of the base and each
-/// turret at a hub: the width a unit of clearance 2 needs, such as a heavy
-/// tank. Without them up to a quarter of the army stood walled in.
-const LANE_CELLS: u32 = 3;
 
 /// The most engineers sent to lay track at once, as a share of them all.
 const TRACK_CREW: usize = 4;

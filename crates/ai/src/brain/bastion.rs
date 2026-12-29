@@ -11,7 +11,7 @@
 
 use sim::{CommandKind, GridFocus, OwnStructureInfo, ShieldState, Vec2, Weapon};
 
-use super::Brain;
+use super::{Brain, LANE_CELLS};
 use crate::snapshot::Snapshot;
 
 /// Shields get the grid once one falls below this share of its health,
@@ -31,6 +31,7 @@ const MASS_FULL: f32 = 0.95;
 const MASS_DOWN: f32 = 0.7;
 
 pub(super) fn plan(b: &mut Brain) {
+    b.lane = LANE_CELLS;
     b.economy();
     b.army();
     if let Some(focus) = new_focus(b.s) {
