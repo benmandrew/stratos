@@ -27,6 +27,8 @@
 //!   time; hovering an Upgrade button shows its cost and time. The
 //!   selection panel shows the stats for a selection of one type, and is
 //!   hidden while nothing is selected.
+//! - In play as Bastion, a button after the counts shows the power grid's
+//!   focus and bonus, and steps the focus; see `faction_panel.rs`.
 //! - While an order key waits for a click, or a structure is being
 //!   placed, a hint under the top bar says what to click.
 
@@ -70,6 +72,7 @@ impl Plugin for UiPlugin {
             .init_resource::<UiPointer>()
             .init_resource::<PanelKey>()
             .init_resource::<UpgradeTip>()
+            .init_resource::<faction_panel::GridTip>()
             .add_systems(
                 Startup,
                 (spawn_top_bar, spawn_panels, spawn_ghost, spawn_tooltip),
@@ -147,6 +150,7 @@ enum Action {
     Group,
     Upgrade,
     Clear,
+    Grid,
 }
 
 /// Marks a panel that takes the pointer.
@@ -168,6 +172,8 @@ enum Eco {
     EnergyText(usize),
     Info(usize),
     Stall(usize),
+    /// The power grid button and its label, in play.
+    Grid(usize),
 }
 
 /// The match clock, speed and paused marker, at the end of the player's
@@ -375,6 +381,25 @@ fn spawn_top_bar(mut commands: Commands, control: Res<Control>) {
                         TextLayout::no_wrap(),
                         Eco::Info(p),
                     ));
+                    if control.player.is_some() {
+                        row.spawn((
+                            Action::Grid,
+                            Eco::Grid(p),
+                            Node {
+                                padding: UiRect::axes(px(6), px(1)),
+                                display: Display::None,
+                                ..default()
+                            },
+                            BackgroundColor(BUTTON),
+                            children![(
+                                Text::default(),
+                                font(13.0),
+                                TextColor(BRIGHT),
+                                TextLayout::no_wrap(),
+                                Eco::Grid(p),
+                            )],
+                        ));
+                    }
                     row.spawn((
                         Text::default(),
                         font(14.0),
@@ -662,6 +687,7 @@ fn show_tooltip(
     window: Query<&Window, With<PrimaryWindow>>,
     options: Res<Options>,
     upgrade: Res<UpgradeTip>,
+    grid: Res<faction_panel::GridTip>,
     buttons: Query<(
         &ComputedNode,
         &UiGlobalTransform,
@@ -683,6 +709,7 @@ fn show_tooltip(
     let (stats, at, size) = match hovered {
         Some((Action::Build(t), at, size)) => (structure_stats(t), at, size),
         Some((Action::Queue(t), at, size)) => (unit_stats(t), at, size),
+        Some((Action::Grid, at, size)) => (grid.0.clone(), at, size),
         Some((Action::Upgrade, at, size)) if upgrade.0.is_some() => {
             (upgrade.0.map_or_else(String::new, upgrade_stats), at, size)
         }
@@ -1044,6 +1071,10 @@ fn click_buttons(
             factories,
             repeat: !repeat,
         },
+        Action::Grid => {
+            faction_panel::step_grid(&mut game, &mut selection, player);
+            return;
+        }
         Action::Group => CommandKind::GroupFactories { factories },
         Action::Upgrade => CommandKind::Upgrade { structures: mine },
         Action::Clear => {
@@ -1259,7 +1290,11 @@ fn info_text(units: u32, structures: u32) -> String {
     s
 }
 
-fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Option<&mut Text>)>) {
+fn update_top_bar(
+    game: Res<Game>,
+    mut tip: ResMut<faction_panel::GridTip>,
+    mut parts: Query<(&Eco, Option<&mut Node>, Option<&mut Text>)>,
+) {
     for (part, node, text) in &mut parts {
         let p = match part {
             Eco::MassFill(p)
@@ -1267,7 +1302,8 @@ fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Op
             | Eco::MassText(p)
             | Eco::EnergyText(p)
             | Eco::Info(p)
-            | Eco::Stall(p) => *p,
+            | Eco::Stall(p)
+            | Eco::Grid(p) => *p,
         };
         let Some(e) = game.sim.economy().player(p as u8) else {
             continue;
@@ -1306,6 +1342,23 @@ fn update_top_bar(game: Res<Game>, mut parts: Query<(&Eco, Option<&mut Node>, Op
                     String::new()
                 };
                 set(&mut t, stall);
+            }
+            (Eco::Grid(_), _, Some(mut t)) => {
+                if let Some((label, text)) = faction_panel::grid_texts(&game.sim, p as u8) {
+                    set(&mut t, label);
+                    if tip.0 != text {
+                        tip.0 = text;
+                    }
+                }
+            }
+            (Eco::Grid(_), Some(mut n), None) => {
+                let shown = match game.sim.power_grid(p as u8) {
+                    Some(_) => Display::Flex,
+                    None => Display::None,
+                };
+                if n.display != shown {
+                    n.display = shown;
+                }
             }
             _ => {}
         }
