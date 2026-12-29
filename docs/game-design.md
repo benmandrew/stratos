@@ -12,7 +12,7 @@ The user makes the game-design decisions recorded here.
 
 ## Decisions
 
-- **Mode.** Single player against AI opponents. The client is a playable skirmish: the player controls one side against AI players. A spectator demo stays available.
+- **Mode.** Single player against AI opponents. The client is a playable skirmish: the player controls one side against AI players. Starting the client with no options starts a skirmish against one AI player. A spectator demo stays available (`client dev view`).
 - **Scale.** 8 players × 2,000 units, so 16,000 units in one match.
 - **Economy.** Flow economy: building drains resources continuously at the builder's build rate.
 - **Tech progression.** Tiers, held per factory. Each factory pays for its own upgrade, and stops producing while it upgrades.

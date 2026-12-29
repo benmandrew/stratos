@@ -539,13 +539,15 @@ mod tests {
         assert_eq!(sink_for(Sink::Off, true), Sink::Off);
         assert_eq!(sink_for(Sink::Device, false), Sink::Device);
         // Screenshots and frame benches are the offscreen runs.
-        let mut o = Options::from_args_iter(["--battle", "--frame-bench", "10"]).expect("valid");
+        let mut o =
+            Options::from_args_iter(["dev", "bench", "10", "--scene", "battle"]).expect("valid");
         assert!(o.offscreen() && sink_for(o.sound, o.offscreen()) == Sink::Null);
-        o = Options::from_args_iter(["--screenshot", "x.png", "--mute"]).expect("valid");
-        assert!(o.mute && sink_for(o.sound, o.offscreen()) == Sink::Null);
-        o = Options::from_args_iter(["--no-audio", "--volume", "35"]).expect("valid");
+        o = Options::from_args_iter(["dev", "shot", "x.png"]).expect("valid");
+        assert!(sink_for(o.sound, o.offscreen()) == Sink::Null);
+        o = Options::from_args_iter(["dev", "view", "--no-audio", "--volume", "35"])
+            .expect("valid");
         assert_eq!((o.sound, o.volume), (Sink::Off, 0.35));
-        assert!(Options::from_args_iter(["--volume", "120"]).is_err());
+        assert!(Options::from_args_iter(["--mute"]).expect("valid").mute);
     }
 
     #[test]

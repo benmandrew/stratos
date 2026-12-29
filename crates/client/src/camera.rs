@@ -99,7 +99,7 @@ fn fit_near(rts: Res<RtsCamera>, mut camera: Single<&mut Projection, With<Camera
     }
 }
 
-/// The image the camera renders into when `--screenshot` runs offscreen.
+/// The image the camera renders into when `dev shot` or `dev bench` runs offscreen.
 #[derive(Resource)]
 pub struct OffscreenTarget(pub Handle<Image>);
 

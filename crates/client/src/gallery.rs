@@ -1,15 +1,15 @@
-//! The `--gallery SET` scene: every unit model, or every structure model,
+//! The gallery scenes: every unit model, or every structure model,
 //! laid out in a grid on flat ground with labels, in rotating team
 //! colours. The simulation holds nothing; the models are spawned straight
 //! from [`ModelAssets`].
 //!
-//! `--gallery instanced` instead fills [`InstanceBatches`] with 16,000
+//! `gallery-instanced` instead fills [`InstanceBatches`] with 16,000
 //! units of every type, in all eight colours, driving in circles with
 //! their turrets turning, and some wrecks: a test and benchmark of the
 //! instanced render path. Past the strategic zoom distance they are
 //! icons.
 //!
-//! `--gallery factions` drives the sample models of the three factions
+//! `gallery-factions` drives the sample models of the three factions
 //! round circles through the same path, tracks and legs moving.
 
 use std::sync::Arc;
@@ -216,7 +216,7 @@ fn place_labels(
     }
 }
 
-/// The `--gallery instanced` scene.
+/// The `gallery-instanced` scene.
 mod instanced {
     use super::*;
 
@@ -384,7 +384,7 @@ mod instanced {
     }
 }
 
-/// The `--gallery factions` scene: each sample drives a circle of its
+/// The `gallery-factions` scene: each sample drives a circle of its
 /// own at its own speed: factories at the back, then experimentals, with
 /// ordinary units in front.
 mod factions {

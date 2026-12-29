@@ -6,7 +6,7 @@
 //! - The economy bar shows mass and energy: a bar for what is stored
 //!   against capacity, the amount stored, income and spending. Then the
 //!   unit count, the structure count once it nears its cap, and a stall
-//!   warning with the efficiency. With `--play` it shows blue only, in
+//!   warning with the efficiency. In play it shows blue only, in
 //!   one row that ends with the idle engineers, the match clock, the
 //!   frame rate and a key hint. Spectating, it shows every player, and a
 //!   row of its own names the viewpoint and ends with the clock, frame
@@ -112,7 +112,7 @@ impl Plugin for UiPlugin {
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UiInput;
 
-/// Which player the viewer controls: blue with `--play` or a skirmish,
+/// Which player the viewer controls: blue in a skirmish or the `play-demo` scene,
 /// none when spectating, where orders go out as their owners.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct Control {
@@ -982,8 +982,8 @@ fn track_pointer(
         .any(|(node, t, vis)| vis.get() && node.contains_point(*t, cursor));
 }
 
-/// The owner of the selection, if the viewer may order it: blue with
-/// `--play`, and in the spectator demo the owner of the first selected
+/// The owner of the selection, if the viewer may order it: blue in
+/// play, and in the spectator demo the owner of the first selected
 /// unit or structure.
 fn selection_owner(game: &Game, selection: &Selection, control: &Control) -> Option<u8> {
     if let Some(p) = control.player {

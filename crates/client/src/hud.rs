@@ -53,7 +53,7 @@ impl Plugin for HudPlugin {
 struct Speed(usize);
 
 /// How much the debug HUD shows. F4 steps through them in order.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Resource, clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HudMode {
     #[default]
     Off,
@@ -65,16 +65,6 @@ pub enum HudMode {
 }
 
 impl HudMode {
-    /// `off`, `summary` or `detail`.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "off" => Some(Self::Off),
-            "summary" => Some(Self::Summary),
-            "detail" => Some(Self::Detail),
-            _ => None,
-        }
-    }
-
     fn next(self) -> Self {
         match self {
             Self::Off => Self::Summary,
@@ -657,14 +647,6 @@ mod tests {
                 HudMode::Summary
             ]
         );
-        for (s, m) in [
-            ("off", HudMode::Off),
-            ("summary", HudMode::Summary),
-            ("detail", HudMode::Detail),
-        ] {
-            assert_eq!(HudMode::parse(s), Some(m));
-        }
-        assert_eq!(HudMode::parse("full"), None);
     }
 
     #[test]

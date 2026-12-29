@@ -1,6 +1,6 @@
 //! Selection and orders. In the spectator demo any player's units and
 //! structures can be selected, and orders go through the command log as
-//! their owners. With `--play` only blue's can be selected. Orders take
+//! their owners. In play only blue's can be selected. Orders take
 //! effect on the next tick.
 //!
 //! A left-click selects the unit nearest the cursor, or else the
@@ -40,7 +40,7 @@ use crate::frame::Frame;
 use crate::intel::Viewpoint;
 use crate::ui::{Control, Placing, UiInput, UiPointer};
 use crate::view::{ICON_PX, player_colour};
-use crate::{Game, Options, to_world};
+use crate::{Game, Options, Select, to_world};
 
 /// A press that moves less than this is a click, not a box, in pixels.
 const DRAG_PX: f32 = 5.0;
@@ -186,9 +186,8 @@ fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
     config.line.width = 1.5;
 }
 
-/// `--select`, `--select-engineers`, `--select-factories` and
-/// `--select-radar`: selects every unit near the starting camera focus,
-/// blue's engineers, blue's land factories, or blue's radar.
+/// `--select`: selects every unit near the starting camera focus, blue's
+/// engineers, blue's land factories, or blue's radar.
 fn preselect(
     mut selection: ResMut<Selection>,
     options: Res<Options>,
@@ -196,14 +195,14 @@ fn preselect(
     game: Res<Game>,
 ) {
     let units = game.sim.units();
-    if let Some(radius) = options.select_radius {
+    if let Some(Select::Within(radius)) = options.select {
         for i in 0..units.len() {
             if (units.positions()[i].xy() - rts.focus).length() <= radius {
                 selection.ids.insert(units.ids()[i].0);
             }
         }
     }
-    if options.select_engineers {
+    if options.select == Some(Select::Engineers) {
         for i in 0..units.len() {
             if units.owners()[i] == 0 && units.types()[i].def().is_engineer() {
                 selection.ids.insert(units.ids()[i].0);
@@ -213,8 +212,11 @@ fn preselect(
     let s = game.sim.structures();
     for j in 0..s.len() {
         let kind = s.types()[j].def().kind;
-        let pick = (options.select_factories && kind.makes(sim::Layer::Land))
-            || (options.select_radar && kind == sim::StructureKind::Radar);
+        let pick = match options.select {
+            Some(Select::Factories) => kind.makes(sim::Layer::Land),
+            Some(Select::Radar) => kind == sim::StructureKind::Radar,
+            _ => false,
+        };
         if s.owners()[j] == 0 && pick {
             selection.structures.insert(s.ids()[j].0);
         }

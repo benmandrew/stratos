@@ -24,7 +24,7 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 - [x] `client` crate: terrain mesh, units as instanced placeholder meshes, interpolation between ticks.
 - [x] Camera with continuous zoom, and icons past the strategic-zoom threshold.
 - [x] Selection and move orders through the command log.
-- [x] Scripted two-player demo that starts mid-game: `cargo run --release -p client`.
+- [x] Scripted two-player demo that starts mid-game: `cargo run --release -p client -- dev view`.
 
 ## M3: Movement
 
@@ -36,7 +36,7 @@ A headless simulation crate with placeholder units that move on a heightmap, det
 
 ## M4: Combat
 
-- [x] Offscreen rendering for `--screenshot`, so client checks work while the display is locked or asleep.
+- [x] Offscreen rendering for `client dev shot`, so client checks work while the display is locked or asleep.
 - [x] Word-wise state hash over chunks hashed in parallel, combined in a fixed order.
 - [x] Unit roster from the design: T1 to T3 land and air units with weapons.
 - [x] Staggered target acquisition.
@@ -101,7 +101,7 @@ Fixes a bug the user reported: direct-fire units shoot at enemies behind ridges 
 
 Art style as in `docs/game-design.md`; technical approach in `docs/architecture.md`, "Graphics" and "Client frame loop".
 
-- [x] Foundations: procedural mesh builder (bevelled boxes, wedges, extrusions, cylinders, with normals and UVs) and a texture atlas generated at start-up (panel lines, vents, wear, normal map, team-colour mask), tinted per player through a material extension. `--gallery` shows every model with labels in several team colours; `--frame-bench N` reports mean and worst frame time.
+- [x] Foundations: procedural mesh builder (bevelled boxes, wedges, extrusions, cylinders, with normals and UVs) and a texture atlas generated at start-up (panel lines, vents, wear, normal map, team-colour mask), tinted per player through a material extension. `client dev view --scene gallery-units` shows every unit model with labels in several team colours; `client dev bench N` reports mean and worst frame time.
 - [x] Units (22 roster units and the commander), each with its own silhouette: engineers with crane arms, wheeled scouts, tracked tanks with a turret that grows by tier, long-barrelled artillery, twin-barrel anti-air, box-rack missile launchers, a two-legged assault walker, swept-wing fighters, bulky bombers, gunships with rotor pods, and a commander larger than any unit.
 - [x] Turrets turn to face their target. No leg or track animation.
 - [x] Structures: extractors over their deposits, finned generators, factories with bay doors, turrets, radar dishes, shield generator with its dome, long-range gun with a long barrel on a turntable. Construction sites, ghosts, shields, selection rings, health bars and fog keep working.
@@ -212,10 +212,10 @@ Lighting effects from any mesh, on the branch `lighting`. Technical approach in 
 
 ## Log
 
-- **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- --overlay all --zoom close --select 300`.
+- **M3.** Bevy rendered black screenshots after the display locked at 03:30, so M3's client visuals were checked with a top-down renderer of dumped state instead. Check them on screen: `cargo run --release -p client -- dev view --overlay all --zoom close --select 300`.
 - **M4.** Units overlap heavily in dense groups, because separation steering is too weak in crowds. Interceptor cannons use linear lead only and miss turning aircraft. Effects are gizmo lines. All three are left for a polish pass after M9.
 - **M5.** Provisional balance gives far more energy than mass: in the demo, energy sits full at 21,000 while mass stalls. The scripted demo grows armies of only 100 to 175 units by 20 minutes, so the 18-minute default start shows little fighting. Idle engineers are sometimes left idle, idle units can block moving units, and wreck searches are linear scans. These go to the polish pass after M9.
-- **M6.** Players cannot order an attack on a blip, because a blip has no key that hides the enemy's identity. When a Direct weapon's target leaves vision, the shot it fires then gets the radar spread. The fog has blocky 40 m edges. In the demo, blue's mass stalls, so by 18 minutes it has only T1 radar coverage. The HUD's player counts include hidden enemies, but `--play` hides that part of the HUD. Selection rings stay drawn on selected units that go out of view. These go to the polish pass after M9.
+- **M6.** Players cannot order an attack on a blip, because a blip has no key that hides the enemy's identity. When a Direct weapon's target leaves vision, the shot it fires then gets the radar spread. The fog has blocky 40 m edges. In the demo, blue's mass stalls, so by 18 minutes it has only T1 radar coverage. The HUD's player counts include hidden enemies, but play hides that part of the HUD. Selection rings stay drawn on selected units that go out of view. These go to the polish pass after M9.
 - **M7.** At the default demo start (18 minutes) there are no shields or long-range guns yet; shields appear at about 23 minutes and guns at 27 to 28. The commander's build rate can outrun its own energy, so the demo holds it back, and the demo's tuning is sensitive. Red stalls on energy late in the demo, so its shields go down. The HUD economy text wraps once income reaches three digits. These go to the polish pass after M9.
 - **M8.** Normal against normal is slow to finish: in 6 seeds on a 10 km map, 4 ended at 87 to 150 minutes and 2 had no winner by 150 minutes. Armies file through ridge gaps in single file and trade evenly, turrets near factories hold off larger armies, and economy raids drain both sides late. Energy still runs far ahead of mass. Air scouts die early, so the AI rarely sees the enemy commander. The AI does not use transports or ferry routes. With 4 or more opponents the opponents row can run off the top bar. These go to the polish pass after M9.
 - **M9.** The repository has no remote, so the CI workflow has not run on GitHub; `ubuntu-24.04-arm` may be unavailable for a private repository, and `macos-latest` covers ARM anyway. Cross-architecture hashes were checked locally under Rosetta instead. A crafted file with a valid checksum and hash could still make load panic. Files carry no fingerprint of the unit table, so a balance change makes old replays diverge instead of being refused. Seeking back in a long 16,000-unit replay holds about 3 MB of snapshots per game-minute. After a load, the HUD's loss counts and the demo's wave counts restart from zero. Recording overwrites `replays/latest.replay` each run.

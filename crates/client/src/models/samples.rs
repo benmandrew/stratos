@@ -1,5 +1,5 @@
 //! Sample models for the look of the three factions, for
-//! `--gallery factions` and `--export-samples`. Each is a type of the
+//! the `gallery-factions` scene and `dev export-samples`. Each is a type of the
 //! simulation.
 
 use std::fmt::Write as _;

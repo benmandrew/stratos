@@ -39,7 +39,7 @@
 //!   group per unit type. Idle units in the field push on to the enemy
 //!   base.
 //!
-//! Players listed as not scripted (`--play`) get no commands from the
+//! Players listed as not scripted (the `play-demo` scene) get no commands from the
 //! driver. The driver reads the whole state, not its players' views, so
 //! it knows where the enemy base is without scouting; its orders still go
 //! through the simulation's checks.
@@ -1431,7 +1431,7 @@ fn safe(threats: &[Vec2], at: Vec2) -> bool {
 }
 
 /// A one-line summary of a player's factories and engineers, for
-/// `--headless`.
+/// `dev run`.
 pub fn describe_side(sim: &Sim, p: usize) -> String {
     let side = Side::new(sim, p);
     let s = sim.structures();

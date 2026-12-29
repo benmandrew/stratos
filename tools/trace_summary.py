@@ -43,7 +43,7 @@ def main():
         if start is None and e.get("ph") not in ("B", "E", "X") and "frame_bench.rs" in e.get("name", ""):
             start = e["ts"]
     if start is None:
-        sys.exit("no 'measuring' marker: was the trace taken with --frame-bench?")
+        sys.exit("no 'measuring' marker: was the trace taken with `dev bench`?")
     stacks = defaultdict(list)
     total = defaultdict(float)
     count = defaultdict(int)

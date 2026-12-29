@@ -1,14 +1,14 @@
-//! `--frame-bench N`: renders offscreen as fast as the renderer allows,
+//! `dev bench N`: renders offscreen as fast as the renderer allows,
 //! waits out a warm-up while pipelines compile, then times N frames and
 //! prints the mean, 95th-percentile and worst frame time before exiting.
 //! The simulation runs through the warm-up, so the scene is busy, and is
 //! paused while frames are timed: the numbers are the renderer's alone,
-//! and repeat from run to run. With `--frame-bench-live` it keeps
+//! and repeat from run to run. With `--live` it keeps
 //! running, which shows what ticks on the simulation thread cost frames.
 //! The simulation's own cost is measured by
 //! `cargo run --release -p sim --example bench`.
 //!
-//! With `--zoom-bench N` it instead flips the camera across the strategic
+//! With `--flip-zoom` it instead flips the camera across the strategic
 //! threshold N times, paused, and prints the slowest frame after each
 //! switch, which shows the cost of swapping icons and models. It fails if
 //! a pipeline compiles while it measures, since that frame would stall.

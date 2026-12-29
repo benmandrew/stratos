@@ -2,7 +2,7 @@
 //! and radar range rings.
 //!
 //! The [`Viewpoint`] is a player, or no one for an all-seeing spectator.
-//! With `--play` it is blue, fixed. In the spectator demo V cycles it:
+//! In play it is blue, fixed. In the spectator demo V cycles it:
 //! all-seeing, blue, red. Through a player's eyes the view shows enemies
 //! only in vision, enemy structures out of vision as faded ghosts, and
 //! enemies on radar only as amber blips that carry no type or owner.

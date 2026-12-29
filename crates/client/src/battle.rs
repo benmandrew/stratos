@@ -1,4 +1,4 @@
-//! The `--battle` scene: two forces of 8,000 roster units each on the demo
+//! The battle scene: two forces of 8,000 roster units each on the demo
 //! map, spawned facing each other across the map centre and sent through
 //! each other with attack-move orders. It is the frame benchmark's load,
 //! and shows the effects at their busiest.
