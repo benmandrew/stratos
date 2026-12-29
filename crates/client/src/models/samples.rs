@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use sim::UnitTypeId;
 
 use super::mesh::{ATTRIBUTE_RIG, MeshBuilder};
-use super::{Model, bastion, brood, far_parts, lattice, texture, units};
+use super::{Model, brood, far_parts, lattice, texture, units};
 
 /// A model, and how it moves in the gallery.
 pub struct Sample {
@@ -46,7 +46,7 @@ pub fn samples() -> Vec<Sample> {
         bastion(UnitTypeId::LIGHT_TANK),
         new("Brood", "Raider", 4.0, 16.0, brood::raider),
         new("Lattice", "Tank", 4.5, 12.0, lattice::tank),
-        new("Bastion", "Siege walker", 18.0, 4.0, bastion::siege_walker),
+        bastion(UnitTypeId::SIEGE_WALKER),
         new("Brood", "Colossus", 18.0, 6.0, brood::colossus),
         new("Lattice", "Railway gun", 16.0, 15.0, lattice::railway_gun),
         new("Brood", "Nest", 24.0, 0.0, brood::nest),

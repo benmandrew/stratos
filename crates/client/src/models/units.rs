@@ -951,9 +951,7 @@ fn legs(b: &mut MeshBuilder, hip: f32, half: f32, thick: f32) {
     });
 }
 
-/// The assault walker, or with `siege` the siege walker's placeholder,
-/// which only has a second barrel on each arm.
-fn assault_walker(r: f32, siege: bool) -> Model {
+fn assault_walker(r: f32) -> Model {
     let mut b = MeshBuilder::new();
     let hip = 1.25 * r;
     legs(&mut b, hip, 0.42 * r, 0.24 * r);
@@ -985,9 +983,6 @@ fn assault_walker(r: f32, siege: bool) -> Model {
             Paint::HULL,
         );
         gun(&mut t, 0.3 * r, 0.2 * r, z, 0.8 * r, 0.06 * r, 0.0);
-        if siege {
-            gun(&mut t, 0.3 * r, 0.45 * r, z, 0.9 * r, 0.07 * r, 0.0);
-        }
     }
     post(
         &mut t,
@@ -1535,9 +1530,8 @@ pub fn unit_model(t: U) -> Model {
         U::MOBILE_FLAK => mobile_flak(r),
         U::GUNSHIP => gunship(r, false),
         U::TRANSPORT => transport(r),
-        U::ASSAULT_WALKER => assault_walker(r, false),
-        // A placeholder: the assault walker at the siege walker's size.
-        U::SIEGE_WALKER => assault_walker(r, true),
+        U::ASSAULT_WALKER => assault_walker(r),
+        U::SIEGE_WALKER => super::bastion::siege_walker(r),
         U::HEAVY_ARTILLERY => heavy_artillery(r),
         U::HEAVY_AA => heavy_aa(r),
         U::SNIPER => sniper(r),
@@ -1570,7 +1564,12 @@ mod tests {
             let (lo, hi) = m.bounds();
             let r = def.radius;
             let n = m.vertex_count();
-            assert!(n > 0 && n <= VERTEX_BUDGET, "{}: {n} vertices", def.name);
+            // Few tier 4 units are on screen at once.
+            let budget = match def.tier {
+                sim::EXPERIMENTAL_TIER => 6_000,
+                _ => VERTEX_BUDGET,
+            };
+            assert!(n > 0 && n <= budget, "{}: {n} vertices", def.name);
             // Within the footprint, give or take overhanging barrels and
             // wings.
             assert!(
