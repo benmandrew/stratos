@@ -149,6 +149,34 @@ fn plain_moves_and_pairs_do_not_march() {
     assert!(f.march().is_some());
 }
 
+/// A group forms up only for a long way: on a short one it closes in at once.
+#[test]
+fn short_orders_close_in_at_once() {
+    for (way, marches) in [(1_100.0, false), (1_300.0, true)] {
+        let mut f = Field::new();
+        let units = f.column(&[(TANK, 9)], Vec2::new(900.0, 2000.0), 20.0);
+        let mid = mean(&f.of(TANK));
+        f.attack_move(units, mid + Vec2::new(way, 0.0));
+        assert_eq!(f.march().is_some(), marches, "{way} m");
+    }
+}
+
+/// The front waits for the tail, but never slows by more than a fifth.
+#[test]
+fn a_strung_out_block_keeps_most_of_its_pace() {
+    let mut f = Field::new();
+    let units = f.column(&[(TANK, 30)], Vec2::new(1_000.0, 2000.0), 30.0);
+    f.attack_move(units, Vec2::new(3400.0, 2000.0));
+    let mut waited = false;
+    for _ in 0..600 {
+        let Some(m) = f.march() else { break };
+        assert!(m.pace >= 0.8 - 1e-6, "pace {}", m.pace);
+        waited |= m.pace < 0.99;
+        f.tick();
+    }
+    assert!(waited);
+}
+
 #[test]
 fn a_block_passes_a_gap_and_forms_up_again() {
     let mut f = Field::new();

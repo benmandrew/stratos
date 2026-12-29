@@ -1,6 +1,7 @@
 //! Marching in formation.
 //!
-//! A land group on an attack-move or a patrol marches as a block. Its
+//! A land group on an attack-move or a patrol of at least [`MIN_MARCH_M`]
+//! marches as a block. Its
 //! *anchor*, a point with no unit, follows the group's route, and each
 //! member steers to its *station*: its formation slot, laid round the
 //! anchor instead of the goal and turned to the anchor's heading. The
@@ -29,6 +30,9 @@ const MIN_MEMBERS: usize = 3;
 /// each unit at its own best speed. A wave that formed up this near a
 /// defended base did it under fire, and traded a third worse.
 const MIN_MARCH_M: f32 = 1_200.0;
+/// A march that ends within this distance of the goal may lay its slots
+/// afresh.
+const ARRIVED_M: f32 = 150.0;
 /// The march ends once the anchor is this near the goal.
 const END_M: f32 = 60.0;
 /// A route that ends this far short of the goal is not marched.
@@ -48,9 +52,10 @@ const STRAGGLER_M: f32 = 400.0;
 const STATION_M: f32 = 150.0;
 /// The anchor's pace with every member out of place. Large armies are never
 /// all in place, so a much lower pace held them on the way for most of a
-/// match.
+/// match. The ramp up to full pace is cut off below it, so pace rises above
+/// it only from 76% of members in place.
 const CREEP: f32 = 0.8;
-/// Full pace at this share of members in place, and [`CREEP`] at
+/// Full pace at this share of members in place. The ramp to it starts at
 /// [`SHARE_CREEP`].
 const SHARE_FULL: f32 = 0.85;
 const SHARE_CREEP: f32 = 0.4;
@@ -604,7 +609,7 @@ impl Sim {
             }
             let facing = g.plan.get(usize::from(g.current)).and_then(|w| w.facing);
             let turned = wrap_angle(march.heading - g.heading).abs() > REFORM_ANGLE;
-            let arrived = (g.goal - march.anchor).length() < MIN_MARCH_M;
+            let arrived = (g.goal - march.anchor).length() < ARRIVED_M;
             if turned && facing.is_none() && arrived && self.all_on_the_way(&rows) {
                 if let Some(g) = self.groups.get_mut(id) {
                     g.heading = march.heading;
