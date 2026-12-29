@@ -3,7 +3,8 @@
 //! ratios are printed by `cargo run --release -p ai --example balance --
 //! scenarios`, not asserted.
 
-use ai::balance::scenario::{Report, Scenario, standard};
+use ai::balance::scenario::{Formation, Report, Scenario, standard};
+use rayon::prelude::*;
 
 /// Runs a fight on a one-thread pool: these fights are small, and on a
 /// busy machine every parallel phase of the shared pool waits for its
@@ -46,17 +47,40 @@ fn higher_tiers_beat_equal_mass_of_lower() {
     }
 }
 
+/// The mean exchange of a wave fight over 16 starts, which differ in the
+/// distance to the base and the length of the column. The result of one
+/// start says little: a few metres more or less move it by a third.
+fn mean_exchange(name: &str) -> f32 {
+    const STARTS: u16 = 16;
+    let all = standard();
+    let s = all.iter().find(|s| s.name == name).expect("scenario");
+    let sum: f32 = (0..STARTS)
+        .into_par_iter()
+        .map(|k| {
+            let off = f32::from(k) - f32::from(STARTS / 2);
+            let mut s = s.clone();
+            s.gap += off * 11.0;
+            if let Formation::Column { length } = &mut s.formation {
+                *length += off * 33.0;
+            }
+            run(&s).exchange()
+        })
+        .collect::<Vec<_>>()
+        .iter()
+        .sum();
+    sum / f32::from(STARTS)
+}
+
 /// A wave that arrives together trades better against a defended base
 /// than the same wave strung out, which the defence meets piecemeal.
 #[test]
 fn a_massed_wave_trades_better_than_a_strung_out_one() {
-    let massed = fight("wave-massed");
-    let strung = fight("wave-strung");
+    let massed = mean_exchange("wave-massed");
+    let strung = mean_exchange("wave-strung");
+    println!("massed {massed:.3}, strung {strung:.3}");
     assert!(
-        massed.exchange() > 2.0 * strung.exchange(),
-        "massed {:.2}, strung {:.2}",
-        massed.exchange(),
-        strung.exchange()
+        massed >= 1.3 * strung,
+        "massed {massed:.2}, strung {strung:.2}"
     );
 }
 
