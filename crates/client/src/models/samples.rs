@@ -1,20 +1,24 @@
 //! Sample models for the look of the three factions, for
-//! the `gallery-factions` scene and `dev export-samples`. Each is a type of the
-//! simulation.
+//! the `gallery-factions` scene, and every type's model written out for viewers
+//! outside the game, for `dev export-samples`.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
-use sim::{StructureTypeId, UnitTypeId};
+use sim::{
+    EXPERIMENTAL_TIER, Faction, Layer, STRUCTURE_TYPES, StructureKind, StructureTypeId, UNIT_TYPES,
+    UnitTypeId,
+};
 
+use super::lattice::track::{self, TrackLook};
 use super::mesh::{ATTRIBUTE_RIG, MeshBuilder};
 use super::{Model, far_parts, structures, texture, units};
 
 /// A model, and how it moves in the gallery.
 pub struct Sample {
-    pub faction: &'static str,
+    #[cfg(test)]
     pub name: &'static str,
     /// Footprint radius in metres.
     pub radius: f32,
@@ -25,20 +29,20 @@ pub struct Sample {
 
 /// Every sample, in the order the gallery shows them.
 pub fn samples() -> Vec<Sample> {
-    let unit = |faction, t: UnitTypeId| {
+    let unit = |t: UnitTypeId| {
         let def = t.def();
         Sample {
-            faction,
+            #[cfg(test)]
             name: def.name,
             radius: def.radius,
             speed: def.max_speed,
             model: units::unit_model(t),
         }
     };
-    let structure = |faction, t: StructureTypeId| {
+    let structure = |t: StructureTypeId| {
         let def = t.def();
         Sample {
-            faction,
+            #[cfg(test)]
             name: def.name,
             radius: def.size_m() * 0.5,
             speed: 0.0,
@@ -46,22 +50,22 @@ pub fn samples() -> Vec<Sample> {
         }
     };
     vec![
-        unit("Bastion", UnitTypeId::LIGHT_TANK),
-        unit("Brood", UnitTypeId::RAIDER),
-        unit("Lattice", UnitTypeId::LATTICE_LINE_TANK),
-        unit("Bastion", UnitTypeId::SIEGE_WALKER),
-        unit("Brood", UnitTypeId::COLOSSUS),
-        unit("Lattice", UnitTypeId::LATTICE_RAILWAY_GUN),
-        structure("Brood", StructureTypeId::NEST),
-        structure("Lattice", StructureTypeId::LATTICE_LAND_FACTORY_T1),
+        unit(UnitTypeId::LIGHT_TANK),
+        unit(UnitTypeId::RAIDER),
+        unit(UnitTypeId::LATTICE_LINE_TANK),
+        unit(UnitTypeId::SIEGE_WALKER),
+        unit(UnitTypeId::COLOSSUS),
+        unit(UnitTypeId::LATTICE_RAILWAY_GUN),
+        structure(StructureTypeId::NEST),
+        structure(StructureTypeId::LATTICE_LAND_FACTORY_T1),
     ]
 }
 
 fn floats<const N: usize>(out: &mut String, key: &str, rows: &[[f32; N]]) {
     let _ = write!(out, "\"{key}\":[");
     for (k, v) in rows.iter().flatten().enumerate() {
-        // Four decimals: a tenth of a millimetre.
-        let v = (v * 1e4).round() / 1e4;
+        // Three decimals: a millimetre.
+        let v = (v * 1e3).round() / 1e3;
         let _ = write!(out, "{}{v}", if k > 0 { "," } else { "" });
     }
     out.push_str("],");
@@ -94,48 +98,105 @@ fn mesh_json(b: MeshBuilder) -> String {
     out
 }
 
-/// Writes `samples.json`, with every sample's meshes and rig, and the
+/// A type's model as a row of its faction's file. `set` groups the types
+/// that a viewer shows together.
+fn row(set: &str, name: &str, tier: u8, radius: f32, speed: f32, model: Model) -> String {
+    let rig = model.body.rig.clone();
+    let gait = rig.gait.map_or("null".to_string(), |g| {
+        format!(
+            "{{\"stride\":{},\"duty\":{},\"lift\":{},\"bob\":{},\"dips\":{}}}",
+            g.stride, g.duty, g.lift, g.bob, g.dips
+        )
+    });
+    let joints: Vec<String> = rig
+        .joints
+        .iter()
+        .flat_map(|j| [j.a, j.b, j.c])
+        .flat_map(|v| v.to_array())
+        .map(|v| v.to_string())
+        .collect();
+    let pivot = model.turret.as_ref().map(|t| t.pivot);
+    let whole = model.merged();
+    let far = mesh_json(whole.low_detail(far_parts(whole.vertex_count())));
+    let turret = model.turret.map(|t| mesh_json(t.mesh));
+    format!(
+        "{{\"set\":\"{set}\",\"name\":\"{name}\",\"tier\":{tier},\"radius\":{radius},\"speed\":{speed},\"half\":{},\"gait\":{gait},\"joints\":[{}],\"pivot\":{},\"body\":{},\"turret\":{},\"far\":{far}}}",
+        rig.half,
+        joints.join(","),
+        pivot.map_or("null".into(), |p| format!("[{},{},{}]", p.x, p.y, p.z)),
+        mesh_json(model.body),
+        turret.unwrap_or("null".into()),
+    )
+}
+
+/// The rows of one faction, by set and then tier. A type that all factions
+/// share is in Bastion's file alone.
+fn rows(f: Faction) -> Vec<String> {
+    let ours = |owner: Option<Faction>| owner.unwrap_or(Faction::Bastion) == f;
+    let mut rows = Vec::new();
+    for (k, def) in UNIT_TYPES.iter().enumerate() {
+        if ours(def.faction) {
+            let set = match (def.tier, def.layer) {
+                (EXPERIMENTAL_TIER, _) => "tier4",
+                (_, Layer::Air) => "air",
+                (_, Layer::Land) => "land",
+            };
+            let model = units::unit_model(UnitTypeId(k as u8));
+            let row = row(set, def.name, def.tier, def.radius, def.max_speed, model);
+            rows.push((set, def.tier, row));
+        }
+    }
+    for (k, def) in STRUCTURE_TYPES.iter().enumerate() {
+        use StructureKind as K;
+        if ours(def.faction) && def.kind != K::Block {
+            let set = match def.kind {
+                K::MassExtractor
+                | K::EnergyGenerator
+                | K::MassStorage
+                | K::EnergyStorage
+                | K::LandFactory
+                | K::AirFactory
+                | K::Nest => "base",
+                _ => "works",
+            };
+            let model = structures::structure_model(StructureTypeId(k as u8));
+            let site = def.kind == K::Assembly;
+            let name = format!("{}{}", def.name, if site { " site" } else { "" });
+            let row = row(set, &name, def.tier, def.size_m() * 0.5, 0.0, model);
+            rows.push((set, def.tier, row));
+        }
+    }
+    if f == Faction::Lattice {
+        for (name, mesh) in [
+            ("track", track::track(TrackLook::Linked, track::PIECE_M)),
+            (
+                "cut-off track",
+                track::track(TrackLook::CutOff, track::PIECE_M),
+            ),
+            ("train engine", track::engine()),
+            ("train wagon", track::wagon()),
+        ] {
+            let row = row("rail", name, 1, 5.0, 0.0, Model::body(mesh));
+            rows.push(("rail", 1, row));
+        }
+    }
+    // Stable, so types of one tier keep their table order.
+    rows.sort_by_key(|&(set, tier, _)| (set, tier));
+    rows.into_iter().map(|(_, _, row)| row).collect()
+}
+
+/// Writes a file for each faction, such as `brood.json`, with the meshes
+/// and rig of its every type, Lattice's track and trains included, and the
 /// atlas's base levels as raw RGBA, `albedo.rgba` and `normal.rgba`, to
 /// `dir`, for viewers outside the client.
 pub fn export(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let mut rows = Vec::new();
-    for s in samples() {
-        let rig = s.model.body.rig.clone();
-        let gait = rig.gait.map_or("null".to_string(), |g| {
-            format!(
-                "{{\"stride\":{},\"duty\":{},\"lift\":{},\"bob\":{},\"dips\":{}}}",
-                g.stride, g.duty, g.lift, g.bob, g.dips
-            )
-        });
-        let joints: Vec<String> = rig
-            .joints
-            .iter()
-            .flat_map(|j| [j.a, j.b, j.c])
-            .flat_map(|v| v.to_array())
-            .map(|v| v.to_string())
-            .collect();
-        let pivot = s.model.turret.as_ref().map(|t| t.pivot);
-        let whole = s.model.merged();
-        let far = mesh_json(whole.low_detail(far_parts(whole.vertex_count())));
-        let turret = s.model.turret.map(|t| mesh_json(t.mesh));
-        rows.push(format!(
-            "{{\"faction\":\"{}\",\"name\":\"{}\",\"radius\":{},\"speed\":{},\"half\":{},\"gait\":{gait},\"joints\":[{}],\"pivot\":{},\"body\":{},\"turret\":{},\"far\":{far}}}",
-            s.faction,
-            s.name,
-            s.radius,
-            s.speed,
-            rig.half,
-            joints.join(","),
-            pivot.map_or("null".into(), |p| format!("[{},{},{}]", p.x, p.y, p.z)),
-            mesh_json(s.model.body),
-            turret.unwrap_or("null".into()),
-        ));
+    for f in Faction::ALL {
+        std::fs::write(
+            dir.join(f.name()).with_extension("json"),
+            format!("[\n{}\n]\n", rows(f).join(",\n")),
+        )?;
     }
-    std::fs::write(
-        dir.join("samples.json"),
-        format!("[\n{}\n]\n", rows.join(",\n")),
-    )?;
     let (albedo, normal) = texture::base_levels();
     std::fs::write(dir.join("albedo.rgba"), albedo)?;
     std::fs::write(dir.join("normal.rgba"), normal)

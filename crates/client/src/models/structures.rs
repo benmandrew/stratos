@@ -559,8 +559,171 @@ fn artillery(s: f32, h: f32) -> Model {
     Model::with_turret(b, t, v3(0.0, h * 0.25, 0.0))
 }
 
+/// The site of the siege walker: a slipway between four braced towers,
+/// with a crane across them that lowers the hull onto a pair of legs.
+fn walker_site(s: f32, h: f32) -> Model {
+    let mut b = MeshBuilder::new();
+    plinth(&mut b, s, 0.6);
+    let c = 0.4 * s;
+    let top = 1.15 * h;
+    for x in [-c, c] {
+        for z in [-c, c] {
+            let foot = 0.055 * s;
+            block(
+                &mut b,
+                v3(x - foot, 0.6, z - foot),
+                v3(x + foot, 0.16 * h, z + foot),
+                Paint::DETAIL.scaled(0.12),
+            );
+            post(&mut b, x, z, 0.6, top, 0.035 * s, 0.8, 8, Paint::HULL);
+            // A brace in towards the slipway.
+            b.barrel(
+                v3(0.62 * x, 0.6, z),
+                v3(x, 0.6 * top, z),
+                0.014 * s,
+                Paint::DARK,
+            );
+            b.cuboid(
+                Transform::from_xyz(x, top + 0.4, z),
+                Vec3::splat(1.0),
+                Paint::LIGHT,
+            );
+        }
+    }
+    let rail = 0.03 * s;
+    for z in [-c, c] {
+        block(
+            &mut b,
+            v3(-c, top - 2.0 * rail, z - rail),
+            v3(c, top, z + rail),
+            Paint::STRIPE.scaled(0.12),
+        );
+    }
+    // The crane, and the hull it holds.
+    for x in [-0.09, 0.05] {
+        block(
+            &mut b,
+            v3(x * s, top - 0.2, -c),
+            v3((x + 0.04) * s, top + rail, c),
+            Paint::DETAIL.scaled(0.12),
+        );
+    }
+    block(
+        &mut b,
+        v3(-0.1 * s, top - 0.4, -0.08 * s),
+        v3(0.1 * s, top + 2.0 * rail, 0.08 * s),
+        Paint::TRIM.scaled(0.12),
+    );
+    for (x, z) in [(-0.1, -0.1), (-0.1, 0.1), (0.1, -0.1), (0.1, 0.1)] {
+        b.barrel(
+            v3(x * s, 0.72 * h, z * s),
+            v3(0.5 * x * s, top, 0.5 * z * s),
+            0.006 * s,
+            Paint::DARK,
+        );
+    }
+    let hull = [
+        v2(-0.2 * s, 0.56 * h),
+        v2(0.18 * s, 0.56 * h),
+        v2(0.25 * s, 0.63 * h),
+        v2(0.17 * s, 0.75 * h),
+        v2(-0.16 * s, 0.75 * h),
+        v2(-0.23 * s, 0.65 * h),
+    ];
+    fin(&mut b, &hull, 0.0, 0.3 * s, Paint::HULL.scaled(0.12));
+    // Its legs, which stand on the slipway and wait for it.
+    for z in [-0.17, 0.17] {
+        for x in [-0.2, 0.2] {
+            block(
+                &mut b,
+                v3((x - 0.07) * s, 0.6, (z - 0.045) * s),
+                v3((x + 0.07) * s, 0.12 * h, (z + 0.045) * s),
+                Paint::DETAIL.scaled(0.12),
+            );
+            b.barrel(
+                v3(x * s, 0.12 * h, z * s),
+                v3(0.7 * x * s, 0.45 * h, z * s),
+                0.03 * s,
+                Paint::HULL,
+            );
+            b.barrel(
+                v3(0.7 * x * s, 0.45 * h, (z - 0.05) * s),
+                v3(0.7 * x * s, 0.45 * h, (z + 0.05) * s),
+                0.045 * s,
+                Paint::DARK,
+            );
+        }
+        block(
+            &mut b,
+            v3(-0.44 * s, 0.6, (z - 0.008) * s),
+            v3(0.44 * s, 1.1, (z + 0.008) * s),
+            Paint::DARK,
+        );
+    }
+    Model::body(b)
+}
+
 /// The model for a structure type.
 pub fn structure_model(t: S) -> Model {
+    match t.def().faction {
+        Some(Faction::Brood) => brood_model(t),
+        Some(Faction::Lattice) => lattice_model(t),
+        _ => bastion_model(t),
+    }
+}
+
+/// Whether a turret fires only at aircraft.
+fn anti_air(t: S) -> bool {
+    let hits_land = |w: &sim::Weapon| w.targets.hits(sim::Layer::Land);
+    !t.def().weapons.iter().any(hits_land)
+}
+
+fn brood_model(t: S) -> Model {
+    use super::brood::{nest, structures as own};
+    let def = t.def();
+    let (s, h, tier) = (def.size_m(), def.height, def.tier);
+    match def.kind {
+        StructureKind::MassExtractor => own::siphon(s, h, tier),
+        StructureKind::EnergyGenerator => own::power_cell(s, h, tier),
+        StructureKind::MassStorage => own::mass_vat(s, h),
+        StructureKind::EnergyStorage => own::energy_vat(s, h),
+        StructureKind::Nest => {
+            let mut m = nest(s * 0.5);
+            plinth(&mut m.body, s, 0.0);
+            m
+        }
+        StructureKind::Turret if anti_air(t) => own::needle_turret(s, h),
+        StructureKind::Turret => own::spine_turret(s, h, tier),
+        StructureKind::Radar => own::feeler(s, h),
+        _ => unreachable!("{} has no model", def.name),
+    }
+}
+
+fn lattice_model(t: S) -> Model {
+    use super::lattice::{factory, structures as own};
+    let def = t.def();
+    let (s, h, tier) = (def.size_m(), def.height, def.tier);
+    match def.kind {
+        StructureKind::MassExtractor => own::extractor(s, h, tier),
+        StructureKind::EnergyGenerator => own::boiler(s, h, tier),
+        StructureKind::MassStorage => own::yard(s, h, false),
+        StructureKind::EnergyStorage => own::yard(s, h, true),
+        StructureKind::LandFactory => {
+            let mut m = factory(s * 0.5, tier);
+            plinth(&mut m.body, s, 0.0);
+            m
+        }
+        StructureKind::AirFactory => own::aircraft_works(s, h, tier),
+        StructureKind::Turret => own::gun_post(s, h, tier, anti_air(t)),
+        StructureKind::Radar => own::signal_mast(s, h, tier),
+        StructureKind::RailHub => own::hub(s, h),
+        StructureKind::RailJunction => own::junction(s, h),
+        StructureKind::Assembly => own::gun_site(s, h),
+        _ => unreachable!("{} has no model", def.name),
+    }
+}
+
+fn bastion_model(t: S) -> Model {
     let def = t.def();
     let (s, h, tier) = (def.size_m(), def.height, def.tier);
     match def.kind {
@@ -576,34 +739,16 @@ pub fn structure_model(t: S) -> Model {
         }
         StructureKind::MassExtractor => mass_extractor(s, h, tier),
         StructureKind::EnergyGenerator => energy_generator(s, h, tier),
-        // A placeholder for tier 4 sites: the mass store at their size.
-        StructureKind::MassStorage | StructureKind::Assembly => storage(s, h, false),
+        StructureKind::MassStorage => storage(s, h, false),
+        StructureKind::Assembly => walker_site(s, h),
         StructureKind::EnergyStorage => storage(s, h, true),
-        StructureKind::LandFactory if def.faction == Some(Faction::Lattice) => {
-            let mut m = super::lattice::factory(s * 0.5);
-            plinth(&mut m.body, s, 0.0);
-            m
-        }
         StructureKind::LandFactory => land_factory(s, h, tier),
-        StructureKind::Nest => {
-            let mut m = super::brood::nest(s * 0.5);
-            plinth(&mut m.body, s, 0.0);
-            m
-        }
         StructureKind::AirFactory => air_factory(s, h, tier),
-        StructureKind::Turret => {
-            let anti_air = def
-                .weapons
-                .iter()
-                .all(|w| !w.targets.hits(sim::Layer::Land));
-            turret(s, h, tier, anti_air)
-        }
+        StructureKind::Turret => turret(s, h, tier, anti_air(t)),
         StructureKind::Radar => radar(s, h, tier),
         StructureKind::Shield => shield(s, h),
         StructureKind::Artillery => artillery(s, h),
-        // Placeholders, until Lattice has models of its own.
-        StructureKind::RailHub => storage(s, h, false),
-        StructureKind::RailJunction => storage(s, h, true),
+        _ => unreachable!("{} has no model", def.name),
     }
 }
 
@@ -663,6 +808,25 @@ mod tests {
                 def.height * 1.6 + 4.0
             };
             assert!(hi.y <= tall, "{} is {} tall", def.name, hi.y);
+        }
+    }
+
+    #[test]
+    fn silhouettes_differ() {
+        // No two types share the same proportions and vertex count.
+        let mut seen: Vec<(&str, [i32; 5])> = Vec::new();
+        for k in 1..STRUCTURE_TYPES.len() {
+            let t = S(k as u8);
+            let def = t.def();
+            let m = structure_model(t);
+            let (lo, hi) = m.bounds();
+            let q = |v: f32| (v / def.size_m() * 20.0) as i32;
+            let count = m.vertex_count() as i32;
+            let key = [q(lo.x), q(hi.x), q(hi.y), q(hi.z), count];
+            if let Some((other, _)) = seen.iter().find(|(_, k)| *k == key) {
+                panic!("{} and {other} share a shape", def.name);
+            }
+            seen.push((def.name, key));
         }
     }
 

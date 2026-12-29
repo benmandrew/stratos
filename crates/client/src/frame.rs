@@ -71,6 +71,8 @@ pub struct Frame {
     /// Dead aircraft falling: the viewpoint's own, and others where it
     /// sees them at the end of the tick.
     pub falls: Vec<sim::Fall>,
+    /// Lattice's track and trains.
+    pub rail: crate::rail::FrameRail,
 }
 
 impl Frame {
@@ -187,6 +189,7 @@ fn retake(game: &Game, viewpoint: Viewpoint, frame: &mut Frame, stale: &mut Fram
     if *stale == FrameStale::Reset {
         frame.units.ids.clear();
         frame.units.headings.clear();
+        frame.rail.riders.clear();
         frame.resets += 1;
     }
     take(game, viewpoint, frame);
@@ -282,6 +285,8 @@ fn take(game: &Game, viewpoint: Viewpoint, frame: &mut Frame) {
         let now = f.pos_at(f.time_after(last), map);
         viewpoint.0 == Some(f.owner) || viewpoint.sees(sim, now.xy())
     }));
+
+    frame.rail.take(sim, viewpoint);
 
     frame.beams.clear();
     for b in sim.beams() {

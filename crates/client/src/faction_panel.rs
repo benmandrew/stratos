@@ -337,8 +337,16 @@ fn dot(gizmos: &mut Gizmos<HeldGizmos>, at: Vec3, radius: f32, colour: Color) {
 }
 
 /// Draws the rail network, and the units on it, of the viewpoint's player
-/// alone, or of every player to a spectator who sees all.
-pub fn draw_rail(game: Res<Game>, viewpoint: Res<Viewpoint>, mut gizmos: Gizmos<HeldGizmos>) {
+/// alone, or of every player to a spectator who sees all: at strategic
+/// zoom as lines, and closer only what is cut off from every hub, since
+/// [`crate::rail`] draws the rest there.
+pub fn draw_rail(
+    game: Res<Game>,
+    viewpoint: Res<Viewpoint>,
+    rts: Res<crate::camera::RtsCamera>,
+    mut gizmos: Gizmos<HeldGizmos>,
+) {
+    let strategic = rts.is_strategic();
     let map = game.sim.heightmap();
     let players = match viewpoint.0 {
         Some(me) => me..=me,
@@ -349,6 +357,9 @@ pub fn draw_rail(game: Res<Game>, viewpoint: Res<Viewpoint>, mut gizmos: Gizmos<
         let rail = view.rail();
         for &(a, b) in &rail.links {
             let (a, b) = (&rail.nodes[a as usize], &rail.nodes[b as usize]);
+            if a.linked && !strategic {
+                continue;
+            }
             let colour = if a.linked { LINKED } else { CUT_OFF };
             track(&mut gizmos, map, a.pos, b.pos, colour);
         }
@@ -356,7 +367,7 @@ pub fn draw_rail(game: Res<Game>, viewpoint: Res<Viewpoint>, mut gizmos: Gizmos<
         for n in rail.nodes.iter().filter(|n| !n.linked) {
             dot(&mut gizmos, on_ground(map, n.pos), 14.0, CUT_OFF);
         }
-        for r in view.riders() {
+        for r in view.riders().filter(|_| strategic) {
             let radius = r.unit.unit_type.def().radius;
             dot(&mut gizmos, on_ground(map, r.pos), radius, Color::WHITE);
         }

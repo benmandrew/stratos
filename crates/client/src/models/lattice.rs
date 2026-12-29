@@ -5,6 +5,10 @@
 //!
 //! Lengths are in footprint radii `r`, as in [`super::units`].
 
+pub mod structures;
+pub mod track;
+pub mod units;
+
 use bevy::prelude::*;
 
 use super::mesh::{MeshBuilder, Paint};
@@ -199,10 +203,12 @@ pub fn tank(r: f32) -> Model {
     Model::with_turret(b, t, v3(-0.03 * r, 1.02 * r, 0.0))
 }
 
-/// The factory: an assembly line under three arches, with a truss crane
-/// along the top, a tank half built on it and a row of like modules down
-/// one side. `r` is half its length.
-pub fn factory(r: f32) -> Model {
+/// The factory: an assembly line under arches, with a truss crane along
+/// the top, a tank half built on it and a row of like modules down one
+/// side. The first tier has two arches and three modules, the second three
+/// and five, and the third four arches and a second deck of modules. `r` is
+/// half its length.
+pub fn factory(r: f32, tier: u8) -> Model {
     let mut b = MeshBuilder::new();
     let pale = Paint::PALE.scaled(0.06);
     // The platform, and the line's rails along it.
@@ -219,7 +225,12 @@ pub fn factory(r: f32) -> Model {
             Paint::DARK,
         );
     }
-    for x in [-0.72, 0.0, 0.72] {
+    let arches: &[f32] = match tier {
+        1 => &[-0.72, 0.72],
+        2 => &[-0.72, 0.0, 0.72],
+        _ => &[-0.8, -0.27, 0.27, 0.8],
+    };
+    for &x in arches {
         // The arches stand over the line, not over the modules.
         let mut a = MeshBuilder::new();
         arch(&mut a, 0.0, 0.42 * r, 0.72 * r, 0.09 * r, pale);
@@ -292,11 +303,17 @@ pub fn factory(r: f32) -> Model {
         v3(-0.16, 0.18, -0.17) * r,
         Paint::DARK,
     );
-    // Five like modules down the other side, the middle one the team's,
-    // each lit at its door and joined by a pipe.
-    for k in 0..5 {
-        let x = -0.8 + 0.4 * k as f32;
-        let paint = if k == 2 { TEAM.scaled(0.05) } else { pale };
+    // Like modules down the other side, the middle one the team's, each lit
+    // at its door and joined by a pipe.
+    let (count, gap) = if tier == 1 { (3, 0.6) } else { (5, 0.4) };
+    let middle = (count - 1) as f32 * 0.5;
+    for k in 0..count {
+        let x = (k as f32 - middle) * gap;
+        let paint = if k == count / 2 {
+            TEAM.scaled(0.05)
+        } else {
+            pale
+        };
         b.module(
             v3(x - 0.175, 0.05, 0.3) * r,
             v3(x + 0.175, 0.36, 0.66) * r,
@@ -323,6 +340,23 @@ pub fn factory(r: f32) -> Model {
         6,
         Paint::FRAME,
     );
+    if tier >= 3 {
+        // The second deck, set back and carried on the first.
+        for k in 0..4 {
+            let x = -0.6 + 0.4 * k as f32;
+            b.module(
+                v3(x - 0.17, 0.42, 0.34) * r,
+                v3(x + 0.17, 0.64, 0.62) * r,
+                0.05 * r,
+                if k % 3 == 0 { pale } else { TEAM.scaled(0.05) },
+            );
+            b.cuboid(
+                Transform::from_translation(v3(x, 0.52, 0.335) * r),
+                v3(0.16, 0.02, 0.012) * r,
+                Paint::LIGHT,
+            );
+        }
+    }
     // A signal mast at the exit.
     for z in [0.2, 0.26] {
         beam(

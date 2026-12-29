@@ -1510,18 +1510,12 @@ fn strategic_bomber(r: f32) -> Model {
     Model::body(b)
 }
 
-/// The model for a unit type.
+/// The model for a unit type. Each has its own.
 pub fn unit_model(t: U) -> Model {
+    use super::{bastion, brood, lattice};
     let def = t.def();
     let r = def.radius;
     match t {
-        U::RAIDER => return super::brood::raider(r),
-        U::COLOSSUS => return super::brood::colossus(r),
-        U::LATTICE_LINE_TANK => return super::lattice::tank(r),
-        U::LATTICE_RAILWAY_GUN => return super::lattice::railway_gun(r),
-        _ => {}
-    }
-    match crate::icons::stand_in(t) {
         U::ENGINEER_T1 => engineer(r, 1),
         U::ENGINEER_T2 => engineer(r, 2),
         U::ENGINEER_T3 => engineer(r, 3),
@@ -1538,7 +1532,7 @@ pub fn unit_model(t: U) -> Model {
         U::GUNSHIP => gunship(r, false),
         U::TRANSPORT => transport(r),
         U::ASSAULT_WALKER => assault_walker(r),
-        U::SIEGE_WALKER => super::bastion::siege_walker(r),
+        U::SIEGE_WALKER => bastion::siege_walker(r),
         U::HEAVY_ARTILLERY => heavy_artillery(r),
         U::HEAVY_AA => heavy_aa(r),
         U::SNIPER => sniper(r),
@@ -1546,7 +1540,38 @@ pub fn unit_model(t: U) -> Model {
         U::STRATEGIC_BOMBER => strategic_bomber(r),
         U::HEAVY_GUNSHIP => gunship(r, true),
         U::COMMANDER => commander(r),
-        _ => light_tank(r),
+        U::DRONE => brood::units::drone(r),
+        U::GNAT => brood::units::gnat(r),
+        U::RAIDER => brood::raider(r),
+        U::SPITTER => brood::units::spitter(r),
+        U::NEEDLER => brood::units::needler(r),
+        U::WASP => brood::units::wasp(r),
+        U::STINGER => brood::units::stinger(r),
+        U::MAULER => brood::units::mauler(r),
+        U::LOBBER => brood::units::lobber(r),
+        U::THORN => brood::units::thorn(r),
+        U::HORNET => brood::units::hornet(r),
+        U::LOCUST => brood::units::locust(r),
+        U::RAVAGER => brood::units::ravager(r),
+        U::BOMBARD => brood::units::bombard(r),
+        U::COLOSSUS => brood::colossus(r),
+        U::LATTICE_ENGINEER_T1 => lattice::units::engineer(r, 1),
+        U::LATTICE_ENGINEER_T2 => lattice::units::engineer(r, 2),
+        U::LATTICE_ENGINEER_T3 => lattice::units::engineer(r, 3),
+        U::LATTICE_OUTRIDER => lattice::units::outrider(r),
+        U::LATTICE_LINE_TANK => lattice::tank(r),
+        U::LATTICE_FIELD_GUN => lattice::units::field_gun(r),
+        U::LATTICE_AA_CARRIER => lattice::units::aa_carrier(r),
+        U::LATTICE_SPOTTER => lattice::units::spotter(r),
+        U::LATTICE_FIGHTER => lattice::units::fighter(r),
+        U::LATTICE_MEDIUM_TANK => lattice::units::medium_tank(r),
+        U::LATTICE_LEVEL_BOMBER => lattice::units::level_bomber(r),
+        U::LATTICE_HEAVY_TANK => lattice::units::heavy_tank(r),
+        U::LATTICE_HEAVY_GUN => lattice::units::heavy_gun(r),
+        U::LATTICE_HEAVY_AA_CARRIER => lattice::units::heavy_aa_carrier(r),
+        U::LATTICE_HEAVY_FIGHTER => lattice::units::heavy_fighter(r),
+        U::LATTICE_RAILWAY_GUN => lattice::railway_gun(r),
+        _ => unreachable!("{} has no model", def.name),
     }
 }
 
@@ -1600,10 +1625,9 @@ mod tests {
 
     #[test]
     fn silhouettes_differ() {
-        // No two types share the same bounds and vertex count, apart from
-        // those that borrow another faction's model.
+        // No two types share the same bounds and vertex count.
         let mut seen: Vec<(String, [i32; 7])> = Vec::new();
-        for t in all().filter(|&t| crate::icons::stand_in(t) == t) {
+        for t in all() {
             let m = unit_model(t);
             let (lo, hi) = m.bounds();
             let r = t.def().radius;

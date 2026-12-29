@@ -32,6 +32,7 @@ mod markers;
 mod models;
 mod options;
 mod overlay;
+mod rail;
 mod recording;
 mod select;
 mod survey;
@@ -787,6 +788,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             markers::MarkersPlugin,
             audio::SoundPlugin,
+            rail::RailPlugin,
         ));
     if options.screenshot.is_some() {
         app.add_systems(Update, take_screenshot);

@@ -6,6 +6,9 @@
 //!
 //! Lengths are in footprint radii `r`, as in [`super::units`].
 
+pub mod structures;
+pub mod units;
+
 use std::f32::consts::{FRAC_PI_6, TAU};
 
 use bevy::prelude::*;

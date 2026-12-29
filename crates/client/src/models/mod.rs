@@ -157,9 +157,45 @@ pub struct ModelAssets {
     /// The sample models of the three factions, as
     /// [`samples::samples`] lists them.
     pub samples: Vec<ModelMeshes>,
+    pub rail: RailMeshes,
     /// A unit block hanging below the origin, from y = -1 to 0, for
     /// foundations under structures on slopes.
     pub foundation: Handle<Mesh>,
+}
+
+/// Lattice's track, one piece of each look, and its trains.
+pub struct RailMeshes {
+    pub linked: Handle<Mesh>,
+    pub linked_far: Handle<Mesh>,
+    pub linked_short: Handle<Mesh>,
+    pub cut: Handle<Mesh>,
+    pub cut_far: Handle<Mesh>,
+    pub cut_short: Handle<Mesh>,
+    pub engine: Handle<Mesh>,
+    pub wagon: Handle<Mesh>,
+}
+
+impl RailMeshes {
+    fn new(meshes: &mut Assets<Mesh>) -> Self {
+        use lattice::track::{FAR_PARTS, PIECE_M, SHORT_M, TrackLook, engine, track, wagon};
+        let mut add = |b: MeshBuilder| {
+            let mut mesh = b.build();
+            let baked = occlusion::occlusion(&mesh, true);
+            occlusion::write(&mut mesh, &baked);
+            meshes.add(mesh)
+        };
+        let far = |look| track(look, PIECE_M).low_detail(FAR_PARTS);
+        Self {
+            linked: add(track(TrackLook::Linked, PIECE_M)),
+            linked_far: add(far(TrackLook::Linked)),
+            linked_short: add(track(TrackLook::Linked, SHORT_M)),
+            cut: add(track(TrackLook::CutOff, PIECE_M)),
+            cut_far: add(far(TrackLook::CutOff)),
+            cut_short: add(track(TrackLook::CutOff, SHORT_M)),
+            engine: add(engine()),
+            wagon: add(wagon()),
+        }
+    }
 }
 
 /// Parts kept in the low-detail mesh of a model of `vertices`: more for
@@ -225,6 +261,7 @@ impl Plugin for ModelsPlugin {
             .into_iter()
             .map(|s| add_model(&mut meshes, s.model, true))
             .collect();
+        let rail = RailMeshes::new(&mut meshes);
         let mut foundation = MeshBuilder::new();
         foundation.block(
             v3(-0.5, -1.0, -0.5),
@@ -236,6 +273,7 @@ impl Plugin for ModelsPlugin {
             units,
             structures,
             samples,
+            rail,
             foundation,
         });
     }

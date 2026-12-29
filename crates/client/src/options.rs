@@ -143,7 +143,9 @@ enum Dev {
         #[arg(long, value_name = "PATH")]
         save: Option<PathBuf>,
     },
-    /// Write the sample models, their rigs and the texture atlas to a folder
+    /// Write every model, its rig and the texture atlas to a folder
+    ///
+    /// The models are one JSON file for each faction.
     ExportSamples {
         /// The folder to write to
         dir: PathBuf,
@@ -221,6 +223,9 @@ struct SceneArgs {
     /// The scene (default demo)
     #[arg(long, value_enum, conflicts_with_all = ["replay", "load"])]
     scene: Option<Scene>,
+    /// Show one faction's models, with gallery-units or gallery-structures
+    #[arg(long, value_name = "NAME", value_parser = parse_faction)]
+    faction: Option<Faction>,
     /// Show this replay instead
     #[arg(long, value_name = "PATH", conflicts_with = "load")]
     replay: Option<PathBuf>,
@@ -255,10 +260,11 @@ enum Scene {
 }
 
 impl Scene {
-    fn gallery(self) -> Option<GallerySet> {
+    /// The models it shows, or those of one faction.
+    fn gallery(self, faction: Option<Faction>) -> Option<GallerySet> {
         match self {
-            Self::GalleryUnits => Some(GallerySet::Units),
-            Self::GalleryStructures => Some(GallerySet::Structures),
+            Self::GalleryUnits => Some(GallerySet::Units(faction)),
+            Self::GalleryStructures => Some(GallerySet::Structures(faction)),
             Self::GalleryInstanced => Some(GallerySet::Instanced),
             Self::GalleryFactions => Some(GallerySet::Factions),
             _ => None,
@@ -472,6 +478,13 @@ impl SceneArgs {
                 "the match options need --scene skirmish or --scene watch",
             ));
         }
+        if self.faction.is_some()
+            && !matches!(scene, Scene::GalleryUnits | Scene::GalleryStructures)
+        {
+            return Err(conflict(
+                "--faction needs --scene gallery-units or --scene gallery-structures",
+            ));
+        }
         if self.replay.is_some() || self.load.is_some() {
             o.replay = self.replay;
             o.load = self.load;
@@ -482,7 +495,7 @@ impl SceneArgs {
         }
         o.play = scene == Scene::PlayDemo;
         o.battle = scene == Scene::Battle;
-        o.gallery = scene.gallery();
+        o.gallery = scene.gallery(self.faction);
         o.start_tick = match scene {
             Scene::Demo => DEMO_START_TICK,
             Scene::Battle => BATTLE_START_TICK,
@@ -807,6 +820,8 @@ impl Skirmish {
 pub enum Focus {
     /// The heaviest fighting.
     Hotspot,
+    /// The middle of the longest train, or a hub if no unit is riding.
+    Rail,
     /// Player 1's base.
     Base,
 }
@@ -970,6 +985,10 @@ mod tests {
         let o = valid("dev shot x.png --scene gallery-instanced");
         assert_eq!(o.gallery, Some(GallerySet::Instanced));
         assert_eq!(o.distance, gallery::camera_distance(GallerySet::Instanced));
+        let o = valid("dev shot x.png --scene gallery-units --faction brood");
+        let brood = GallerySet::Units(Some(Faction::Brood));
+        assert_eq!(o.gallery, Some(brood));
+        assert_eq!(o.distance, gallery::camera_distance(brood));
         let o = valid("dev run 600 --scene watch --ai 4 --save x.save");
         assert_eq!((o.headless, o.record), (Some(600), None));
         assert_eq!(o.skirmish.expect("one").ai, 4);
@@ -979,6 +998,8 @@ mod tests {
     fn scene_conflicts_are_errors() {
         for line in [
             "dev shot x.png --seed 7",
+            "dev shot x.png --faction brood",
+            "dev shot x.png --scene gallery-factions --faction brood",
             "dev shot x.png --scene battle --ai 2",
             "dev shot x.png --scene demo --load x.save",
             "dev shot x.png --replay x.replay --load x.save",

@@ -84,9 +84,8 @@ pub struct Icon {
     pub tier: u8,
 }
 
-/// The type of Bastion's whose model and icon a type of Brood or Lattice
-/// borrows, as a placeholder until it has its own. Every other type stands
-/// for itself.
+/// The type of Bastion's whose icon a type of Brood or Lattice shares,
+/// since icons carry no faction mark. Every other type stands for itself.
 pub fn stand_in(t: UnitTypeId) -> UnitTypeId {
     use UnitTypeId as U;
     match t {

@@ -1,7 +1,7 @@
 //! The gallery scenes: every unit model, or every structure model,
-//! laid out in a grid on flat ground with labels, in rotating team
-//! colours. The simulation holds nothing; the models are spawned straight
-//! from [`ModelAssets`].
+//! laid out in rows on flat ground with labels, in rotating team colours.
+//! `--faction brood` shows one faction's alone, closer up. The simulation
+//! holds nothing; the models are spawned straight from [`ModelAssets`].
 //!
 //! `gallery-instanced` instead fills [`InstanceBatches`] with 16,000
 //! units of every type, in all eight colours, driving in circles with
@@ -17,7 +17,8 @@ use std::sync::Arc;
 use ai::{AiDriver, Threads};
 use bevy::prelude::*;
 use sim::{
-    Heightmap, Layer, MapInfo, STRUCTURE_TYPES, Sim, StructureKind, UNIT_TYPES, UnitTypeId, Vec2,
+    Faction, Heightmap, Layer, MapInfo, STRUCTURE_TYPES, Sim, StructureKind, UNIT_TYPES,
+    UnitTypeId, Vec2,
 };
 
 use crate::camera::{RtsCamera, STRATEGIC_DIST};
@@ -30,8 +31,10 @@ use crate::{Driver, Game, PlayerKind, SEED};
 /// What the gallery shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GallerySet {
-    Units,
-    Structures,
+    /// Every unit type, or one faction's.
+    Units(Option<Faction>),
+    /// Every structure type, or one faction's.
+    Structures(Option<Faction>),
     /// Many units through the instanced render path.
     Instanced,
     /// The factions' sample models, driving in circles.
@@ -66,8 +69,10 @@ pub fn game() -> Game {
 /// The distance the camera starts from, to frame the set.
 pub fn camera_distance(set: GallerySet) -> f32 {
     match set {
-        GallerySet::Units => 230.0,
-        GallerySet::Structures => 330.0,
+        GallerySet::Units(None) => 230.0,
+        GallerySet::Units(Some(_)) => 150.0,
+        GallerySet::Structures(None) => 330.0,
+        GallerySet::Structures(Some(_)) => 450.0,
         GallerySet::Instanced => 300.0,
         GallerySet::Factions => 210.0,
     }
@@ -100,18 +105,31 @@ struct Set(GallerySet);
 #[derive(Component)]
 struct Label(Vec3);
 
-/// Grid positions for `n` models in rows of `cols`, `dx` by `dz` apart,
-/// centred on `centre`, first row furthest from the camera.
-fn grid(n: usize, cols: usize, dx: f32, dz: f32, centre: Vec3) -> Vec<Vec3> {
-    let rows = n.div_ceil(cols);
-    (0..n)
-        .map(|k| {
-            let (c, r) = ((k % cols) as f32, (k / cols) as f32);
-            let x = (c - (cols as f32 - 1.0) * 0.5) * dx;
-            let z = (r - (rows as f32 - 1.0) * 0.5) * dz;
-            centre + Vec3::new(x, 0.0, z)
-        })
-        .collect()
+/// Places for models that each need a square `size` metres wide, in order,
+/// in rows at most `across` wide, centred on `centre`, the first row
+/// furthest from the camera.
+fn rows(sizes: &[f32], across: f32, centre: Vec3) -> Vec<Vec3> {
+    let mut at = Vec::new();
+    let (mut from, mut z, mut last) = (0, 0.0, 0.0);
+    while from < sizes.len() {
+        let mut wide = sizes[from];
+        let mut to = from + 1;
+        while to < sizes.len() && wide + sizes[to] <= across {
+            wide += sizes[to];
+            to += 1;
+        }
+        let deep = sizes[from..to].iter().copied().fold(0.0, f32::max);
+        if from > 0 {
+            z += (last + deep) * 0.5;
+        }
+        let mut x = -wide * 0.5;
+        for w in &sizes[from..to] {
+            at.push(Vec3::new(x + w * 0.5, 0.0, z));
+            x += w;
+        }
+        (from, last) = (to, deep);
+    }
+    at.iter().map(|p| centre + *p - Vec3::Z * z * 0.5).collect()
 }
 
 fn spawn(
@@ -156,17 +174,25 @@ fn spawn(
         ));
     };
     match set.0 {
-        GallerySet::Units => {
-            let types: Vec<UnitTypeId> =
-                (0..UNIT_TYPES.len()).map(|k| UnitTypeId(k as u8)).collect();
-            let at = grid(types.len(), 6, 44.0, 42.0, centre);
+        GallerySet::Units(faction) => {
+            let types: Vec<UnitTypeId> = (0..UNIT_TYPES.len())
+                .map(|k| UnitTypeId(k as u8))
+                .filter(|t| faction.is_none() || t.def().faction == faction)
+                .collect();
+            let across = if faction.is_none() { 230.0 } else { 115.0 };
+            // Legs and guns reach well beyond the footprint.
+            let sizes: Vec<f32> = types
+                .iter()
+                .map(|t| (3.4 * t.def().radius).max(17.0))
+                .collect();
+            let at = rows(&sizes, across, centre);
             for (k, (&t, &p)) in types.iter().zip(&at).enumerate() {
                 let def = t.def();
                 let lift = if def.layer == Layer::Air { AIR_M } else { 0.0 };
                 let colour = COLOURS[k % COLOURS.len()];
                 spawn_one(
                     p + Vec3::Y * lift,
-                    &models.units[k],
+                    &models.units[usize::from(t.0)],
                     materials.player(colour),
                     if def.name.starts_with('T')
                         && def.name.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
@@ -179,11 +205,20 @@ fn spawn(
                 );
             }
         }
-        GallerySet::Structures => {
+        GallerySet::Structures(faction) => {
             let types: Vec<usize> = (1..STRUCTURE_TYPES.len())
-                .filter(|&k| sim::StructureTypeId(k as u8).def().kind != StructureKind::Block)
+                .filter(|&k| {
+                    let def = sim::StructureTypeId(k as u8).def();
+                    def.kind != StructureKind::Block
+                        && (faction.is_none() || def.faction == faction)
+                })
                 .collect();
-            let at = grid(types.len(), 6, 60.0, 64.0, centre);
+            let across = if faction.is_none() { 560.0 } else { 280.0 };
+            let sizes: Vec<f32> = types
+                .iter()
+                .map(|&k| (1.25 * STRUCTURE_TYPES[k].size_m()).max(26.0))
+                .collect();
+            let at = rows(&sizes, across, centre);
             for (n, (&k, &p)) in types.iter().zip(&at).enumerate() {
                 let def = sim::StructureTypeId(k as u8).def();
                 let colour = COLOURS[n % COLOURS.len()];
@@ -528,6 +563,25 @@ mod factions {
             draw(u.batch, hull);
             if let Some((k, pivot)) = u.turret {
                 draw(k, Instance::turret(body, pivot, 0.3, 0.3));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_keep_models_apart() {
+        let sizes = [10.0, 10.0, 40.0, 10.0, 25.0, 60.0, 10.0];
+        let at = rows(&sizes, 60.0, Vec3::ZERO);
+        assert_eq!(at.len(), sizes.len());
+        for i in 0..at.len() {
+            for j in 0..i {
+                let gap = (at[i] - at[j]).abs();
+                let need = (sizes[i] + sizes[j]) * 0.5 - 1e-3;
+                assert!(gap.x.max(gap.z) >= need, "{i} and {j} overlap");
             }
         }
     }

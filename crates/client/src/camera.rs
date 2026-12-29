@@ -128,6 +128,7 @@ fn spawn_camera(
             focus: match options.focus {
                 Focus::Base => game.start(0) - sim::Vec2::new(0.0, 60.0),
                 Focus::Hotspot => game.survey.hotspot.unwrap_or(extent * 0.5),
+                Focus::Rail => crate::rail::focus(&game.sim).unwrap_or(extent * 0.5),
             },
             dist: options.distance,
         },

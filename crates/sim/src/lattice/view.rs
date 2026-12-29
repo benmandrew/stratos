@@ -15,6 +15,9 @@ use crate::view::PlayerView;
 pub struct RiderInfo {
     pub unit: Passenger,
     pub pos: Vec2,
+    /// The ends of the link it is on, in the order it passes them.
+    pub from: Vec2,
+    pub to: Vec2,
     /// Where its order takes it once it is off.
     pub goal: Vec2,
 }
@@ -42,6 +45,8 @@ impl PlayerView<'_> {
             t.riders.iter().map(move |r| RiderInfo {
                 unit: r.unit,
                 pos: r.pos(),
+                from: r.from,
+                to: r.to,
                 goal: t.goal(),
             })
         })

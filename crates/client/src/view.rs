@@ -283,15 +283,15 @@ struct TypeBatches {
 
 /// Every instance of one batch as of the last fill. Each frame the
 /// instances in view are copied into the batch itself.
-struct Staged {
+pub struct Staged {
     /// The batch's index in [`InstanceBatches`].
-    batch: usize,
+    pub batch: usize,
     /// The radius of a sphere about each instance's origin that holds
     /// its mesh, or `None` for icons, which are not culled.
-    radius: Option<f32>,
+    pub radius: Option<f32>,
     /// How far down the sun's rays its shadow falls, in metres.
-    reach: f32,
-    instances: Vec<Instance>,
+    pub reach: f32,
+    pub instances: Vec<Instance>,
 }
 
 /// How units are drawn.
@@ -688,7 +688,19 @@ fn cull_unit_batches(
         return;
     }
     views.staged_changed = false;
-    for s in &index.staged {
+    cull(&index.staged, frustum, eye, &depths, &mut batches);
+}
+
+/// Copies the instances of `staged` that are in the view, and those whose
+/// shadow may fall in it, into their batches.
+pub fn cull(
+    staged: &[Staged],
+    frustum: &Frustum,
+    eye: &GlobalTransform,
+    depths: &CascadeDepths,
+    batches: &mut InstanceBatches,
+) {
+    for s in staged {
         let b = &mut batches.batches[s.batch];
         b.instances.clear();
         b.casters.clear();
@@ -711,7 +723,7 @@ fn cull_unit_batches(
             }
             // The depths at which its shadow may fall.
             let depth = (Vec3::from(shadow.center) - eye.translation()).dot(*eye.forward());
-            b.casters.add(*i, depth, shadow.radius, &depths);
+            b.casters.add(*i, depth, shadow.radius, depths);
         }
     }
 }

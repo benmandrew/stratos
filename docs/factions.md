@@ -149,6 +149,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Placing an extractor or hub also places the junctions of the shortest valid route to the nearest linked rail structure, as engineer jobs. The junctions are built first. The search for a route has a fixed limit; if it finds none, the site is built without track. The player can place further junctions by hand, and every pair in reach links by itself, which makes loops.
 - An extractor pays only while a path of finished links joins it to a finished hub.
 - Links are recomputed when rail structures change, never every tick.
+- Track shows as rails on a pale bed that follows the ground. The strip between the rails glows while the track joins a hub, and is dark, with a red line over it, once it is cut off. At strategic zoom both are lines.
 
 ### Provisional rules: riding
 
@@ -157,6 +158,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Units with a footprint radius over 12 m cannot ride. Nor can the commander.
 - Units board only at a hub they can walk to: every unit of the order must fit through the ways between the structures round it. Units shut out of their hub while they wait go on by foot.
 - Each hub sends off at most 8 units a second, from within 60 m of it. Riders are off the map, as a transport's passengers are.
+- A rider shows as a wagon with a container in the team colour, and the first of each run as an engine. The hub sends units off 5 m apart, nearer together than a tank is long, so the units themselves do not show.
 - If the track ahead is cut, riders take another route if one exists, else get off at the last rail structure they passed. Riders whose track is destroyed under them lose nothing but the ride: they go back to the last rail structure they passed.
 
 ### Provisional rules: assembly lines

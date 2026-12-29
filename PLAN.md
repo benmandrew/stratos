@@ -197,7 +197,8 @@ The looks agreed in `docs/game-design.md`, "Faction looks". Technical approach i
 - [x] Smooth and concave shapes in the model builder, with coarse copies for distant units.
 - [x] Tracks, wheels, and legs that move, for Bastion's current units and for new models.
 - [x] Sample models: Bastion's light tank and siege walker; Brood's raider, colossus, and nest; Lattice's tank, railway gun, and factory.
-- [ ] The rest of each roster, as M14 to M17 add the types. Until a type has a model it uses a placeholder.
+- [x] The rest of each roster: every Brood and Lattice unit and structure has a model of its own.
+- [x] Lattice's track and trains, in place of lines.
 - [ ] Bastion's older tanks and walkers reworked with cast turrets.
 - [ ] Lattice trains that bend in turns, and the railway gun's fold-out braces.
 
