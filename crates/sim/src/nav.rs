@@ -41,6 +41,11 @@ pub const CELL_M: f32 = SAMPLE_SPACING_M;
 /// Side of a sector, in cells.
 pub const SECTOR: u32 = 32;
 const SECTOR_LEN: usize = (SECTOR * SECTOR) as usize;
+const SECTOR_ROWS: usize = SECTOR as usize;
+
+/// A set of a sector's cells: one word per row, one bit per column.
+type CellSet = [u32; SECTOR_ROWS];
+const _: () = assert!(SECTOR == u32::BITS);
 
 /// The steepest terrain land units can cross: rise over run across a cell,
 /// taken as the height range of its four corners over the cell side. 0.5 is
@@ -65,6 +70,8 @@ const MAX_REGION: u8 = NO_REGION - 1;
 const ORTHO: u32 = 10;
 const DIAG: u32 = 14;
 const INF: u32 = u32::MAX;
+/// A distance still to be searched for.
+const UNKNOWN: u32 = u32::MAX - 1;
 
 /// Portal node IDs are `edge * PORTAL_SLOTS + k`, where `k` numbers the
 /// portals along the edge. Portals are separated by at least one closed
@@ -248,6 +255,41 @@ impl SectorClass {
     fn region(&self, local: usize) -> u8 {
         if self.full { 0 } else { self.regions[local] }
     }
+
+    /// Shortest distances within the sector from the passable cell `from`
+    /// to each of the passable cells `to`, or [`INF`]. `mask` holds the
+    /// cells this was built from.
+    fn distances(&self, mask: &CellSet, from: usize, to: &[u16]) -> Vec<u32> {
+        let region = self.region(from);
+        let mut want = [0; SECTOR_ROWS];
+        let mut search = false;
+        let mut out: Vec<u32> = (to.iter())
+            .map(|&t| {
+                let t = usize::from(t);
+                if self.region(t) != region {
+                    return INF;
+                }
+                let straight = self.full || direct(mask, from, t);
+                if !straight {
+                    want[t / SECTOR_ROWS] |= 1 << (t % SECTOR_ROWS);
+                    search = true;
+                    return UNKNOWN;
+                }
+                let (x0, y0) = (from as u32 % SECTOR, from as u32 / SECTOR);
+                octile(x0, y0, t as u32 % SECTOR, t as u32 / SECTOR)
+            })
+            .collect();
+        if search {
+            let mut cost = [INF; SECTOR_LEN];
+            dijkstra(mask, &[(from as u16, 0)], &want, &mut cost);
+            for (d, &t) in out.iter_mut().zip(to) {
+                if *d == UNKNOWN {
+                    *d = cost[usize::from(t)];
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The navigation grid for land units.
@@ -345,7 +387,9 @@ impl NavGrid {
             .into_par_iter()
             .map(|s| std::array::from_fn(|c| self.build_sector_class(s, c as u8 + 1)))
             .collect();
-        self.compute_components();
+        for c in 0..CLASSES {
+            self.compute_components(c);
+        }
     }
 
     // ---- Cells -------------------------------------------------------
@@ -632,16 +676,15 @@ impl NavGrid {
         ((y % SECTOR) * SECTOR + x % SECTOR) as usize
     }
 
-    /// Passability of each local cell, stride 32. Cells past the edge of a
-    /// partial sector are not passable.
-    fn mask(&self, s: u32, class: u8) -> [bool; SECTOR_LEN] {
+    /// The passable cells of a sector. Cells past the edge of a partial
+    /// sector are not passable.
+    fn mask(&self, s: u32, class: u8) -> CellSet {
         let r = self.sector_rect(s);
-        let mut m = [false; SECTOR_LEN];
-        for ly in 0..r.h {
-            let row = ((r.y0 + ly) * self.cols + r.x0) as usize;
-            for lx in 0..r.w {
-                m[(ly * SECTOR + lx) as usize] = self.clearance[row + lx as usize] >= class;
-            }
+        let mut m = [0; SECTOR_ROWS];
+        for (ly, bits) in m.iter_mut().enumerate().take(r.h as usize) {
+            let at = (r.y0 as usize + ly) * self.cols as usize + r.x0 as usize;
+            let row = &self.clearance[at..at + r.w as usize];
+            *bits = (row.iter().rev()).fold(0, |b, &c| b << 1 | u32::from(c >= class));
         }
         m
     }
@@ -827,41 +870,23 @@ impl NavGrid {
         let mask = self.mask(s, class);
         let r = self.sector_rect(s);
         let mut sc = SectorClass::default();
-        let in_rect = |i: usize| (i as u32 % SECTOR) < r.w && (i as u32 / SECTOR) < r.h;
-        if (0..SECTOR_LEN).all(|i| !in_rect(i) || mask[i]) {
+        if mask == rect_cells(r) {
             sc.full = true;
             sc.region_count = 1;
         } else {
             sc.regions = vec![NO_REGION; SECTOR_LEN];
-            let mut stack = Vec::new();
-            for start in 0..SECTOR_LEN {
-                if !mask[start] || sc.regions[start] != NO_REGION {
-                    continue;
-                }
-                let label = sc.region_count.min(MAX_REGION);
-                // Stops at 255: regions past the 254th share the last label.
-                sc.region_count = sc.region_count.saturating_add(1);
-                sc.regions[start] = label;
-                stack.push(start);
-                while let Some(i) = stack.pop() {
-                    let (x, y) = (i as u32 % SECTOR, i as u32 / SECTOR);
-                    let mut visit = |n: usize| {
-                        if mask[n] && sc.regions[n] == NO_REGION {
-                            sc.regions[n] = label;
-                            stack.push(n);
+            let mut left = mask;
+            for y in 0..SECTOR_ROWS {
+                while left[y] != 0 {
+                    let label = sc.region_count.min(MAX_REGION);
+                    // Stops at 255: regions past the 254th share the last
+                    // label.
+                    sc.region_count = sc.region_count.saturating_add(1);
+                    let region = take_region(&mut left, y);
+                    for (bits, labels) in (region.iter()).zip(sc.regions.chunks_mut(SECTOR_ROWS)) {
+                        for x in ones(*bits) {
+                            labels[x] = label;
                         }
-                    };
-                    if x > 0 {
-                        visit(i - 1);
-                    }
-                    if x + 1 < SECTOR {
-                        visit(i + 1);
-                    }
-                    if y > 0 {
-                        visit(i - SECTOR as usize);
-                    }
-                    if y + 1 < SECTOR {
-                        visit(i + SECTOR as usize);
                     }
                 }
             }
@@ -880,27 +905,11 @@ impl NavGrid {
         }
         let n = sc.nodes.len();
         sc.dist = vec![INF; n * n];
-        let mut cost = [INF; SECTOR_LEN];
         for i in 0..n {
             sc.dist[i * n + i] = 0;
-            let ci = usize::from(sc.node_cell[i]);
-            if sc.full {
-                let (xi, yi) = (ci as u32 % SECTOR, ci as u32 / SECTOR);
-                for j in i + 1..n {
-                    let cj = u32::from(sc.node_cell[j]);
-                    let d = octile(xi, yi, cj % SECTOR, cj / SECTOR);
-                    sc.dist[i * n + j] = d;
-                    sc.dist[j * n + i] = d;
-                }
-                continue;
-            }
-            let ri = sc.region(ci);
-            if !(i + 1..n).any(|j| sc.region(usize::from(sc.node_cell[j])) == ri) {
-                continue;
-            }
-            dijkstra(&mask, &[ci as u16], &mut cost);
-            for j in i + 1..n {
-                let d = cost[usize::from(sc.node_cell[j])];
+            let from = usize::from(sc.node_cell[i]);
+            let row = sc.distances(&mask, from, &sc.node_cell[i + 1..]);
+            for (j, d) in (i + 1..n).zip(row) {
                 sc.dist[i * n + j] = d;
                 sc.dist[j * n + i] = d;
             }
@@ -908,49 +917,59 @@ impl NavGrid {
         sc
     }
 
-    /// Labels every (sector, region) with a map-wide component, per class.
+    /// Whether `sc` was built from these passable cells.
+    fn built_from(&self, sc: &SectorClass, s: u32, mask: &CellSet) -> bool {
+        if sc.full {
+            return *mask == rect_cells(self.sector_rect(s));
+        }
+        (mask.iter().zip(sc.regions.chunks(SECTOR_ROWS))).all(|(&bits, labels)| {
+            let open = |b, &l: &u8| b << 1 | u32::from(l != NO_REGION);
+            labels.iter().rev().fold(0, open) == bits
+        })
+    }
+
+    /// Labels every (sector, region) with a map-wide component, for
+    /// class `c + 1`.
     /// Each component takes the lowest index among its members, so labels
     /// do not depend on the order of unions.
-    fn compute_components(&mut self) {
-        for c in 0..CLASSES {
-            let mut base = Vec::with_capacity(self.sectors.len() + 1);
-            let mut total = 0u32;
-            for s in &self.sectors {
-                base.push(total);
-                total += u32::from(s[c].region_count);
+    fn compute_components(&mut self, c: usize) {
+        let mut base = Vec::with_capacity(self.sectors.len() + 1);
+        let mut total = 0u32;
+        for s in &self.sectors {
+            base.push(total);
+            total += u32::from(s[c].region_count);
+        }
+        let mut parent: Vec<u32> = (0..total).collect();
+        fn find(parent: &mut [u32], mut x: u32) -> u32 {
+            while parent[x as usize] != x {
+                let p = parent[parent[x as usize] as usize];
+                parent[x as usize] = p;
+                x = p;
             }
-            let mut parent: Vec<u32> = (0..total).collect();
-            fn find(parent: &mut [u32], mut x: u32) -> u32 {
-                while parent[x as usize] != x {
-                    let p = parent[parent[x as usize] as usize];
-                    parent[x as usize] = p;
-                    x = p;
-                }
-                x
-            }
-            for (e, portals) in self.portals[c].iter().enumerate() {
-                let edge = self.edge(e as u32);
-                for p in portals {
-                    let region_on = |s: u32, a_side: bool| {
-                        let (x, y) = edge.cell(p.mid(), a_side);
-                        let r = self.sector_rect(s);
-                        let local = ((y - r.y0) * SECTOR + (x - r.x0)) as usize;
-                        base[s as usize] + u32::from(self.sectors[s as usize][c].region(local))
-                    };
-                    let ra = find(&mut parent, region_on(edge.a, true));
-                    let rb = find(&mut parent, region_on(edge.b, false));
-                    if ra != rb {
-                        let (lo, hi) = (ra.min(rb), ra.max(rb));
-                        parent[hi as usize] = lo;
-                    }
+            x
+        }
+        for (e, portals) in self.portals[c].iter().enumerate() {
+            let edge = self.edge(e as u32);
+            for p in portals {
+                let region_on = |s: u32, a_side: bool| {
+                    let (x, y) = edge.cell(p.mid(), a_side);
+                    let r = self.sector_rect(s);
+                    let local = ((y - r.y0) * SECTOR + (x - r.x0)) as usize;
+                    base[s as usize] + u32::from(self.sectors[s as usize][c].region(local))
+                };
+                let ra = find(&mut parent, region_on(edge.a, true));
+                let rb = find(&mut parent, region_on(edge.b, false));
+                if ra != rb {
+                    let (lo, hi) = (ra.min(rb), ra.max(rb));
+                    parent[hi as usize] = lo;
                 }
             }
-            for (s, sector) in self.sectors.iter_mut().enumerate() {
-                let sc = &mut sector[c];
-                sc.components = (0..u32::from(sc.region_count))
-                    .map(|r| find(&mut parent, base[s] + r))
-                    .collect();
-            }
+        }
+        for (s, sector) in self.sectors.iter_mut().enumerate() {
+            let sc = &mut sector[c];
+            sc.components = (0..u32::from(sc.region_count))
+                .map(|r| find(&mut parent, base[s] + r))
+                .collect();
         }
     }
 
@@ -1034,34 +1053,46 @@ impl NavGrid {
             .collect();
         edges.sort_unstable();
         edges.dedup();
+        // Portals that moved, as (class, sector) on either side.
+        let mut moved: Vec<(usize, u32)> = Vec::new();
         for c in 0..CLASSES {
             let fresh: Vec<_> = edges
                 .par_iter()
                 .map(|&e| self.compute_portals(e, c as u8 + 1))
                 .collect();
             for (&e, p) in edges.iter().zip(fresh) {
-                self.portals[c][e as usize] = p;
+                let old = &mut self.portals[c][e as usize];
+                if *old != p {
+                    *old = p;
+                    let edge = self.edge(e);
+                    moved.extend([(c, edge.a), (c, edge.b)]);
+                }
             }
         }
 
-        // Touched sectors and their neighbours, whose node lists share the
-        // changed edges.
-        let mut rebuild: Vec<u32> = touched.to_vec();
-        for &e in &edges {
-            let edge = self.edge(e);
-            rebuild.push(edge.a);
-            rebuild.push(edge.b);
+        // A sector is rebuilt for a class if its cells or a portal on its
+        // edges changed.
+        let mut rebuild = moved;
+        for c in 0..CLASSES {
+            rebuild.extend((touched.iter()).map(|&s| (c, s)).filter(|&(c, s)| {
+                let mask = self.mask(s, c as u8 + 1);
+                !self.built_from(&self.sectors[s as usize][c], s, &mask)
+            }));
         }
         rebuild.sort_unstable();
         rebuild.dedup();
         let fresh: Vec<_> = rebuild
             .par_iter()
-            .map(|&s| std::array::from_fn(|c| self.build_sector_class(s, c as u8 + 1)))
+            .map(|&(c, s)| self.build_sector_class(s, c as u8 + 1))
             .collect();
-        for (&s, sc) in rebuild.iter().zip(fresh) {
-            self.sectors[s as usize] = sc;
+        for (&(c, s), sc) in rebuild.iter().zip(fresh) {
+            self.sectors[s as usize][c] = sc;
         }
-        self.compute_components();
+        for c in 0..CLASSES {
+            if rebuild.iter().any(|r| r.0 == c) {
+                self.compute_components(c);
+            }
+        }
     }
 
     // ---- Pathfinding -------------------------------------------------
@@ -1100,14 +1131,18 @@ impl NavGrid {
         let g_local = self.local(gc);
         let (gx, gy) = (gc % self.cols, gc / self.cols);
 
-        let mut start_cost = [INF; SECTOR_LEN];
-        dijkstra(
-            &self.mask(s_sec, class),
-            &[self.local(sc) as u16],
-            &mut start_cost,
-        );
-        let mut goal_cost = [INF; SECTOR_LEN];
-        dijkstra(&self.mask(t_sec, class), &[g_local as u16], &mut goal_cost);
+        // Distances from the start to its sector's portals, then from the
+        // goal to its own's, each with the goal cell last.
+        let ends = |sector: u32, from: usize| {
+            let sd = &self.sectors[sector as usize][ci];
+            let mut to = sd.node_cell.clone();
+            if sector == t_sec {
+                to.push(g_local as u16);
+            }
+            sd.distances(&self.mask(sector, class), from, &to)
+        };
+        let start_cost = ends(s_sec, self.local(sc));
+        let goal_cost = ends(t_sec, g_local);
 
         let h = |node: u32| {
             if node == GOAL {
@@ -1142,21 +1177,14 @@ impl NavGrid {
         };
 
         let s_data = &self.sectors[s_sec as usize][ci];
-        for (i, &node) in s_data.nodes.iter().enumerate() {
-            let c = start_cost[usize::from(s_data.node_cell[i])];
+        for (&node, &c) in s_data.nodes.iter().zip(&start_cost) {
             if c != INF {
                 relax(&mut seen, &mut open, node, c, START, s_sec);
             }
         }
-        if s_sec == t_sec && start_cost[g_local] != INF {
-            relax(
-                &mut seen,
-                &mut open,
-                GOAL,
-                start_cost[g_local],
-                START,
-                s_sec,
-            );
+        let across = start_cost.get(s_data.nodes.len()).copied();
+        if let Some(c) = across.filter(|&c| c != INF) {
+            relax(&mut seen, &mut open, GOAL, c, START, s_sec);
         }
 
         let mut found = false;
@@ -1184,7 +1212,7 @@ impl NavGrid {
                     }
                 }
                 if via == t_sec {
-                    let c = goal_cost[usize::from(sd.node_cell[idx])];
+                    let c = goal_cost[idx];
                     if c != INF {
                         relax(&mut seen, &mut open, GOAL, g + c, node, via);
                     }
@@ -1247,7 +1275,7 @@ impl NavGrid {
             FlowTarget::Cell(local) => seeds.push((local, 0)),
         }
         let mut cost = [INF; SECTOR_LEN];
-        dijkstra_seeded(&mask, &seeds, &mut cost);
+        dijkstra(&mask, &seeds, &[0; SECTOR_ROWS], &mut cost);
         let mut dirs = vec![dir::NONE; SECTOR_LEN];
         // A seed whose cost was not beaten by a neighbour crosses here.
         for &(i, start) in &seeds {
@@ -1359,48 +1387,118 @@ impl FlowField {
 /// The neighbour of local cell (x, y) one step along (dx, dy), if the
 /// step is allowed: inside the sector, passable, and for a diagonal step,
 /// with both side cells passable.
-fn step_local(mask: &[bool; SECTOR_LEN], x: i32, y: i32, dx: i32, dy: i32) -> Option<usize> {
+fn step_local(mask: &CellSet, x: i32, y: i32, dx: i32, dy: i32) -> Option<usize> {
     let s = SECTOR as i32;
     let (nx, ny) = (x + dx, y + dy);
     if nx < 0 || ny < 0 || nx >= s || ny >= s {
         return None;
     }
-    let n = (ny * s + nx) as usize;
-    if !mask[n] {
+    let open = |x: i32, y: i32| mask[y as usize] >> x & 1 != 0;
+    if !open(nx, ny) || (dx != 0 && dy != 0 && !(open(nx, y) && open(x, ny))) {
         return None;
     }
-    if dx != 0 && dy != 0 && !(mask[(y * s + nx) as usize] && mask[(ny * s + x) as usize]) {
-        return None;
-    }
-    Some(n)
+    Some((ny * s + nx) as usize)
 }
 
-/// Shortest distances within a sector from any seed, over passable cells,
-/// with 8-neighbour steps and no corner cutting. Blocked seeds are skipped.
-/// Distances are unique, so the result does not depend on queue order.
-fn dijkstra(mask: &[bool; SECTOR_LEN], seeds: &[u16], cost: &mut [u32; SECTOR_LEN]) {
-    let seeds: Vec<(u16, u32)> = seeds.iter().map(|&s| (s, 0)).collect();
-    dijkstra_seeded(mask, &seeds, cost);
+/// Every cell of a sector of this size.
+fn rect_cells(r: SectorRect) -> CellSet {
+    let row = u32::MAX >> (SECTOR - r.w);
+    std::array::from_fn(|y| if (y as u32) < r.h { row } else { 0 })
+}
+
+/// The columns in a row of a [`CellSet`], from the west.
+fn ones(mut bits: u32) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let x = bits.trailing_zeros() as usize;
+        bits &= bits.wrapping_sub(1);
+        (x < SECTOR_ROWS).then_some(x)
+    })
+}
+
+/// Every cell of `open` joined to one of `from`, itself in `open`, along
+/// the row.
+fn along_row(from: u32, open: u32) -> u32 {
+    let (mut east, mut west) = (from, from);
+    let (mut pe, mut pw) = (open, open);
+    for k in [1, 2, 4, 8, 16] {
+        east |= pe & (east << k);
+        pe &= pe << k;
+        west |= pw & (west >> k);
+        pw &= pw >> k;
+    }
+    east | west
+}
+
+/// Takes out of `left` the 4-connected region of the first cell of row
+/// `y`, which holds the region's first cell.
+fn take_region(left: &mut CellSet, y: usize) -> CellSet {
+    let mut region = [0; SECTOR_ROWS];
+    let mut reached = [0; SECTOR_ROWS];
+    reached[y] = left[y] & left[y].wrapping_neg();
+    let mut rows = 1u32 << y;
+    while rows != 0 {
+        let y = rows.trailing_zeros() as usize;
+        rows &= rows - 1;
+        let run = along_row(std::mem::take(&mut reached[y]) & left[y], left[y]);
+        if run == 0 {
+            continue;
+        }
+        left[y] &= !run;
+        region[y] |= run;
+        for n in [y.wrapping_sub(1), y + 1] {
+            if n < SECTOR_ROWS && run & left[n] != 0 {
+                reached[n] |= run & left[n];
+                rows |= 1 << n;
+            }
+        }
+    }
+    region
+}
+
+/// Whether one of the two plainest shortest paths between two cells on
+/// open ground is open: its diagonal steps first and then its straight
+/// ones, or the other way round. No path is shorter than the octile
+/// distance, so that is then the distance.
+fn direct(mask: &CellSet, from: usize, to: usize) -> bool {
+    let xy = |c: usize| ((c % SECTOR_ROWS) as i32, (c / SECTOR_ROWS) as i32);
+    let diagonals_first = |a: (i32, i32), b: (i32, i32)| {
+        let (mut x, mut y) = a;
+        while (x, y) != b {
+            let (dx, dy) = ((b.0 - x).signum(), (b.1 - y).signum());
+            if step_local(mask, x, y, dx, dy).is_none() {
+                return false;
+            }
+            (x, y) = (x + dx, y + dy);
+        }
+        true
+    };
+    let (a, b) = (xy(from), xy(to));
+    diagonals_first(a, b) || diagonals_first(b, a)
 }
 
 /// Costs the bucket queue holds at once: more than the dearest step.
 const BUCKETS: usize = 16;
-const _: () = assert!(BUCKETS.is_power_of_two() && BUCKETS > DIAG as usize && SECTOR == 32);
+const _: () = assert!(BUCKETS.is_power_of_two() && BUCKETS > DIAG as usize);
 
-/// Dijkstra from seeds that each start with their own cost.
+/// Shortest distances within a sector from any seed, each with a cost of
+/// its own to start from, over passable cells, with 8-neighbour steps and no
+/// corner cutting. Blocked seeds are skipped. Distances are unique, so the
+/// result does not depend on queue order.
+///
+/// The search stops once it has settled every cell of `want`, if that holds
+/// any; the costs of other cells may then be too high.
 ///
 /// A row of the sector is one 32-bit word, so a whole row of the frontier
 /// steps at once. Steps cost 10 or 14, so every cell waiting in the queue
 /// costs less than 16 more than the cells in hand, and 16 buckets indexed
 /// by cost modulo 16 replace a heap.
-fn dijkstra_seeded(mask: &[bool; SECTOR_LEN], seeds: &[(u16, u32)], cost: &mut [u32; SECTOR_LEN]) {
-    const ROWS: usize = SECTOR as usize;
+fn dijkstra(mask: &CellSet, seeds: &[(u16, u32)], want: &CellSet, cost: &mut [u32; SECTOR_LEN]) {
+    const ROWS: usize = SECTOR_ROWS;
     cost.fill(INF);
+    let mut wanted: u32 = want.iter().map(|w| w.count_ones()).sum();
     // Passable cells, with a blocked row above and below the sector.
     let mut open = [0u32; ROWS + 2];
-    for (row, cells) in open[1..].iter_mut().zip(mask.as_chunks::<ROWS>().0) {
-        *row = (cells.iter().rev()).fold(0, |bits, &m| bits << 1 | u32::from(m));
-    }
+    open[1..=ROWS].copy_from_slice(mask);
     // Cells whose cost is final, padded like `open`.
     let mut done = [0u32; ROWS + 2];
     // Each bucket's cells, its rows that hold any, and the buckets that do.
@@ -1410,7 +1508,9 @@ fn dijkstra_seeded(mask: &[bool; SECTOR_LEN], seeds: &[(u16, u32)], cost: &mut [
 
     let mut seeds: Vec<(u32, usize)> = (seeds.iter())
         .map(|&(s, start)| (start, usize::from(s)))
-        .filter(|&(start, s)| s < SECTOR_LEN && mask[s] && start != INF)
+        .filter(|&(start, s)| {
+            s < SECTOR_LEN && mask[s / ROWS] >> (s % ROWS) & 1 != 0 && start != INF
+        })
         .collect();
     seeds.sort_unstable();
     let mut seeds = seeds.into_iter().peekable();
@@ -1443,6 +1543,13 @@ fn dijkstra_seeded(mask: &[bool; SECTOR_LEN], seeds: &[(u16, u32)], cost: &mut [
             // Cells reached more cheaply since they were queued are done.
             let from = std::mem::take(&mut queue[b][y]) & !done[y + 1];
             done[y + 1] |= from;
+            let met = (from & want[y]).count_ones();
+            if met > 0 {
+                wanted -= met;
+                if wanted == 0 {
+                    return;
+                }
+            }
             let here = open[y + 1];
             let mut reach = |row: usize, cells: u32, step: u32| {
                 let mut cells = cells & !done[row];
@@ -1507,17 +1614,23 @@ mod tests {
     use super::*;
     use crate::rng::rand_u64;
 
+    fn holds(set: &CellSet, i: usize) -> bool {
+        set[i / SECTOR_ROWS] >> (i % SECTOR_ROWS) & 1 != 0
+    }
+
+    /// Random sector cells, `blocked` in 100 of them left out.
+    fn random_mask(case: u64, blocked: u64) -> CellSet {
+        let open = |i: u64| u32::from(rand_u64(case, i as u32, 7, 0) % 100 >= blocked);
+        std::array::from_fn(|y| (0..32).fold(0, |b, x| b | open(y as u64 * 32 + x) << x))
+    }
+
     /// The search with a heap, cell by cell: the reference for the real one.
-    fn dijkstra_by_heap(
-        mask: &[bool; SECTOR_LEN],
-        seeds: &[(u16, u32)],
-        cost: &mut [u32; SECTOR_LEN],
-    ) {
+    fn dijkstra_by_heap(mask: &CellSet, seeds: &[(u16, u32)], cost: &mut [u32; SECTOR_LEN]) {
         cost.fill(INF);
         let mut open = BinaryHeap::new();
         for &(s, start) in seeds {
             let s = usize::from(s);
-            if s < SECTOR_LEN && mask[s] && start < cost[s] {
+            if s < SECTOR_LEN && holds(mask, s) && start < cost[s] {
                 cost[s] = start;
                 open.push(Reverse((start, s as u16)));
             }
@@ -1546,7 +1659,7 @@ mod tests {
         for case in 0..2_000u64 {
             let r = |k: u64, n: u64| rand_u64(case, k as u32, 7, 0) % n;
             let blocked = [0, 5, 20, 40, 60][case as usize % 5];
-            let mask: [bool; SECTOR_LEN] = std::array::from_fn(|i| r(i as u64, 100) >= blocked);
+            let mask = random_mask(case, blocked);
             // Seeds may be blocked, repeated, out of range or far apart.
             let spread = [1, 12, 400, 100_000][case as usize / 5 % 4];
             let seeds: Vec<(u16, u32)> = (0..1 + r(5_000, 32))
@@ -1554,8 +1667,54 @@ mod tests {
                 .collect();
             let (mut want, mut got) = ([0; SECTOR_LEN], [0; SECTOR_LEN]);
             dijkstra_by_heap(&mask, &seeds, &mut want);
-            dijkstra_seeded(&mask, &seeds, &mut got);
+            dijkstra(&mask, &seeds, &[0; SECTOR_ROWS], &mut got);
             assert_eq!(want, got, "case {case}");
+        }
+    }
+
+    /// Regions and distances between cells, found with rows of bits, direct
+    /// paths and searches that stop early, against the full search.
+    #[test]
+    fn sector_distances_match_the_heap() {
+        for case in 0..600u64 {
+            let mask = random_mask(case, [2, 10, 30, 45][case as usize % 4]);
+            let mut left = mask;
+            let mut sc = SectorClass {
+                regions: vec![NO_REGION; SECTOR_LEN],
+                ..SectorClass::default()
+            };
+            let open: Vec<u16> = (0..SECTOR_LEN as u16)
+                .filter(|&i| holds(&mask, usize::from(i)))
+                .collect();
+            for &i in &open {
+                let i = usize::from(i);
+                if holds(&left, i) {
+                    let region = take_region(&mut left, i / SECTOR_ROWS);
+                    assert!(holds(&region, i));
+                    for j in (0..SECTOR_LEN).filter(|&j| holds(&region, j)) {
+                        assert_eq!(sc.regions[j], NO_REGION);
+                        sc.regions[j] = sc.region_count;
+                    }
+                    sc.region_count += 1;
+                }
+            }
+            let pick = |k: u32| open[rand_u64(case, k, 8, 0) as usize % open.len()];
+            let mut cost = [0; SECTOR_LEN];
+            for k in 0..4 {
+                let from = pick(100 * k);
+                let to: Vec<u16> = (1..=k * 5).map(|j| pick(100 * k + j)).collect();
+                dijkstra_by_heap(&mask, &[(from, 0)], &mut cost);
+                for &j in &open {
+                    let same = sc.region(usize::from(from)) == sc.region(usize::from(j));
+                    assert_eq!(same, cost[usize::from(j)] != INF, "case {case}");
+                }
+                let want: Vec<u32> = to.iter().map(|&t| cost[usize::from(t)]).collect();
+                assert_eq!(
+                    sc.distances(&mask, usize::from(from), &to),
+                    want,
+                    "case {case}"
+                );
+            }
         }
     }
 
