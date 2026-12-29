@@ -389,6 +389,7 @@ mod instanced {
 /// ordinary units in front.
 mod factions {
     use super::*;
+    use crate::lighting::contact::{ContactMesh, Footing};
     use crate::models::rig::Motion;
     use crate::models::samples;
 
@@ -398,6 +399,7 @@ mod factions {
         speed: f32,
         batch: usize,
         turret: Option<(usize, Vec3)>,
+        foot: Footing,
         rig: Option<Arc<crate::models::rig::Rig>>,
         motion: Motion,
         angle: f32,
@@ -405,12 +407,18 @@ mod factions {
     }
 
     #[derive(Resource)]
-    pub struct Scene(Vec<Unit>, usize);
+    pub struct Scene {
+        units: Vec<Unit>,
+        /// The batch of the patches under them, the scene's last.
+        contact: usize,
+    }
 
     pub fn spawn(
         mut commands: Commands,
         game: Res<Game>,
         models: Res<ModelAssets>,
+        meshes: Res<Assets<Mesh>>,
+        contact: Res<ContactMesh>,
         mut batches: ResMut<InstanceBatches>,
     ) {
         let extent = game.sim.heightmap().extent();
@@ -456,6 +464,10 @@ mod factions {
                         .turret
                         .as_ref()
                         .map(|(t, pivot)| (add(Batch::new(t.clone(), live)), *pivot)),
+                    foot: meshes
+                        .get(&m.body)
+                        .and_then(Footing::of)
+                        .unwrap_or_default(),
                     rig: m.rig.clone(),
                     motion: Motion::default(),
                     angle: k as f32 * 2.1 + 4.0,
@@ -463,15 +475,22 @@ mod factions {
                 }
             })
             .collect();
-        commands.insert_resource(Scene(units, batches.batches.len()));
+        let patches = Batch::new(contact.0.clone(), BatchKind::Contact);
+        batches.batches.push(patches);
+        commands.insert_resource(Scene {
+            units,
+            contact: batches.batches.len() - 1,
+        });
     }
 
     pub fn step(mut scene: ResMut<Scene>, mut batches: ResMut<InstanceBatches>) {
-        for b in &mut batches.batches[..scene.1] {
+        let contact = scene.contact;
+        for b in &mut batches.batches[..=contact] {
             b.instances.clear();
+            b.casters.clear();
             b.version += 1;
         }
-        for u in &mut scene.0 {
+        for u in &mut scene.units {
             let turn = if u.speed > 0.0 {
                 u.speed * 0.1 / u.circle
             } else {
@@ -485,6 +504,9 @@ mod factions {
             u.angle += turn;
             let (p1, h1) = place(u.angle);
             let mut body = Instance::body(p0, h0, p1, h1, u.team);
+            batches.batches[contact]
+                .instances
+                .push(Instance::contact(body, u.foot, 1.0));
             let before = u.motion;
             if let Some(rig) = &u.rig {
                 u.motion = before.step(rig, u.speed * 0.1, turn);
@@ -493,15 +515,19 @@ mod factions {
                     body.cur.y += g.bob_at(u.motion.phase, u.motion.amp());
                 }
             }
-            batches.batches[u.batch].instances.push(if u.rig.is_some() {
+            // Few enough that every one may cast into both cascades.
+            let mut draw = |k: usize, i: Instance| {
+                batches.batches[k].instances.push(i);
+                batches.batches[k].casters.both.push(i);
+            };
+            let hull = if u.rig.is_some() {
                 body.moving(before, u.motion)
             } else {
                 body
-            });
+            };
+            draw(u.batch, hull);
             if let Some((k, pivot)) = u.turret {
-                batches.batches[k]
-                    .instances
-                    .push(Instance::turret(body, pivot, 0.3, 0.3));
+                draw(k, Instance::turret(body, pivot, 0.3, 0.3));
             }
         }
     }
