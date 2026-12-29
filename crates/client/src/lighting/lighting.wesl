@@ -3,9 +3,13 @@
 // The functions take the bake and the cloud noise as arguments, since
 // each material binds them in a group of its own.
 
-import bevy_pbr::render::mesh_view_bindings::{view, globals};
+import bevy_pbr::render::mesh_view_bindings::{
+    view, globals, lights, directional_shadow_textures, directional_shadow_textures_comparison_sampler,
+};
 import bevy_pbr::render::pbr_types::PbrInput;
-import bevy_pbr::render::pbr_lighting::{EnvBRDFApprox, F_AB};
+import bevy_pbr::render::pbr_lighting::{
+    EnvBRDFApprox, F_AB, LAYER_BASE, LightingInput, directional_light, perceptualRoughnessToRoughness,
+};
 
 struct EnvParams {
     // xy: world metres to bake UV; z: height the bake's heights are
@@ -20,7 +24,8 @@ struct EnvParams {
     // x: half a bake texel in UV along u, y: along v; z: how dark contact
     // patches are; w: whether particles fade near the ground.
     misc: vec4<f32>,
-    // x: the sky's luminance where its cube map is 1, in cd/m2.
+    // x: the sky's luminance where its cube map is 1, in cd/m2; y: that of
+    // an even light from everywhere; z: whether models cast shadows.
     sky: vec4<f32>,
 }
 
@@ -67,49 +72,115 @@ fn sunlight(env: EnvParams, b: Baked, noise: texture_2d<f32>, samp: sampler, p: 
     return mix(1.0, lit, env.light.x) * (1.0 - env.light.z * cloud);
 }
 
-// Sets a surface's sun and sky light. `occlusion` is 1 in the open and 0
-// in a closed corner of its own model.
-fn shade_surface(
-    in: PbrInput, env: EnvParams, b: Baked, noise: texture_2d<f32>, samp: sampler, occlusion: f32,
-) -> PbrInput {
-    var pbr = in;
-    let p = pbr.world_position.xyz;
-    let own = mix(1.0, occlusion, env.light.w);
-    // The sky opens up with height over the ground.
-    let high = saturate((p.y - env.grid.z - b.ground) / 60.0);
-    let open = mix(1.0, mix(b.openness, 1.0, high), env.light.y);
-    // Creases also lose a little sun, or they vanish on lit faces.
-    pbr.directional_shadow_factor = sunlight(env, b, noise, samp, p) * mix(1.0, own, 0.35);
-    pbr.diffuse_occlusion *= own * open;
-    pbr.specular_occlusion *= own * open;
-    return pbr;
+// How much of the sun gets past the models: 1 in the open. As Bevy's
+// fetch_directional_shadow with the Hardware2x2 filter. Bevy's carries
+// its other filters and soft shadows into every shader, which costs more
+// than drawing the shadow maps.
+fn map_shadow(p: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let light = &lights.directional_lights[0];
+    let depth = -(view.view_from_world * vec4(p, 1.0)).z;
+    let split = (*light).cascades[0].far_bound;
+    if depth >= (*light).cascades[1].far_bound {
+        return 1.0;
+    }
+    if depth >= split {
+        return cascade_shadow(1u, p, normal);
+    }
+    let near = cascade_shadow(0u, p, normal);
+    let start = split * (1.0 - (*light).cascades_overlap_proportion);
+    if depth < start {
+        return near;
+    }
+    return mix(near, cascade_shadow(1u, p, normal), (depth - start) / (split - start));
+}
+
+fn cascade_shadow(k: u32, p: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let light = &lights.directional_lights[0];
+    let cascade = &(*light).cascades[k];
+    let at = p + normal * (*light).shadow_normal_bias * (*cascade).texel_size
+        + (*light).direction_to_light * (*light).shadow_depth_bias;
+    // The sun's projection is orthographic, so w is 1.
+    let ndc = ((*cascade).clip_from_world * vec4(at, 1.0)).xyz;
+    if any(abs(ndc.xy) > vec2(1.0)) || ndc.z < 0.0 || ndc.z > 1.0 {
+        return 1.0;
+    }
+    return textureSampleCompareLevel(
+        directional_shadow_textures, directional_shadow_textures_comparison_sampler,
+        ndc.xy * vec2(0.5, -0.5) + 0.5, i32((*light).depth_texture_base_index + k), ndc.z,
+    );
 }
 
 // The cube map's last mip: see lighting/sky.rs.
 const SKY_MIPS: f32 = 5.0;
 
-// Adds the light of the sky, and what the ground throws back, to a lit
-// surface: diffuse light from the way it faces, and a reflection as sharp
-// as it is smooth.
-fn add_sky(
-    lit: vec4<f32>, pbr: PbrInput, env: EnvParams, sky: texture_cube<f32>, samp: sampler,
+// The light a surface sends to the eye, through the air: from the sun,
+// from the sky and the ground's bounce, and its own glow. `occlusion` is
+// 1 in the open and 0 in a closed corner of its own model.
+fn light_surface(
+    in: PbrInput, env: EnvParams, bake: texture_2d<f32>, bake_samp: sampler,
+    noise: texture_2d<f32>, noise_samp: sampler, sky: texture_cube<f32>, sky_samp: sampler,
+    occlusion: f32,
 ) -> vec4<f32> {
-    if env.sky.x == 0.0 {
-        return lit;
+    let p = in.world_position.xyz;
+    let b = baked_at(env, bake, bake_samp, p);
+    let own = mix(1.0, occlusion, env.light.w);
+
+    let m = in.material;
+    let n_dot_v = max(dot(in.N, in.V), 1e-4);
+    var surface: LightingInput;
+    surface.layers[LAYER_BASE].N = in.N;
+    surface.layers[LAYER_BASE].R = reflect(-in.V, in.N);
+    surface.layers[LAYER_BASE].NdotV = n_dot_v;
+    surface.layers[LAYER_BASE].perceptual_roughness = m.perceptual_roughness;
+    surface.layers[LAYER_BASE].roughness = perceptualRoughnessToRoughness(m.perceptual_roughness);
+    surface.P = p;
+    surface.V = in.V;
+    surface.diffuse_color = m.base_color.rgb * (1.0 - m.metallic);
+    surface.metallic = m.metallic;
+    surface.F0_dielectric = 0.16 * m.reflectance * m.reflectance;
+    surface.F0_metallic = m.base_color.rgb;
+    surface.F_ab = F_AB(m.perceptual_roughness, n_dot_v);
+
+    // The sun is the only light, so Bevy's loops over lights are left out.
+    var colour = m.emissive.rgb * mix(1.0, view.exposure, m.emissive.a);
+    if dot(in.N, lights.directional_lights[0].direction_to_light) > 0.0 {
+        var sun = sunlight(env, b, noise, noise_samp, p);
+        if env.sky.z > 0.0 && sun > 0.0 {
+            sun *= map_shadow(p, in.world_normal);
+        }
+        // Creases also lose a little sun, or they vanish on lit faces.
+        sun *= mix(1.0, own, 0.35);
+        colour += directional_light(0u, &surface, true) * sun * view.exposure;
     }
-    let m = pbr.material;
-    let base = m.base_color.rgb;
-    let f0 = mix(0.16 * m.reflectance * m.reflectance, base, m.metallic);
-    let n_dot_v = max(dot(pbr.N, pbr.V), 1e-4);
-    let r = reflect(-pbr.V, pbr.N);
-    // Cube maps are left-handed.
-    let flip = vec3(1.0, 1.0, -1.0);
-    let diffuse = textureSampleLevel(sky, samp, pbr.N * flip, SKY_MIPS).rgb;
-    let sharp = textureSampleLevel(sky, samp, r * flip, m.perceptual_roughness * SKY_MIPS).rgb;
-    let brdf = EnvBRDFApprox(f0, F_AB(m.perceptual_roughness, n_dot_v));
-    let light = diffuse * base * (1.0 - m.metallic) * (1.0 - brdf) * pbr.diffuse_occlusion
-        + sharp * brdf * pbr.specular_occlusion;
-    return vec4(lit.rgb + light * env.sky.x * view.exposure, lit.a);
+
+    // The sky opens up with height over the ground.
+    let high = saturate((p.y - env.grid.z - b.ground) / 60.0);
+    let open = mix(1.0, mix(b.openness, 1.0, high), env.light.y);
+    colour += sky_light(&surface, env, sky, sky_samp) * own * open * view.exposure;
+    return air(vec4(colour, m.base_color.a), env, b, noise, noise_samp, p);
+}
+
+// The sky's light, and what the ground throws back: diffuse light from
+// the way the surface faces, and a reflection as sharp as it is smooth.
+// Then the even light of env.sky.y.
+fn sky_light(
+    s: ptr<function, LightingInput>, env: EnvParams, sky: texture_cube<f32>, samp: sampler,
+) -> vec3<f32> {
+    let base = (*s).layers[LAYER_BASE];
+    let f0 = mix((*s).F0_dielectric, (*s).F0_metallic, (*s).metallic);
+    let brdf = EnvBRDFApprox(f0, (*s).F_ab);
+    let matte = (*s).diffuse_color * (1.0 - brdf);
+    // As Bevy's ambient_light.
+    let dull = EnvBRDFApprox((*s).diffuse_color, F_AB(1.0, base.NdotV));
+    var light = (dull + brdf * saturate(dot(f0, vec3(16.5)))) * env.sky.y;
+    if env.sky.x > 0.0 {
+        // Cube maps are left-handed.
+        let flip = vec3(1.0, 1.0, -1.0);
+        let diffuse = textureSampleLevel(sky, samp, base.N * flip, SKY_MIPS).rgb;
+        let sharp = textureSampleLevel(sky, samp, base.R * flip, base.perceptual_roughness * SKY_MIPS).rgb;
+        light += (diffuse * matte + sharp * brdf) * env.sky.x;
+    }
+    return light;
 }
 
 // Fog in the valleys, then haze with distance.

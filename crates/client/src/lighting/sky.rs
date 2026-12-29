@@ -2,7 +2,7 @@
 //! mip per roughness: rough reflections and diffuse light read the
 //! blurred ones.
 //!
-//! The shaders read it themselves (`add_sky` in `lighting.wesl`).
+//! The shaders read it themselves (`sky_light` in `lighting.wesl`).
 //! Bevy's `EnvironmentMapLight` gives the same light, but searches for
 //! light probes at every pixel.
 

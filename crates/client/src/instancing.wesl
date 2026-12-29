@@ -15,11 +15,11 @@ import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     pbr_types,
     pbr_functions::{
-        apply_pbr_lighting, main_pass_post_lighting_processing, calculate_tbn_mikktspace,
+        main_pass_post_lighting_processing, calculate_tbn_mikktspace,
         calculate_view,
     },
 };
-import client::lighting::lighting::{EnvParams, baked_at, openness_of, shade_surface, add_sky, air};
+import client::lighting::lighting::{EnvParams, baked_at, openness_of, light_surface};
 
 struct Globals {
     // Linear RGB team colours.
@@ -323,12 +323,10 @@ fn model_fragment(in: ModelOutput, @builtin(front_facing) is_front: bool) -> @lo
     }
     pbr.N = n;
 
-    let p = in.world_position.xyz;
-    let baked = baked_at(env, bake_texture, bake_sampler, p);
-    pbr = shade_surface(pbr, env, baked, noise_texture, noise_sampler, openness_of(in.uv_b.x));
-    var colour_out = apply_pbr_lighting(pbr);
-    colour_out = add_sky(colour_out, pbr, env, sky_texture, sky_sampler);
-    colour_out = air(colour_out, env, baked, noise_texture, noise_sampler, p);
+    let colour_out = light_surface(
+        pbr, env, bake_texture, bake_sampler, noise_texture, noise_sampler, sky_texture, sky_sampler,
+        openness_of(in.uv_b.x),
+    );
     return main_pass_post_lighting_processing(pbr, colour_out);
 }
 

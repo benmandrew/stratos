@@ -12,9 +12,9 @@
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, calculate_tbn_mikktspace},
+    pbr_functions::{main_pass_post_lighting_processing, calculate_tbn_mikktspace},
 };
-import client::lighting::lighting::{EnvParams, baked_at, openness_of, shade_surface, add_sky, air};
+import client::lighting::lighting::{EnvParams, light_surface, openness_of};
 
 struct TeamParams {
     // Linear RGB team colour.
@@ -60,14 +60,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     pbr_input.N = n;
 
-    let p = in.world_position.xyz;
-    let baked = baked_at(env, bake_texture, bake_sampler, p);
-    pbr_input = shade_surface(pbr_input, env, baked, noise_texture, noise_sampler, openness_of(in.uv_b.x));
-
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
-    out.color = add_sky(out.color, pbr_input, env, sky_texture, sky_sampler);
-    out.color = air(out.color, env, baked, noise_texture, noise_sampler, p);
+    out.color = light_surface(
+        pbr_input, env, bake_texture, bake_sampler, noise_texture, noise_sampler, sky_texture, sky_sampler,
+        openness_of(in.uv_b.x),
+    );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

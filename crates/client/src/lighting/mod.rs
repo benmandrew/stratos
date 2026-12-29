@@ -8,13 +8,14 @@
 //!   ([`sky`]).
 //! - Models carry occlusion baked per vertex ([`occlusion`]), and stand on
 //!   soft dark patches ([`contact`]).
-//! - The camera draws in high dynamic range, with bloom and grading.
+//! - The camera draws in high dynamic range, with [`bloom`] and grading.
 //!
-//! A shader opts in by binding [`EnvMaps`] and calling `baked_at`,
-//! `shade_surface` and `air` from `lighting.wesl`; see `models/team.wesl`.
+//! A shader opts in by binding [`EnvMaps`] and calling `light_surface`
+//! from `lighting.wesl`; see `models/team.wesl`.
 //! `--without` turns effects off one by one: see [`Effect`].
 
 pub mod bake;
+pub mod bloom;
 pub mod contact;
 pub mod occlusion;
 pub mod sky;
@@ -23,10 +24,8 @@ use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::{
     CascadeShadowConfig, DirectionalLightShadowMap, GlobalAmbientLight, NotShadowCaster,
-    ShadowFilteringMethod,
 };
 use bevy::pbr::Material;
-use bevy::post_process::bloom::{Bloom, BloomCompositeMode};
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
@@ -151,7 +150,13 @@ impl EnvParams {
                 w.of(Effect::Contact, 0.55),
                 w.of(Effect::SoftParticles, 1.0),
             ),
-            sky: Vec4::new(w.of(Effect::Sky, sky::INTENSITY), 0.0, 0.0, 0.0),
+            sky: Vec4::new(
+                w.of(Effect::Sky, sky::INTENSITY),
+                // With the sky, what is left where none of it reaches.
+                if w.has(Effect::Sky) { 40.0 } else { 400.0 },
+                w.of(Effect::Shadows, 1.0),
+                0.0,
+            ),
         }
     }
 }
@@ -193,18 +198,9 @@ impl Plugin for LightingPlugin {
         app.insert_resource(maps)
             .init_resource::<CascadeDepths>()
             .insert_resource(DirectionalLightShadowMap { size: 2_048 })
-            // The sky lights the scene instead: this is what is left where
-            // no sky reaches.
-            .insert_resource(GlobalAmbientLight {
-                color: Color::WHITE,
-                brightness: if without.has(Effect::Sky) {
-                    40.0
-                } else {
-                    400.0
-                },
-                ..default()
-            })
-            .add_plugins(contact::ContactPlugin)
+            // `light_surface` adds the light that is not the sun's.
+            .insert_resource(GlobalAmbientLight::NONE)
+            .add_plugins((contact::ContactPlugin, bloom::BloomPlugin))
             .add_systems(Startup, spawn_sun)
             .add_systems(PostStartup, light_camera)
             .add_systems(
@@ -270,14 +266,12 @@ impl CascadeDepths {
     }
 }
 
-fn spawn_sun(mut commands: Commands) {
-    // Shadow maps stay on at every zoom, because Bevy applies the baked
-    // shadow only for a light that has them.
+fn spawn_sun(mut commands: Commands, maps: Res<EnvMaps>) {
     commands.spawn((
         DirectionalLight {
             color: Color::srgb(1.0, 0.95, 0.86),
             illuminance: 9_800.0,
-            shadow_maps_enabled: true,
+            shadow_maps_enabled: maps.shadows,
             ..default()
         },
         CascadeShadowConfig {
@@ -318,19 +312,9 @@ fn light_camera(
 ) {
     let w = options.without;
     let mut camera = commands.entity(*camera);
-    camera.insert((
-        Hdr,
-        Tonemapping::TonyMcMapface,
-        // One bilinear read. The default takes 9.
-        ShadowFilteringMethod::Hardware2x2,
-    ));
+    camera.insert((Hdr, Tonemapping::TonyMcMapface));
     if w.has(Effect::Bloom) {
-        camera.insert(Bloom {
-            intensity: 0.09,
-            low_frequency_boost: 0.5,
-            composite_mode: BloomCompositeMode::EnergyConserving,
-            ..Bloom::NATURAL
-        });
+        camera.insert(bloom::Bloom);
     }
     if w.has(Effect::Grading) {
         // Contrast in the shadows would sink the unexplored map in black.

@@ -16,9 +16,9 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{main_pass_post_lighting_processing},
 };
-import client::lighting::lighting::{EnvParams, baked_at, shade_surface, add_sky, air};
+import client::lighting::lighting::{EnvParams, light_surface};
 
 struct TerrainParams {
     // x: lowest height, y: height span, z: fine tile, w: coarse tile (m).
@@ -245,13 +245,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     pbr_input.N = normal;
 
-    let baked = baked_at(env, bake_texture, bake_sampler, p);
-    pbr_input = shade_surface(pbr_input, env, baked, noise_texture, noise_sampler, 1.0);
-
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(pbr_input);
-    out.color = add_sky(out.color, pbr_input, env, sky_texture, sky_sampler);
-    out.color = air(out.color, env, baked, noise_texture, noise_sampler, p);
+    out.color = light_surface(
+        pbr_input, env, bake_texture, bake_sampler, noise_texture, noise_sampler, sky_texture, sky_sampler,
+        1.0,
+    );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
