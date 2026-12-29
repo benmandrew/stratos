@@ -97,6 +97,7 @@ impl Plugin for UiPlugin {
                     update_selection_panel,
                     (rebuild_command_panel, update_command_panel).chain(),
                     draw_ghost,
+                    faction_panel::draw_rail,
                 )
                     .in_set(crate::link::UsesGame),
             );
@@ -860,6 +861,7 @@ pub fn unit_stat_lines(t: UnitTypeId) -> String {
             ),
         };
     }
+    s.push_str(faction_panel::unit_note(t).unwrap_or_default());
     s
 }
 
@@ -875,6 +877,7 @@ pub fn structure_stats(t: StructureTypeId) -> String {
             "\nbuild time {:.0} s for one T1 engineer\nsite health {:.0}",
             d.work, d.health
         );
+        s.push_str(faction_panel::structure_note(t).unwrap_or_default());
         return s;
     }
     let mut s = format!("{} (T{})", capitalised(d.name), d.tier);
@@ -920,6 +923,7 @@ pub fn structure_stats(t: StructureTypeId) -> String {
     if let Some(next) = d.upgrade_to {
         let _ = write!(s, "\nupgrades to {}", next.def().name);
     }
+    s.push_str(faction_panel::structure_note(t).unwrap_or_default());
     s
 }
 
@@ -1174,6 +1178,7 @@ fn place_structure(
 
 /// Shows the ghost over the footprint the structure would take, green if
 /// the site is valid for the controlling player and red if not.
+#[allow(clippy::too_many_arguments)]
 fn draw_ghost(
     placing: Res<Placing>,
     game: Res<Game>,
@@ -1188,6 +1193,7 @@ fn draw_ghost(
         ),
         With<Ghost>,
     >,
+    mut route: Local<faction_panel::Route>,
     mut gizmos: Gizmos<crate::link::HeldGizmos>,
 ) {
     let (mut transform, mut visibility, mut material) = ghost.into_inner();
@@ -1231,6 +1237,9 @@ fn draw_ghost(
         Color::srgb(1.0, 0.35, 0.3)
     };
     let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    if site.is_some() {
+        faction_panel::draw_route(&mut route, &game.sim, player, stype, centre, &mut gizmos);
+    }
     gizmos.rect(
         Isometry3d::new(Vec3::new(centre.x, top - def.height + 0.5, -centre.y), flat),
         Vec2::new(size.x, size.y),
@@ -1448,6 +1457,11 @@ fn update_selection_panel(
             && let Some(k) = counts.iter().position(|&n| n > 0)
         {
             s.push_str(&unit_stat_lines(UnitTypeId(k as u8)));
+            let i = rows[0];
+            let (owner, h) = (units.owners()[i], units.handle_at(i));
+            if let Some(l) = faction_panel::gun_label(&game.sim, owner, h) {
+                let _ = write!(s, "\n{l}");
+            }
         }
         return;
     }
@@ -1468,6 +1482,10 @@ fn update_selection_panel(
         let _ = writeln!(s, "under construction: {:.0}%", build * 100.0);
     } else if def.assembles.is_some() {
         s.push_str("finished: waits for a free unit slot\n");
+    }
+    let (owner, handle) = (structures.owners()[j], structures.handle_at(j));
+    if let Some(l) = faction_panel::link_label(&game.sim, owner, handle) {
+        let _ = writeln!(s, "{l}");
     }
     if let Some(u) = structures.upgrades()[j] {
         let _ = writeln!(s, "upgrading: {:.0}%", u * 100.0);
@@ -1828,6 +1846,8 @@ fn update_command_panel(
                         (None, None) if !s.is_complete(j) => write!(t, "{sep}T{tier}: being built"),
                         (None, None) => write!(t, "{sep}T{tier}: idle"),
                     };
+                    let owner = s.owners()[j];
+                    t.push_str(&faction_panel::line_label(&game.sim, owner, s.handle_at(j)));
                 }
                 if members.len() > 8 {
                     let _ = write!(t, "   and {} more", members.len() - 8);

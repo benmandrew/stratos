@@ -539,6 +539,7 @@ fn order_units(
         Under::Ground
     };
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let march = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let mode = if ctrl {
         Some(Mode::AttackMove)
     } else {
@@ -698,7 +699,7 @@ fn order_units(
         if movers.is_empty() {
             continue;
         }
-        let ground_order = |units| ground_order(units, point, mode, shift, facing);
+        let ground_order = |units| ground_order(units, point, mode, shift, facing, march);
         let kind = match (mode, under) {
             (Some(Mode::AttackMove | Mode::Patrol), _) => ground_order(movers),
             // An own unit or structure is guarded, though not by itself
@@ -753,13 +754,15 @@ fn order_units(
 }
 
 /// A ground order: a plain move or attack-move, or a waypoint when it
-/// patrols, is queued or has a facing.
+/// patrols, is queued or has a facing. With `march`, units walk all the
+/// way, where Lattice's would else ride its rail.
 fn ground_order(
     units: Vec<sim::UnitHandle>,
     target: sim::Vec2,
     mode: Option<Mode>,
     queue: bool,
     facing: Option<f32>,
+    march: bool,
 ) -> CommandKind {
     let kind = match mode {
         Some(Mode::AttackMove) => WaypointKind::AttackMove,
@@ -767,6 +770,13 @@ fn ground_order(
         _ => WaypointKind::Move,
     };
     match kind {
+        _ if march => CommandKind::March {
+            units,
+            target,
+            kind,
+            queue,
+            facing,
+        },
         WaypointKind::Move if !queue && facing.is_none() => CommandKind::Move { units, target },
         WaypointKind::AttackMove if !queue && facing.is_none() => {
             CommandKind::AttackMove { units, target }

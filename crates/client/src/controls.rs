@@ -17,6 +17,8 @@
 //!   the last alert. Alt with a digit goes to a camera bookmark, and Ctrl
 //!   and Alt with a digit sets one.
 //! - B steps the power grid of a Bastion player; see `faction_panel.rs`.
+//! - Alt with a right-click orders a march, without Lattice's rail; see
+//!   `select.rs`.
 //! - `?` shows or hides the key help.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -73,6 +75,7 @@ Orders     right-click: move, attack, guard your own, reclaim, repair, or a rall
            H stop units, or halt structures' upgrades and units in production
            Delete or Backspace cancel unfinished sites
            B power grid: balanced, factories, shields, guns (Bastion)
+           Alt+right-click march: go on foot, not by rail (Lattice)
 Game       Space pause   +/- speed   . one tick while paused   F6 save   F9 load
            F1-F3 debug overlays   F4 debug HUD: off, summary, detail   F5 coverage
            V viewpoint (spectator)
