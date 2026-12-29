@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use crate::bastion::PowerGrid;
 use crate::commands::Command;
 use crate::defeat::MatchState;
 use crate::economy::PlayerEconomy;
@@ -273,6 +274,11 @@ impl<'a> PlayerView<'a> {
     /// The player's own economy.
     pub fn economy(&self) -> Option<&'a PlayerEconomy> {
         self.sim.economy().player(self.player)
+    }
+
+    /// The player's own power grid, if it is Bastion.
+    pub fn power_grid(&self) -> Option<&'a PowerGrid> {
+        self.sim.power_grid(self.player)
     }
 
     /// The match seed, which every player knows: it generated the map.

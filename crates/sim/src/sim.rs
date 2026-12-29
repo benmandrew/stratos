@@ -765,6 +765,7 @@ impl Sim {
             CommandKind::SendToFerry { units, transport } => {
                 self.order_to_ferry(player, units, *transport)
             }
+            CommandKind::SetGridFocus { focus } => self.set_grid_focus(player, *focus),
             CommandKind::DebugStructure {
                 structure_type,
                 pos,
@@ -2315,7 +2316,8 @@ impl Sim {
                 self.stats
             ));
         }
-        // Each weapon has at most lifetime / reload shots in flight, and a
+        // Each weapon has at most lifetime / reload shots in flight, with a
+        // structure's reload at its shortest under a power grid, and a
         // unit's shots outlive it by at most that lifetime.
         let per_unit = UNIT_TYPES
             .iter()
@@ -2332,7 +2334,13 @@ impl Sim {
             .map(|t| {
                 t.weapons
                     .iter()
-                    .map(|w| u64::from(lifetime_ticks(w).div_ceil(w.reload_ticks()) + 1))
+                    .map(|w| {
+                        u64::from(
+                            lifetime_ticks(w)
+                                .div_ceil(crate::bastion::fastest_reload(w.reload_ticks()))
+                                + 1,
+                        )
+                    })
                     .sum::<u64>()
             })
             .max()

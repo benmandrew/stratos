@@ -43,6 +43,7 @@ pub mod units;
 pub mod view;
 pub mod wrecks;
 
+pub use bastion::{FACTORY_BONUS, GUN_BONUS, GridFocus, PowerGrid, SHIELD_BONUS, SHIELD_ENERGY};
 pub use codec::DecodeError;
 pub use combat::{Beam, Impact};
 pub use commands::{Command, CommandKind, CommandLog, LateCommand};

@@ -168,6 +168,7 @@ fn command_units(c: &CommandKind) -> &[UnitHandle] {
         | CommandKind::SetRally { .. }
         | CommandKind::Upgrade { .. }
         | CommandKind::Cancel { .. }
+        | CommandKind::SetGridFocus { .. }
         | CommandKind::DebugStructure { .. }
         | CommandKind::DebugSpawn { .. }
         | CommandKind::DebugPlaceStructure { .. }

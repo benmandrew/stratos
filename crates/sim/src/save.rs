@@ -66,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 9;
+pub const SAVE_VERSION: u32 = 10;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -1314,6 +1314,7 @@ persist_enum!(CommandKind {
     27 => Unload { transports: a, pos: b, queue: c },
     28 => Ferry { transports: a, pickup: b, dropoff: c },
     29 => SendToFerry { units: a, transport: b },
+    31 => SetGridFocus { focus: a },
 });
 persist_struct!(Command {
     tick,
@@ -2147,6 +2148,9 @@ mod tests {
             CommandKind::SendToFerry {
                 units: u.clone(),
                 transport: u[0],
+            },
+            CommandKind::SetGridFocus {
+                focus: crate::bastion::GridFocus::Guns,
             },
             CommandKind::DebugRemoveStructure { structures: s },
         ];

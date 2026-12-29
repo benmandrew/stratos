@@ -30,6 +30,8 @@
 //! 6. Progress at that efficiency: sites gain progress and health,
 //!    repairs restore health, factories finish units (queued as spawns for
 //!    phase 6) and upgrades finish (the structure becomes the next type).
+//!    Then Bastion's power grid spends what income is left over from full
+//!    stores: see [`bastion`](crate::bastion).
 //! 7. Shields: bubbles regenerate, count down their recharge, or drop
 //!    for want of upkeep.
 
@@ -470,6 +472,9 @@ impl Sim {
             }
         }
         let mut eff = [1.0f32; MAX_PLAYERS];
+        // Income that neither the consumers nor the full stores took.
+        let mut mass_over = [0.0f32; MAX_PLAYERS];
+        let mut energy_over = [0.0f32; MAX_PLAYERS];
         for p in 0..n_players {
             let pe = &mut self.economy.players[p];
             let have_m = pe.mass + mass_in[p] * dt;
@@ -498,6 +503,12 @@ impl Sim {
             eff[p] = e;
             let spent_m = mass_want[p] * e;
             let spent_e = energy_want[p] * e;
+            mass_over[p] = (have_m - spent_m - mass_cap[p])
+                .min(mass_in[p] * dt - spent_m)
+                .max(0.0);
+            energy_over[p] = (have_e - spent_e - energy_cap[p])
+                .min(energy_in[p] * dt - paid - spent_e)
+                .max(0.0);
             pe.mass_capacity = mass_cap[p];
             pe.energy_capacity = energy_cap[p];
             pe.mass = (have_m - spent_m).clamp(0.0, mass_cap[p]);
@@ -559,6 +570,8 @@ impl Sim {
                 }
             }
         }
+        self.run_power_grid(&mass_over, &energy_over);
+
         // Finished units count toward the cap from here on. The sites of
         // tier 4 units have the first claim on a free place, as factories
         // would otherwise take every one: a finished site stands until its

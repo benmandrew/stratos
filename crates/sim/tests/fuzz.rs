@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use sim::{
-    Command, CommandKind, Heightmap, MapInfo, SaveInfo, Sim, StructureHandle, StructureTypeId,
-    Target, UnitHandle, UnitTypeId, Vec2, WaypointKind, WreckHandle,
+    Command, CommandKind, GridFocus, Heightmap, MapInfo, SaveInfo, Sim, StructureHandle,
+    StructureTypeId, Target, UnitHandle, UnitTypeId, Vec2, WaypointKind, WreckHandle,
 };
 
 const TICKS: u32 = 160;
@@ -131,6 +131,7 @@ fn economy_kind() -> impl Strategy<Value = CommandKind> {
         1 => (structures(), point())
             .prop_map(|(structures, pos)| CommandKind::SetRally { structures, pos }),
         2 => structures().prop_map(|structures| CommandKind::Upgrade { structures }),
+        1 => (0usize..4).prop_map(|k| CommandKind::SetGridFocus { focus: GridFocus::ALL[k] }),
         1 => structures().prop_map(|structures| CommandKind::Cancel { structures }),
         3 => (structure_type(), point()).prop_map(|(structure_type, pos)| {
             CommandKind::DebugStructure {

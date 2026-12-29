@@ -6,6 +6,7 @@
 //! a dead unit, another player's unit or a non-finite point is ignored, in
 //! whole or in part, and never panics.
 
+use crate::bastion::GridFocus;
 use crate::groups::WaypointKind;
 use crate::math::Vec2;
 use crate::structure_types::StructureTypeId;
@@ -230,6 +231,9 @@ pub enum CommandKind {
         units: Vec<UnitHandle>,
         transport: UnitHandle,
     },
+    /// Set where the player's power grid sends surplus energy, from this
+    /// tick on. Ignored if the player is not Bastion.
+    SetGridFocus { focus: GridFocus },
     /// Debug: place a finished structure of a type for the player, centred
     /// on `pos`, with the same checks as [`Build`](Self::Build) but no
     /// engineer, cost or tier.
