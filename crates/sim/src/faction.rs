@@ -55,21 +55,9 @@ impl Faction {
         list.get(p).or(list.last()).copied().unwrap_or_default()
     }
 
-    /// The faction whose types, and whose AI strategy, this one uses. A
-    /// temporary fallback: a faction without a roster of its own plays
-    /// with Bastion's. Once a faction's tables and strategy are in place,
-    /// give it an arm of its own here.
-    pub fn roster_or_fallback(self) -> Self {
-        match self {
-            Self::Bastion => Self::Bastion,
-            Self::Brood => Self::Brood,
-            Self::Lattice => Self::Lattice,
-        }
-    }
-
     /// Whether a type that belongs to `owner` is open to this faction.
     fn may_use(self, owner: Option<Self>) -> bool {
-        owner.is_none_or(|f| f == self.roster_or_fallback())
+        owner.is_none_or(|f| f == self)
     }
 
     /// Whether the unit type is this faction's, or shared by all.
@@ -238,9 +226,8 @@ mod tests {
     #[test]
     fn another_factions_types_are_closed() {
         for f in Faction::ALL {
-            let roster = f.roster_or_fallback();
             for owner in Faction::ALL {
-                assert_eq!(f.may_use(Some(owner)), owner == roster);
+                assert_eq!(f.may_use(Some(owner)), owner == f);
             }
             assert!(f.may_use(None));
             assert!(!f.has_unit(UnitTypeId(255)) && !f.has_structure(StructureTypeId(255)));

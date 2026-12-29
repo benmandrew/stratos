@@ -66,7 +66,7 @@ pub fn think(s: &Snapshot) -> Vec<CommandKind> {
     let Some(mut b) = Brain::new(s) else {
         return Vec::new();
     };
-    match s.factions.get(s.player).roster_or_fallback() {
+    match s.factions.get(s.player) {
         Faction::Bastion => bastion::plan(&mut b),
         Faction::Brood => brood::plan(&mut b),
         Faction::Lattice => lattice::plan(&mut b),

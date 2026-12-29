@@ -58,7 +58,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Sent to guns, surplus shortens the reload of turrets and long-range artillery by up to a third. It costs 1 energy per extra point of damage: 133 energy/s for a long-range gun and 50 for a T2 point defence.
 - The share of the full bonus is the surplus divided by the demand of everything in focus that can use it in that tick: factories with a unit in production, damaged shields, and guns that are reloading.
 - Balanced gives each of the three a third of the surplus. What one cannot use does not go to the others, so a focus gets more from a small surplus.
-- A match starts balanced. Only Bastion players have a grid; a faction that borrows Bastion's types does not.
+- A match starts balanced. Only Bastion players have a grid.
 - The AI sets the focus to shields when one falls below half its health, until all are above 90%. Otherwise it picks guns when an armed enemy is within 50 m of a turret's range, until none is within 250 m of it. Otherwise it picks factories, unless mass is short and a long-range gun has a known structure in range; then it picks guns.
 
 ### Provisional rules: siege walker
