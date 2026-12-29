@@ -1,4 +1,4 @@
-//! The decision function: one AI personality, in two layers.
+//! The decision function: one strategy per faction, over shared layers.
 //!
 //! [`think`] reads one [`Snapshot`] and returns commands. It keeps no
 //! state between calls: what it has already ordered it reads back from the
@@ -6,6 +6,10 @@
 //! log. Every random choice comes from the counter-based generator, keyed
 //! by the match seed, the snapshot tick and an AI stream. So the result is
 //! a pure function of the snapshot.
+//!
+//! Each faction's strategy is the `plan` function of a module of its own:
+//! [`bastion`], [`brood`] and [`lattice`]. Bastion's runs the two layers
+//! below; the others may use them, or parts of them, or their own.
 //!
 //! - The strategic layer ([`economy`]) runs the base: extractors, power
 //!   ahead of demand, storage, factories in one group per kind, engineers,
@@ -23,7 +27,10 @@
 //!   of known anti-air, and carry engineers to far deposits.
 
 mod army;
+mod bastion;
+mod brood;
 mod economy;
+mod lattice;
 mod scout;
 mod transport;
 
@@ -31,8 +38,8 @@ use std::collections::BTreeMap;
 
 use sim::rng::{rand_u64, unit_f32};
 use sim::{
-    CommandKind, Footprint, Job, OwnStructureInfo, OwnUnitInfo, StructureTypeId as S, UnitHandle,
-    Vec2,
+    CommandKind, Faction, Footprint, Job, OwnStructureInfo, OwnUnitInfo, StructureTypeId as S,
+    UnitHandle, Vec2,
 };
 
 use crate::snapshot::Snapshot;
@@ -59,8 +66,11 @@ pub fn think(s: &Snapshot) -> Vec<CommandKind> {
     let Some(mut b) = Brain::new(s) else {
         return Vec::new();
     };
-    b.economy();
-    b.army();
+    match s.factions.get(s.player).roster_or_fallback() {
+        Faction::Bastion => bastion::plan(&mut b),
+        Faction::Brood => brood::plan(&mut b),
+        Faction::Lattice => lattice::plan(&mut b),
+    }
     b.out
 }
 

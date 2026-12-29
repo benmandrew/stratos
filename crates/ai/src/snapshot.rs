@@ -8,9 +8,9 @@
 use std::sync::Arc;
 
 use sim::{
-    Blip, Command, FactoryGroup, Footprint, Ghost, Heightmap, MapInfo, MatchState, NavGrid,
-    OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, StructureInfo, StructureTypeId,
-    UnitInfo, Vec2, WreckInfo, site_footprint,
+    Blip, Command, Factions, FactoryGroup, Footprint, Ghost, Heightmap, MapInfo, MatchState,
+    NavGrid, OwnStructureInfo, OwnUnitInfo, PlayerEconomy, PlayerView, StructureInfo,
+    StructureTypeId, UnitInfo, Vec2, WreckInfo, site_footprint,
 };
 
 /// Public data fixed for the match: the heightmap, start positions and
@@ -104,6 +104,8 @@ pub struct Snapshot {
     pub pending: Vec<Command>,
     /// Every player's standing, which all players know.
     pub match_state: MatchState,
+    /// Every player's faction, which all players know.
+    pub factions: Factions,
     pub map: Arc<MapData>,
 }
 
@@ -134,6 +136,7 @@ impl Snapshot {
             wrecks: view.wrecks().collect(),
             pending: view.pending_commands().cloned().collect(),
             match_state: view.match_state().clone(),
+            factions: *view.factions(),
             map,
         }
     }

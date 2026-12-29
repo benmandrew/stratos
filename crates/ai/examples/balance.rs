@@ -1,8 +1,8 @@
 //! Balance measurements without a window: many AI matches in parallel.
 //!
 //! `cargo run --release -p ai --example balance -- sweep [--seeds LIST]
-//! [--km K] [--minutes M] [--difficulty LIST] [--jobs N] [--no-stop]
-//! [--forecast] [--out DIR]`
+//! [--km K] [--minutes M] [--difficulty LIST] [--factions LIST] [--jobs N]
+//! [--no-stop] [--forecast] [--out DIR]`
 //!
 //! - `--seeds LIST`: seeds to run, as numbers and inclusive ranges,
 //!   comma-separated, such as `1-12` or `10,14,24-26` (default 1-12).
@@ -11,6 +11,10 @@
 //! - `--difficulty LIST`: one of easy, normal or hard per player,
 //!   comma-separated; its length sets the player count (default
 //!   normal,normal).
+//! - `--factions LIST`: one of bastion, brood or lattice per player,
+//!   comma-separated; the last repeats (default bastion). The sweep ends
+//!   with the wins of each faction. A faction may do better from one
+//!   start than the other, so run a mixed pairing both ways round.
 //! - `--jobs N`: matches at once, each on one thread (default: the
 //!   available cores).
 //! - `--no-stop`: run stalled matches on to their last minute. By
@@ -39,12 +43,15 @@ use std::time::{Duration, Instant};
 
 use ai::balance::{MINUTE, MatchSpec, Outcome, Stop, play_out};
 use ai::{AiPlayer, Difficulty};
+use sim::Faction;
 
 struct Sweep {
     seeds: Vec<u64>,
     km: u32,
     minutes: u32,
     difficulty: Vec<Difficulty>,
+    /// Each player's faction, one per player once parsed.
+    factions: Vec<Faction>,
     jobs: usize,
     stop: bool,
     forecast: bool,
@@ -57,6 +64,7 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
         km: 10,
         minutes: 120,
         difficulty: vec![Difficulty::Normal; 2],
+        factions: Vec::new(),
         jobs: std::thread::available_parallelism().map_or(4, |n| n.get()),
         stop: true,
         forecast: false,
@@ -83,6 +91,11 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
                     .map(|d| Difficulty::parse(d).ok_or(format!("bad difficulty {d}")))
                     .collect::<Result<_, _>>()?;
             }
+            "--factions" => {
+                let list = v()?;
+                a.factions =
+                    Faction::parse_list(&list).ok_or_else(|| format!("bad factions {list}"))?;
+            }
             "--no-stop" => a.stop = false,
             "--forecast" => a.forecast = true,
             "--out" => a.out = Some(v()?.into()),
@@ -95,6 +108,12 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
     if a.seeds.is_empty() {
         return Err("no seeds".into());
     }
+    if a.factions.len() > a.difficulty.len() {
+        return Err("more factions than players".into());
+    }
+    a.factions = (0..a.difficulty.len())
+        .map(|p| Faction::of_list(&a.factions, p))
+        .collect();
     Ok(a)
 }
 
@@ -121,7 +140,12 @@ fn sweep(a: &Sweep) {
             difficulty,
         })
         .collect();
-    let names: Vec<_> = a.difficulty.iter().map(|d| d.name()).collect();
+    let names: Vec<_> = a
+        .difficulty
+        .iter()
+        .zip(&a.factions)
+        .map(|(d, f)| format!("{} {}", d.name(), f.name()))
+        .collect();
     println!(
         "{} on a {} km map, {} seeds, up to {} minutes, {} at once",
         names.join(" against "),
@@ -149,6 +173,7 @@ fn sweep(a: &Sweep) {
                         seed,
                         km: a.km,
                         ais: ais.clone(),
+                        factions: a.factions.clone(),
                         minutes: a.minutes,
                         stop_stalls: a.stop,
                         forecast: a.forecast,
@@ -188,8 +213,37 @@ fn sweep(a: &Sweep) {
         a.minutes,
         start.elapsed()
     );
+    print_wins(&a.factions, &done);
     if let Some(dir) = &a.out {
-        write_csv(dir, &done).unwrap_or_else(|e| eprintln!("{}: {e}", dir.display()));
+        write_csv(dir, &a.factions, &done).unwrap_or_else(|e| eprintln!("{}: {e}", dir.display()));
+    }
+}
+
+/// Prints each faction's wins: matches won and, with `--forecast`,
+/// matches it is forecast to win, of those with a winner.
+fn print_wins(factions: &[Faction], done: &[(u64, Outcome, Duration)]) {
+    let of = |p: u8| factions[usize::from(p)];
+    for f in Faction::ALL.into_iter().filter(|f| factions.contains(f)) {
+        let (mut won, mut decided, mut leads, mut collapsed) = (0, 0, 0, 0);
+        for (_, o, _) in done {
+            match o.stop {
+                Stop::Result {
+                    winner: Some(w), ..
+                } => {
+                    decided += 1;
+                    won += usize::from(of(w) == f);
+                }
+                Stop::Collapsed { leader, .. } => {
+                    collapsed += 1;
+                    leads += usize::from(of(leader) == f);
+                }
+                _ => {}
+            }
+        }
+        println!(
+            "wins {}: {won} of {decided} decided, {leads} of {collapsed} forecast",
+            f.name()
+        );
     }
 }
 
@@ -212,7 +266,13 @@ fn describe(stop: &Stop) -> String {
     }
 }
 
-fn write_csv(dir: &std::path::Path, done: &[(u64, Outcome, Duration)]) -> std::io::Result<()> {
+fn write_csv(
+    dir: &std::path::Path,
+    factions: &[Faction],
+    done: &[(u64, Outcome, Duration)],
+) -> std::io::Result<()> {
+    let names: Vec<_> = factions.iter().map(|f| f.name()).collect();
+    let names = names.join(" ");
     std::fs::create_dir_all(dir)?;
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("series.csv"))?);
     writeln!(
@@ -239,7 +299,7 @@ fn write_csv(dir: &std::path::Path, done: &[(u64, Outcome, Duration)]) -> std::i
         }
     }
     let mut f = std::io::BufWriter::new(std::fs::File::create(dir.join("results.csv"))?);
-    writeln!(f, "seed,stop,winner,tick,wall_s")?;
+    writeln!(f, "seed,stop,winner,tick,wall_s,factions")?;
     for (seed, o, wall) in done {
         let (kind, winner, tick) = match o.stop {
             Stop::Result { winner, tick } => ("result", winner.map(i32::from).unwrap_or(-1), tick),
@@ -247,7 +307,11 @@ fn write_csv(dir: &std::path::Path, done: &[(u64, Outcome, Duration)]) -> std::i
             Stop::Collapsed { tick, leader } => ("collapsed", i32::from(leader), tick),
             Stop::Time => ("time", -1, o.samples.last().map_or(0, |s| s.tick)),
         };
-        writeln!(f, "{seed},{kind},{winner},{tick},{:.1}", wall.as_secs_f32())?;
+        writeln!(
+            f,
+            "{seed},{kind},{winner},{tick},{:.1},{names}",
+            wall.as_secs_f32()
+        )?;
     }
     Ok(())
 }

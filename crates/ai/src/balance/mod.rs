@@ -11,7 +11,7 @@ pub mod scenario;
 
 use std::sync::Arc;
 
-use sim::{EntityId, MapSpec, Sim, generate_skirmish_map};
+use sim::{EntityId, Faction, MapSpec, Sim, generate_skirmish_map};
 
 use crate::{AiDriver, AiPlayer, Threads};
 
@@ -189,6 +189,9 @@ pub struct MatchSpec {
     pub seed: u64,
     pub km: u32,
     pub ais: Vec<AiPlayer>,
+    /// Each player's faction, in order; the last repeats, and an empty
+    /// list is all Bastion.
+    pub factions: Vec<Faction>,
     /// The last game minute to run.
     pub minutes: u32,
     /// Stop once [`stalled`] holds: the match will not end in time.
@@ -255,6 +258,7 @@ pub fn skirmish(
 pub fn play_out(spec: &MatchSpec) -> Outcome {
     let players = spec.ais.len();
     let (mut sim, mut driver) = skirmish(spec.seed, spec.km, players, &spec.ais, Threads::Inline);
+    sim.set_factions(players, &spec.factions);
     let mut tracker = Tracker::new(&sim);
     let end = spec.minutes * MINUTE;
     let stop = loop {

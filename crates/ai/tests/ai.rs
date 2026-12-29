@@ -14,7 +14,7 @@ use std::sync::Arc;
 use ai::{AiDriver, AiPlayer, Difficulty, MapData, Snapshot, Threads};
 use proptest::prelude::*;
 use sim::{
-    Command, CommandKind, Controller, MapSpec, Playback, Recorder, Replay, SaveInfo, Sim,
+    Command, CommandKind, Controller, Faction, MapSpec, Playback, Recorder, Replay, SaveInfo, Sim,
     StructureHandle, StructureKind, StructureTypeId, Target, UnitHandle, UnitTypeId, Vec2,
     WreckHandle, generate_skirmish_map,
 };
@@ -45,6 +45,28 @@ fn new_match(
         .collect();
     let driver = AiDriver::new(&mut sim, &ais, threads);
     (sim, driver)
+}
+
+/// Every faction can open a match with the others, and builds only its
+/// own types.
+#[test]
+fn every_faction_opens_a_match() {
+    let ais = [0, 1, 2].map(|p| (p, Difficulty::Hard));
+    let (mut sim, mut driver) = new_match(4, 10, 3, &ais, Threads::Inline);
+    sim.set_factions(3, &Faction::ALL);
+    play(&mut sim, &mut driver, 4 * MINUTE, |_| {});
+    for p in 0..3 {
+        let f = sim.faction(p);
+        assert_eq!(f, Faction::ALL[usize::from(p)]);
+        let s = sim.structures();
+        let own: Vec<_> = (0..s.len()).filter(|&j| s.owners()[j] == p).collect();
+        assert!(own.len() >= 5, "{f:?} built {} structures", own.len());
+        assert!(own.iter().all(|&j| f.has_structure(s.types()[j])), "{f:?}");
+        let u = sim.units();
+        let own: Vec<_> = (0..u.len()).filter(|&i| u.owners()[i] == p).collect();
+        assert!(own.len() >= 5, "{f:?} has {} units", own.len());
+        assert!(own.iter().all(|&i| f.has_unit(u.types()[i])), "{f:?}");
+    }
 }
 
 /// Runs the match until it has a result or reaches `end`. `each` runs
@@ -620,6 +642,7 @@ fn hard_beats_easy_on_most_seeds() {
                         seed,
                         km: 10,
                         ais: ais.to_vec(),
+                        factions: Vec::new(),
                         minutes: 90,
                         stop_stalls: true,
                         forecast: false,

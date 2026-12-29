@@ -1,8 +1,8 @@
 //! An AI-only match without a window, for tuning and benchmarking.
 //!
 //! `cargo run --release -p ai --example ai_match -- [--players N] [--km K]
-//! [--minutes M] [--difficulty LIST] [--passive LIST] [--seed S]
-//! [--report SECS] [--inline] [--record PATH]`
+//! [--minutes M] [--difficulty LIST] [--factions LIST] [--passive LIST]
+//! [--seed S] [--report SECS] [--inline] [--record PATH]`
 //!
 //! - `--players N`: AI players, 2 to 8 (default 2).
 //! - `--km K`: map size, 10, 20 or 40 km (default 10 for 2 players, else
@@ -11,6 +11,8 @@
 //!   stops early once it has a result.
 //! - `--difficulty LIST`: comma-separated easy, normal or hard per player;
 //!   the last repeats (default normal).
+//! - `--factions LIST`: comma-separated bastion, brood or lattice per
+//!   player; the last repeats (default bastion).
 //! - `--passive LIST`: comma-separated player numbers (from 1) that get no
 //!   AI and issue no commands.
 //! - `--report SECS`: game seconds between reports (default 120).
@@ -23,6 +25,8 @@
 //! of ticks in which mass or energy ran short (the store was empty and
 //! held consumers back) or sat full, in the first 30 game minutes and in
 //! the whole match, and the share of time its engineers stood idle.
+//! The last lines, such as `mechanic p1 bastion: 0`, count how often each
+//! player used its faction's own mechanic.
 //!
 //! For tuning, `AI_DEBUG=1` adds losses, each commander's health and
 //! each player's transports, lost transports and units carried to the
@@ -37,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use ai::{AiDriver, AiPlayer, Difficulty, Threads};
 use sim::{
-    Controller, Layer, MapSpec, Recorder, SaveInfo, Sim, StructureKind, TICK_RATE_HZ,
+    Controller, Faction, Layer, MapSpec, Recorder, SaveInfo, Sim, StructureKind, TICK_RATE_HZ,
     generate_skirmish_map,
 };
 
@@ -46,6 +50,7 @@ struct Args {
     km: u32,
     minutes: u32,
     difficulty: Vec<Difficulty>,
+    factions: Vec<Faction>,
     passive: Vec<u8>,
     seed: u64,
     report: u32,
@@ -59,6 +64,7 @@ fn parse() -> Result<Args, String> {
         km: 0,
         minutes: 60,
         difficulty: vec![Difficulty::Normal],
+        factions: Vec::new(),
         passive: Vec::new(),
         seed: 0x5EED_0008,
         report: 120,
@@ -80,6 +86,11 @@ fn parse() -> Result<Args, String> {
                     .map(|d| Difficulty::parse(d).ok_or(format!("bad difficulty {d}")))
                     .collect::<Result<_, _>>()?;
             }
+            "--factions" => {
+                let list = v()?;
+                a.factions =
+                    Faction::parse_list(&list).ok_or_else(|| format!("bad factions {list}"))?;
+            }
             "--passive" => {
                 a.passive = v()?
                     .split(',')
@@ -90,6 +101,9 @@ fn parse() -> Result<Args, String> {
             "--record" => a.record = Some(v()?.into()),
             _ => return Err(format!("unknown argument {k}")),
         }
+    }
+    if a.factions.len() > a.players {
+        return Err("more factions than players".into());
     }
     if a.km == 0 {
         a.km = if a.players > 2 { 20 } else { 10 };
@@ -111,6 +125,7 @@ fn main() {
         samples,
         players: args.players as u8,
     });
+    sim.set_factions(args.players, &args.factions);
     let players: Vec<AiPlayer> = (0..args.players as u8)
         .filter(|p| !args.passive.contains(p))
         .map(|p| AiPlayer {
@@ -369,6 +384,14 @@ fn main() {
             sim.state_hash()
         ),
         None => println!("result: none, state hash {:016x}", sim.state_hash()),
+    }
+    for p in 0..args.players as u8 {
+        println!(
+            "mechanic p{} {}: {}",
+            p + 1,
+            sim.faction(p).name(),
+            sim.mechanic_uses(p)
+        );
     }
 }
 
