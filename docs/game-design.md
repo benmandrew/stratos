@@ -71,6 +71,7 @@ The user makes the game-design decisions recorded here.
 Design calls Claude made while the user was away, for review. Those on the factions are in [factions.md](factions.md), under "Provisional rules".
 
 - **No friendly fire.** Direct hits pass through friendly units, and area damage hits enemy units only, with one exception: a crashing aircraft's blast hurts units of every side (see Crash damage and Crash blast).
+- **Sniper.** Weakened from 600 m, 900 damage, a 6 s reload and 1,500 health to 450 m, 600 damage, 20 s and 1,000 health. At equal mass the old sniper beat light tanks, battle tanks and assault walkers without a loss, and it killed a third of the mass Lattice lost to Bastion. It keeps the longest direct-fire range of any factory-built unit, still beats assault walkers by more than 3 to 1, and loses to mixed armies.
 - **Wreck value.** A wreck holds 80% of the unit's mass cost.
 - **Orders.** *Move* fires at will while moving. *Attack-move* stops at weapon range to fight enemies met on the way, then continues. *Attack* targets one unit. *Stop* ends every order: queued waypoints, patrols, guarding and return fire.
 - **Queued waypoints.** Shift queues move, attack-move and patrol waypoints after the current ones, up to 32. A group waits at each waypoint until all its members arrive, or 5 s after the first one does, then goes on to the next together.
