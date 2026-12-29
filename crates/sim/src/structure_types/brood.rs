@@ -27,20 +27,20 @@ impl StructureTypeId {
 }
 
 const SPINE_GUN: Weapon = Weapon {
-    range: 150.0,
+    range: 265.0,
     reload: 0.8,
     damage: 26.0,
-    speed: 160.0,
-    spread: 0.02,
+    speed: 280.0,
+    spread: 0.011,
     ..weapon("spine gun", WeaponKind::Direct, Targets::LAND)
 };
 const HEAVY_SPINE_GUN: Weapon = Weapon {
-    range: 210.0,
+    range: 350.0,
     reload: 1.5,
     damage: 125.0,
     damage_radius: 3.0,
-    speed: 170.0,
-    spread: 0.015,
+    speed: 280.0,
+    spread: 0.009,
     ..weapon("heavy spine gun", WeaponKind::Direct, Targets::LAND)
 };
 const NEEDLE_BATTERY: Weapon = Weapon {
@@ -149,7 +149,7 @@ pub(super) const TYPES: &[StructureType] = &[
         energy: 1_200.0,
         work: 18.0,
         weapons: &[SPINE_GUN],
-        vision: 200.0,
+        vision: 305.0,
         upgrade_to: Some(StructureTypeId::SPINE_TURRET_T2),
         ..brood("T1 spine turret", StructureKind::Turret, 1)
     },
@@ -162,7 +162,7 @@ pub(super) const TYPES: &[StructureType] = &[
         upgrade_secs: 40.0,
         buildable: false,
         weapons: &[HEAVY_SPINE_GUN],
-        vision: 250.0,
+        vision: 390.0,
         ..brood("T2 spine turret", StructureKind::Turret, 2)
     },
     StructureType {

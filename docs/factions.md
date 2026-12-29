@@ -34,6 +34,16 @@ What Lattice's T3 extractor gives moves both of its pairings, over the same seed
 
 At 17 mass/s, 76 of the 84 undecided matches stopped under the stall rule, mostly at 90 minutes, and 8 ran to 120 minutes. The rest of this paragraph was measured at 18 mass/s, where 22 ran to 120 minutes. In 21 of those 22 Lattice had the larger army at the end, at least twice Bastion's, so more time would probably raise its share. In the stalled matches looked at in detail, from 50 to 90 minutes, the incomes are about equal, both armies grind in the middle of the map, neither commander is hit, and Bastion rebuilds to parity after Lattice's lead at 50 to 60 minutes. A railway gun in place there kills 8,000 to 19,000 mass in 5 minutes, but Bastion's long-range guns appear to wear them down where they stand. Building the guns with spare mass and rejoining stranded ones cut the undecided matches on seeds 1 to 32 from 50 of 64 to 41. Upgrading three times as many factories while the mass store is full did not help on seeds 1 to 12: 16 of 24 undecided against 13, and Lattice won 6 of the 8 that ended.
 
+The figures above predate the longer point defence. Its effect was measured on seeds 1 to 16, both ways round, on a 10 km map to 120 minutes, so 32 matches in each cell. Each cell has wins, losses, and undecided matches. Lattice's gun posts reach less far than the others' turrets because at 290 and 370 m they stopped Brood's early strike, which gives Brood its wins.
+
+| Point defence | Lattice against Bastion | Brood against Lattice | Bastion against Brood |
+|---|---|---|---|
+| Old ranges | 11–6–15 | 8–21–3 | 25–7–0 |
+| Long, gun posts at 290 and 370 m | 5–3–24 | 1–29–2 | 26–6–0 |
+| Long, gun posts at 220 and 300 m, chosen | 11–2–19 | 7–22–3 | not affected |
+
+The samples show the change between rows on the same seeds. They are too small to give the win shares themselves.
+
 ## Common rules
 
 - Each player has one faction for the whole match, chosen at the start. Every player can see every other player's faction.
@@ -130,7 +140,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - 16 units over three factory tiers, listed in [units.md](units.md): engineers, an outrider, tanks, field guns, anti-air carriers, a spotter plane, fighters, and a bomber. There are no missiles, gunships, or transports, and T2 adds no field gun or anti-air carrier of its own.
 - Units give the same combat value per mass as Bastion's of the same tier, in smaller and cheaper bodies: a tank costs a fifth to a third less mass and has less health.
-- Factories are about an eighth cheaper than Bastion's, and turrets a fifth cheaper and weaker. There are no shields and no long-range artillery structures.
+- Factories are about an eighth cheaper than Bastion's, and turrets a fifth cheaper, weaker, and shorter in range. There are no shields and no long-range artillery structures.
 
 ### Provisional rules: rail
 

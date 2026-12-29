@@ -64,6 +64,7 @@ The user makes the game-design decisions recorded here.
 - **Flight.** Aircraft fly with momentum, at about 2.5 times their old speeds. Scouts, fighters and bombers fly as fixed-wing aircraft, which keep moving and turn on a radius set by a sideways force: 4 g for scouts and fighters, 2 g for bombers. Gunships and transports hover: they accelerate and brake in any direction, and can stop. Aircraft bank into turns and leave engine trails.
 - **Not adopted.** Fire states and a minimap.
 - **Long-range artillery fire.** The long-range gun fires at 45°, so its shells climb to a quarter of the distance and drop onto their targets: 13 s of flight at 800 m and 49 s at 12 km. It picks the nearest enemy structure in range, armed or not, and a unit only when no structure is in range. Mobile artillery keeps its lower arc.
+- **Point defence range.** Point defence reaches much further than tanks do, in every faction.
 - **Artillery blasts.** An artillery shell's blast is wider than the spacing of a formation, so one shell hurts several massed units. Every enemy in the blast takes full damage, so shells hit less hard than a narrow blast would need to. Each blast shows a flash over the ground it covers, a ring of dust and a scorch that fades.
 
 ## Provisional
@@ -91,6 +92,7 @@ Design calls Claude made while the user was away, for review. Those on the facti
 - **Extractors upgrade.** Mass extractors upgrade in place from T1 to T3, and stop producing while upgrading.
 - **Repair.** Engineers repair units and structures, at a resource cost proportional to the health restored.
 - **Structures.** Mass extractor, energy generator (T1, T2, T3), mass storage, energy storage, land factory, air factory, point defence (T1, T2) and anti-air turret (T1, T2). Engineers build structures up to their own tier.
+- **Point defence ranges.** T1 and T2 point defence reach 300 and 380 m for Bastion, 265 and 350 m for Brood, and 220 and 300 m for Lattice, up from 170 and 230, 150 and 210, and 165 and 225 m. Every tank and the assault walker are outranged. Artillery, the sniper, and the siege walker still outrange T2, and Brood's spitter outranges T1 and both of Lattice's gun posts. Shells fly faster and spread less, so accuracy at full range is about as before. Costs, damage, and health are unchanged.
 - **Structure cap.** Structures do not count toward the 2,000-unit cap; each player may have up to 1,000 structures.
 - **Vision and radar.** Every unit and structure has a vision radius, most a little beyond their direct-fire range. Scouts and air scouts see far, and the land scout carries a small radar. T1, T2 and T3 radar structures give increasing radar range at an energy upkeep.
 - **Radar fire.** Artillery and missiles firing at radar-only targets use 3× their normal spread.

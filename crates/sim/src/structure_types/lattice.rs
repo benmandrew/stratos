@@ -45,20 +45,20 @@ impl StructureTypeId {
 }
 
 const LINE_TURRET_GUN: Weapon = Weapon {
-    range: 165.0,
+    range: 220.0,
     reload: 1.0,
     damage: 32.0,
-    speed: 140.0,
-    spread: 0.015,
+    speed: 190.0,
+    spread: 0.011,
     ..weapon("turret cannon", WeaponKind::Direct, Targets::LAND)
 };
 const HEAVY_TURRET_GUN: Weapon = Weapon {
-    range: 225.0,
+    range: 300.0,
     reload: 1.6,
     damage: 140.0,
     damage_radius: 3.0,
-    speed: 170.0,
-    spread: 0.012,
+    speed: 230.0,
+    spread: 0.009,
     ..weapon("heavy turret cannon", WeaponKind::Direct, Targets::LAND)
 };
 const AA_POST_GUN: Weapon = Weapon {
@@ -272,7 +272,7 @@ pub(super) const TYPES: &[StructureType] = &[
         energy: 1_300.0,
         work: 20.0,
         weapons: &[LINE_TURRET_GUN],
-        vision: 205.0,
+        vision: 260.0,
         ..structure("T1 gun post", StructureKind::Turret, 1)
     },
     StructureType {
@@ -283,7 +283,7 @@ pub(super) const TYPES: &[StructureType] = &[
         energy: 4_800.0,
         work: 65.0,
         weapons: &[HEAVY_TURRET_GUN],
-        vision: 265.0,
+        vision: 340.0,
         ..structure("T2 gun post", StructureKind::Turret, 2)
     },
     StructureType {

@@ -67,7 +67,7 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 | Energy storage | 120 | 1,200 | 15 | — | +8,000 energy capacity |
 | Land factory T1 / T2 / T3 | 240 / 900 / 2,600 | 2,400 / 9,000 / 26,000 | 60 / upgrade 90 / upgrade 180 | 4,000 / 9,000 / 20,000 | |
 | Air factory T1 / T2 / T3 | 260 / 1,000 / 2,800 | 2,600 / 10,000 / 28,000 | 60 / upgrade 90 / upgrade 180 | 3,500 / 8,000 / 18,000 | |
-| Point defence T1 / T2 | 160 / 600 | 1,600 / 6,000 | 25 / 80 | 2,500 / 7,000 | |
+| Point defence T1 / T2 | 160 / 600 | 1,600 / 6,000 | 25 / 80 | 2,500 / 7,000 | direct, 300 / 380 m, 45 / 200 (blast radius 3), 1.2 / 2 s |
 | Anti-air turret T1 / T2 | 120 / 450 | 1,200 / 4,500 | 20 / 60 | 1,500 / 4,500 | |
 | Shield generator (T3) | 1,800 | 18,000 | 300 | 3,000 | 200 m bubble, pool 12,000, regen 60/s, 20 s recharge at 50%, 150 energy/s upkeep |
 | Long-range artillery (T3) | 6,000 | 60,000 | 600 | 8,000 | ballistic, 800–12,000 m, 4,000 damage (blast radius 30), 15 s, fired at 45°, structures before units |
@@ -85,7 +85,7 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 
 Vision radius in metres. Units: T1 engineer 160, scout 450 (radar 700), light tank 180, light artillery 160, mobile anti-air 260, air scout 700, interceptor 300, light bomber 400. T2 engineer 180, main battle tank 220, missile launcher 200, flak 320, gunship 240, transport 240. T3 engineer 200, assault walker 260, heavy artillery 200, heavy anti-air 420, sniper 490, air-superiority fighter 400, strategic bomber 450, heavy gunship 280. Siege walker 420.
 
-Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100, factories 200, point defence 210 / 270, anti-air 300 / 480, siege walker site 200.
+Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100, factories 200, point defence 340 / 420, anti-air 300 / 480, siege walker site 200.
 
 | Radar | Health | Mass | Energy | Vision | Radar | Upkeep |
 |---|---|---|---|---|---|---|
@@ -124,11 +124,11 @@ Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70
 | Mass vat | 150 | 1,500 | 15 | 700 | +1,000 mass capacity |
 | Energy vat | 120 | 1,200 | 15 | 700 | +8,000 energy capacity |
 | Nest | 220 | 2,200 | 45 | 2,500 | builds T1 units; 0.4 mass/s if no older nest is within 150 m |
-| Spine turret T1 / T2 | 120 / 380 | 1,200 / 3,800 | 18 / upgrade 40 | 1,600 / 5,000 | direct, 150 m, 26, 0.8 s / 210 m, 125 (blast radius 3), 1.5 s |
+| Spine turret T1 / T2 | 120 / 380 | 1,200 / 3,800 | 18 / upgrade 40 | 1,600 / 5,000 | direct, 265 m, 26, 0.8 s / 350 m, 125 (blast radius 3), 1.5 s |
 | Needle turret | 100 | 1,000 | 16 | 1,100 | direct, air only, 260 m, 15 (blast radius 4), 0.4 s |
 | Feeler | 60 | 500 | 15 | 250 | radar 1,800 m, 15 energy/s upkeep |
 
-Vision: drone 160, gnat 600, raider 170, spitter 160, needler 240, wasp 240, stinger 220, mauler 190, lobber 180, thorn 320, hornet 280, locust 240, ravager 220, bombard 200, colossus 260. Structures: siphons 120 / 140, power cells 120 / 150, vats 100, nest 200, spine turrets 200 / 250, needle turret 300, feeler 200.
+Vision: drone 160, gnat 600, raider 170, spitter 160, needler 240, wasp 240, stinger 220, mauler 190, lobber 180, thorn 320, hornet 280, locust 240, ravager 220, bombard 200, colossus 260. Structures: siphons 120 / 140, power cells 120 / 150, vats 100, nest 200, spine turrets 305 / 390, needle turret 300, feeler 200.
 
 ## Lattice
 
@@ -167,9 +167,9 @@ All Lattice aircraft are fixed-wing. The fighters and the spotter plane turn at 
 | Energy yard | 120 | 1,200 | 15 | — | +8,000 energy capacity |
 | Assembly works T1 / T2 / T3 (land) | 210 / 800 / 2,300 | 2,100 / 8,000 / 23,000 | 60 / upgrade 80 / upgrade 160 | 3,600 / 8,000 / 18,000 | |
 | Aircraft works T1 / T2 / T3 (air) | 240 / 920 / 2,500 | 2,400 / 9,200 / 25,000 | 60 / upgrade 80 / upgrade 160 | 3,200 / 7,000 / 16,000 | |
-| Gun post T1 / T2 | 130 / 480 | 1,300 / 4,800 | 20 / 65 | 2,000 / 5,600 | direct, 165 / 225 m, 32 / 140 (blast radius 3), 1 / 1.6 s |
+| Gun post T1 / T2 | 130 / 480 | 1,300 / 4,800 | 20 / 65 | 2,000 / 5,600 | direct, 220 / 300 m, 32 / 140 (blast radius 3), 1 / 1.6 s |
 | Anti-air post T1 / T2 | 100 / 360 | 1,000 / 3,600 | 16 / 50 | 1,200 / 3,600 | direct, air only, 250 / 420 m, 17 / 85 (blast radius 4 / 8), 0.5 / 1 s |
 | Signal mast T1 / T2 / T3 | 60 / 190 / 700 | 500 / 2,300 / 11,000 | 15 / 40 / 120 | 280 / 800 / 1,600 | radar 1,400 / 2,800 / 5,600 m, upkeep 10 / 45 / 180 energy/s |
 | Railway gun site (T3) | 20,000 | 200,000 | 3,600 | 20,000 | becomes a railway gun; stands within 60 m of own track |
 
-Vision radius in metres. Units: rail engineers 160 / 180 / 200, outrider 420, line tank 175, field gun 160, anti-air carrier 250, spotter plane 650, fighter 280, medium tank 215, level bomber 400, heavy tank 250, heavy field gun 200, heavy anti-air carrier 420, heavy fighter 350, railway gun 400. Structures: rail hub 180, rail junction 60, extractors 120 / 140 / 160, boilers 120 / 150 / 180, storage 100, factories 200, gun posts 205 / 265, anti-air posts 290 / 450, signal masts 200 / 250 / 300.
+Vision radius in metres. Units: rail engineers 160 / 180 / 200, outrider 420, line tank 175, field gun 160, anti-air carrier 250, spotter plane 650, fighter 280, medium tank 215, level bomber 400, heavy tank 250, heavy field gun 200, heavy anti-air carrier 420, heavy fighter 350, railway gun 400. Structures: rail hub 180, rail junction 60, extractors 120 / 140 / 160, boilers 120 / 150 / 180, storage 100, factories 200, gun posts 260 / 340, anti-air posts 290 / 450, signal masts 200 / 250 / 300.

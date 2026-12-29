@@ -265,23 +265,24 @@ impl StructureTypeId {
 
 // Turret weapons.
 
-/// Point defence T1: outranges the light tank and hits harder.
+/// Point defence T1: far outranges tanks, but not light artillery.
 const PD_CANNON: Weapon = Weapon {
-    range: 170.0,
+    range: 300.0,
     reload: 1.2,
     damage: 45.0,
-    speed: 140.0,
-    spread: 0.015,
+    speed: 250.0,
+    spread: 0.009,
     ..weapon("defence cannon", WeaponKind::Direct, Targets::LAND)
 };
-/// Point defence T2: outranges the main battle tank, with a small blast.
+/// Point defence T2: outranges every tank and the assault walker, with a
+/// small blast, but not artillery, the sniper or the siege walker.
 const PD_HEAVY_CANNON: Weapon = Weapon {
-    range: 230.0,
+    range: 380.0,
     reload: 2.0,
     damage: 200.0,
     damage_radius: 3.0,
-    speed: 170.0,
-    spread: 0.01,
+    speed: 280.0,
+    spread: 0.006,
     ..weapon("heavy defence cannon", WeaponKind::Direct, Targets::LAND)
 };
 /// Anti-air T1: a fast autocannon with a proximity fuse.
@@ -586,7 +587,8 @@ const BASTION: [StructureType; 25] = [
         ..structure("T3 air factory", StructureKind::AirFactory, 3)
     },
     // ---- Defences ----
-    // Holds off T1 raids: outranges light tanks, eight times their health.
+    // Holds off T1 raids: twice the light tank's range, eight times its
+    // health.
     StructureType {
         health: 2_500.0,
         height: 10.0,
@@ -594,10 +596,10 @@ const BASTION: [StructureType; 25] = [
         energy: 1_600.0,
         work: 25.0,
         weapons: &[PD_CANNON],
-        vision: 210.0,
+        vision: 340.0,
         ..structure("T1 point defence", StructureKind::Turret, 1)
     },
-    // Holds off T2 armies: outranges the main battle tank.
+    // Holds off T2 armies: over twice the main battle tank's range.
     StructureType {
         cells: 3,
         health: 7_000.0,
@@ -606,7 +608,7 @@ const BASTION: [StructureType; 25] = [
         energy: 6_000.0,
         work: 80.0,
         weapons: &[PD_HEAVY_CANNON],
-        vision: 270.0,
+        vision: 420.0,
         ..structure("T2 point defence", StructureKind::Turret, 2)
     },
     // Cheap base cover against light bombers and gunships.
@@ -866,11 +868,37 @@ mod tests {
             output(StructureTypeId::ENERGY_GENERATOR_T3)
                 > output(StructureTypeId::ENERGY_GENERATOR_T2)
         );
-        // Point defence outranges the direct-fire unit of its tier.
-        let pd1 = StructureTypeId::POINT_DEFENCE_T1.def().weapons[0].range;
-        let pd2 = StructureTypeId::POINT_DEFENCE_T2.def().weapons[0].range;
-        assert!(pd1 > UnitTypeId::LIGHT_TANK.def().weapons[0].range);
-        assert!(pd2 > UnitTypeId::MAIN_BATTLE_TANK.def().weapons[0].range);
+        // Point defence far outranges tanks, and the units meant to break
+        // it outrange it.
+        let gun = |id: StructureTypeId| id.def().weapons[0].range;
+        let unit = |id: UnitTypeId| id.def().weapons[0].range;
+        for (t1, t2) in [
+            (
+                StructureTypeId::POINT_DEFENCE_T1,
+                StructureTypeId::POINT_DEFENCE_T2,
+            ),
+            (
+                StructureTypeId::SPINE_TURRET_T1,
+                StructureTypeId::SPINE_TURRET_T2,
+            ),
+            (
+                StructureTypeId::LATTICE_POINT_DEFENCE_T1,
+                StructureTypeId::LATTICE_POINT_DEFENCE_T2,
+            ),
+        ] {
+            assert!(gun(t1) > 1.5 * unit(UnitTypeId::LIGHT_TANK));
+            assert!(gun(t2) > 1.3 * unit(UnitTypeId::ASSAULT_WALKER));
+            assert!(gun(t1) < unit(UnitTypeId::SPITTER));
+            for breaker in [
+                UnitTypeId::SIEGE_WALKER,
+                UnitTypeId::SNIPER,
+                UnitTypeId::LIGHT_ARTILLERY,
+                UnitTypeId::LATTICE_FIELD_GUN,
+                UnitTypeId::LOBBER,
+            ] {
+                assert!(gun(t2) < unit(breaker));
+            }
+        }
         // Anti-air turrets cannot hit ground units.
         for id in [StructureTypeId::ANTI_AIR_T1, StructureTypeId::ANTI_AIR_T2] {
             assert!(
