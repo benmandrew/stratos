@@ -21,9 +21,18 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
 - **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
 
-Lattice against Bastion, over seeds 1 to 64 on a 10 km map with each in turn as player 1: 44 of 128 matches ended within 120 minutes, and Lattice won 27 of them (61%), 13 of 20 as player 1 and 14 of 24 as player 2. With so few matches decided, the true share could be anywhere from about 47 to 76%.
+Lattice against Bastion, over seeds 1 to 64 on a 10 km map with each in turn as player 1: 44 of 128 matches ended within 120 minutes, and Lattice won 28 of them (64%), 14 of 25 as player 1 and 14 of 19 as player 2. That is above the aim, though with so few matches decided the true share could be anywhere from about 49 to 76%.
 
-Of the 84 undecided matches, 62 stopped under the stall rule, mostly at 90 minutes, and 22 ran to 120 minutes. In 21 of those 22 Lattice had the larger army at the end, at least twice Bastion's, so more time would probably raise its share. In the stalled matches looked at in detail, from 50 to 90 minutes, the incomes are about equal, both armies grind in the middle of the map, neither commander is hit, and Bastion rebuilds to parity after Lattice's lead at 50 to 60 minutes. A railway gun in place there kills 8,000 to 19,000 mass in 5 minutes, but Bastion's long-range guns appear to wear them down where they stand. Building the guns with spare mass and rejoining stranded ones cut the undecided matches on seeds 1 to 32 from 50 of 64 to 41. Upgrading three times as many factories while the mass store is full did not help on seeds 1 to 12: 16 of 24 undecided against 13, and Lattice won 6 of the 8 that ended.
+What Lattice's T3 extractor gives moves both of its pairings, over the same seeds, and no value tried puts both in the band. Each cell has wins, losses, and undecided matches; the 16.5 run against Bastion was stopped at 64 matches, once Brood's result had ruled the value out.
+
+| T3 rail extractor | Lattice against Bastion | Brood against Lattice |
+|---|---|---|
+| 18 mass/s | 27–17–84 (61%) | 39–44–45 (47%) |
+| 17 mass/s, chosen | 28–16–84 (64%) | 41–35–52 (54%) |
+| 16.5 mass/s | 7–7–50 | 43–28–57 (61%) |
+| 16 mass/s | 26–31–71 (46%) | not measured |
+
+At 17 mass/s, 76 of the 84 undecided matches stopped under the stall rule, mostly at 90 minutes, and 8 ran to 120 minutes. The rest of this paragraph was measured at 18 mass/s, where 22 ran to 120 minutes. In 21 of those 22 Lattice had the larger army at the end, at least twice Bastion's, so more time would probably raise its share. In the stalled matches looked at in detail, from 50 to 90 minutes, the incomes are about equal, both armies grind in the middle of the map, neither commander is hit, and Bastion rebuilds to parity after Lattice's lead at 50 to 60 minutes. A railway gun in place there kills 8,000 to 19,000 mass in 5 minutes, but Bastion's long-range guns appear to wear them down where they stand. Building the guns with spare mass and rejoining stranded ones cut the undecided matches on seeds 1 to 32 from 50 of 64 to 41. Upgrading three times as many factories while the mass store is full did not help on seeds 1 to 12: 16 of 24 undecided against 13, and Lattice won 6 of the 8 that ended.
 
 ## Common rules
 
@@ -112,8 +121,8 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - *Outpost.* Against Lattice the army gathers 3 km from the enemy start. The first 3 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds none of those.
 - *Strike.* Once 2,500 mass waits at the outpost, it goes for the enemy base in one mass. While at least 1,500 mass is still fighting there, groups of 800 follow. Two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
 - *Raids.* From 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next. Raids alone won no match on seeds 1 to 12.
-- Against Lattice, on seeds 1 to 64 (10 km, 90 minutes) with each in turn as player 1, Brood wins 39, Lattice 44, and 45 stall. That is 47% for Brood, with a standard error of about 5 points. All but one of Brood's wins come between 24 and 41 minutes. The number of nests kept at home sets the result, and steeply: over the same matches Brood wins 79% with 2, and on seeds 33 to 64 it wins 21% with 4. Anything that slows or speeds Brood's opening can therefore move this match-up a long way.
-- Colossi are rare. In 8 of those matches, played to a result, one Brood AI fused a colossus: seed 13 as player 2, at 42 minutes. It lived for 18 minutes. The AI holds back T3 units for one only above 60 mass/s of income and with no enemy land unit near its base.
+- Against Lattice, on seeds 1 to 64 (10 km, 90 minutes) with each in turn as player 1, Brood wins 41, Lattice 35, and 52 reach no result. That is 54% for Brood, with a standard error of about 6 points. All but two of Brood's wins come between 24 and 41 minutes. The number of nests kept at home sets the result, and steeply: with Lattice's T3 extractor at 18 mass/s, Brood wins 47% with 3, 79% with 2, and on seeds 33 to 64 it wins 21% with 4. Anything that slows or speeds Brood's opening can therefore move this match-up a long way.
+- Colossi are rare against Lattice, because the strikes take the T3 units first. In 8 matches at 18 mass/s, played to a result, one Brood AI fused a colossus: seed 13 as player 2, at 42 minutes. It lived for 18 minutes. The AI holds back T3 units for one only above 60 mass/s of income and with no enemy land unit near its base.
 
 ## Lattice
 
