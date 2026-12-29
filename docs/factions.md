@@ -129,6 +129,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Land units ordered to a point at least 400 m away go by rail if that takes at most 80% of the time to walk. They walk to a hub, ride to the hub that gets them to the point soonest, and walk on. They ride at 50 m/s. Alt with a right-click orders a plain march instead.
 - Units ordered together get off together: each waits at the last hub, still off the map, for the rest, for at most 30 s. Then they go on as one group.
 - Units with a footprint radius over 12 m cannot ride. Nor can the commander.
+- Units board only at a hub they can walk to: every unit of the order must fit through the ways between the structures round it. Units shut out of their hub while they wait go on by foot.
 - Each hub sends off at most 8 units a second, from within 60 m of it. Riders are off the map, as a transport's passengers are.
 - If the track ahead is cut, riders take another route if one exists, else get off at the last rail structure they passed. Riders whose track is destroyed under them lose nothing but the ride: they go back to the last rail structure they passed.
 

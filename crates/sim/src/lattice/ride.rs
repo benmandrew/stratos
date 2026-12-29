@@ -13,6 +13,8 @@
 //! another way if there is one, or else gets off there and walks. If the
 //! hub they ride to is lost, they ride to the node nearest to their goal.
 
+use std::collections::BTreeMap;
+
 use super::net::{LINK_M, NOWHERE};
 use crate::codec::persist_struct;
 use crate::faction::Faction;
@@ -21,6 +23,7 @@ use crate::groups::{formation, ring};
 use crate::hash::StateHasher;
 use crate::math::Vec2;
 use crate::movement::LAND_GAP_M;
+use crate::nav::{CELL_M, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS, heading_to};
 use crate::structures::StructureHandle;
 use crate::transports::Passenger;
@@ -47,6 +50,10 @@ pub const GATHER_TICKS: u32 = 300;
 pub const MAX_RIDER_M: f32 = 12.0;
 /// The waiting units close up round the hub once in this many ticks.
 const CLOSE_UP_PERIOD: u32 = 20;
+
+/// The connected parts of the map from which units of each clearance class
+/// can walk to a hub.
+type Gate = [Vec<u32>; 3];
 
 /// A unit on the rails, between node `at`, at `from`, and node `next`, at
 /// `to`; the two are the same while it stands at a node.
@@ -197,8 +204,7 @@ impl Sim {
             return rows;
         }
         let (centre, speed, _) = self.muster(&riders);
-        let Some((from, to)) = self.quicker_by_rail(owner, centre, wp.pos, speed, riders.len())
-        else {
+        let Some((from, to)) = self.quicker_by_rail(owner, centre, wp.pos, speed, &riders) else {
             return rows;
         };
         let hub = &self.lattice.net.0[usize::from(owner)].nodes[from as usize];
@@ -222,23 +228,22 @@ impl Sim {
     }
 
     /// The hubs to board and leave at, by index, on the way from `a` to
-    /// `b` for `n` units walking at `speed`, if rail is quicker enough.
-    /// Ways on foot count as straight lines.
+    /// `b` for units `rows` walking at `speed`, if rail is quicker enough.
+    /// Ways on foot count as straight lines, but all of the units must be
+    /// able to walk to the hub.
     fn quicker_by_rail(
         &mut self,
         owner: u8,
         a: Vec2,
         b: Vec2,
         speed: f32,
-        n: usize,
+        rows: &[usize],
     ) -> Option<(u32, u32)> {
         let far = (b - a).length();
         if far < MIN_RIDE_M {
             return None;
         }
-        let net = self.lattice.net.0.get_mut(usize::from(owner))?;
-        let mut entries: Vec<(f32, u32)> = net
-            .nodes
+        let mut entries: Vec<(f32, u32)> = (self.lattice.net.0.get(usize::from(owner))?.nodes)
             .iter()
             .enumerate()
             .filter(|(_, n)| n.hub)
@@ -246,7 +251,12 @@ impl Sim {
             .collect();
         entries.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         entries.truncate(ENTRY_HUBS);
-        let queue = n as f32 * BOARD_PERIOD as f32 / BOARD_COUNT as f32 * TICK_SECONDS;
+        entries.retain(|&(_, k)| {
+            let gate = self.gate(self.lattice.net.0[usize::from(owner)].nodes[k as usize].pos);
+            rows.iter().all(|&i| self.can_reach(i, &gate))
+        });
+        let net = &mut self.lattice.net.0[usize::from(owner)];
+        let queue = rows.len() as f32 * BOARD_PERIOD as f32 / BOARD_COUNT as f32 * TICK_SECONDS;
         let mut best: Option<(f32, (u32, u32))> = None;
         for &(walk, from) in &entries {
             let ways = net.field(from);
@@ -264,6 +274,42 @@ impl Sim {
         }
         best.filter(|&(secs, _)| secs <= RAIL_GAIN * far / speed)
             .map(|(_, way)| way)
+    }
+
+    /// From where units can walk to a hub at `hub` and board: the connected
+    /// parts of the map near enough to it, for each clearance class.
+    fn gate(&self, hub: Vec2) -> Gate {
+        let nav = &self.nav;
+        let (cx, cy) = nav.cell_xy(hub);
+        let reach = (BOARD_M / CELL_M) as u32;
+        let mut gate = Gate::default();
+        for y in cy.saturating_sub(reach)..=(cy + reach).min(nav.rows() - 1) {
+            for x in cx.saturating_sub(reach)..=(cx + reach).min(nav.cols() - 1) {
+                let cell = y * nav.cols() + x;
+                if (nav.cell_centre(cell) - hub).length_squared() > BOARD_M * BOARD_M {
+                    continue;
+                }
+                for (parts, class) in gate.iter_mut().zip(1..) {
+                    if let Some(c) = nav.component(cell, class)
+                        && !parts.contains(&c)
+                    {
+                        parts.push(c);
+                    }
+                }
+            }
+        }
+        gate
+    }
+
+    /// Whether the unit at `row` can walk to the hub of `gate`. One that
+    /// was pushed to where it does not fit counts from the nearest place
+    /// where it does.
+    fn can_reach(&self, row: usize, gate: &Gate) -> bool {
+        let class = self.units.unit_type[row].def().clearance;
+        let nav = &self.nav;
+        nav.nearest_passable(nav.cell_at(self.units.pos[row].xy()), class, SNAP_RADIUS)
+            .and_then(|c| nav.component(c, class))
+            .is_some_and(|c| gate[usize::from(class) - 1].contains(&c))
     }
 
     /// Adds a waypoint to what a trip's units do once off, if group `id`
@@ -314,7 +360,9 @@ impl Sim {
         }
         // Hubs that have taken on a unit in this tick.
         let mut busy: Vec<StructureHandle> = Vec::new();
-        let gate = self.tick % BOARD_PERIOD < BOARD_COUNT;
+        let open = self.tick % BOARD_PERIOD < BOARD_COUNT;
+        // The gates of the hubs looked at in this tick.
+        let mut gates: BTreeMap<StructureHandle, Gate> = BTreeMap::new();
         let mut boarded = false;
         for (t, walk) in trips.iter_mut().zip(&mut walkers) {
             walk.sort_unstable();
@@ -331,10 +379,15 @@ impl Sim {
                 self.set_out(&rows, t);
                 walk.clear();
             }
-            if gate && !walk.is_empty() && !busy.contains(&t.from) {
+            if open && !walk.is_empty() && !busy.contains(&t.from) {
                 boarded |= self.board_one(t, walk, &mut busy);
             }
             if !walk.is_empty() && (self.tick + t.id).is_multiple_of(CLOSE_UP_PERIOD) {
+                if let Some(j) = self.structures.dense_index(t.from) {
+                    let hub = self.structures.footprint[j].centre();
+                    let gate = gates.entry(t.from).or_insert_with(|| self.gate(hub));
+                    self.leave_cut_off(t, walk, gate);
+                }
                 self.close_up(t, walk);
             }
             self.move_riders(t);
@@ -399,6 +452,25 @@ impl Sim {
         });
         self.lattice.uses[usize::from(t.owner)] += 1;
         true
+    }
+
+    /// Sends walkers that can no longer get to the hub on by foot: new
+    /// structures may leave no way in that is wide enough for them.
+    fn leave_cut_off(
+        &mut self,
+        t: &Trip,
+        walk: &mut Vec<(EntityId, crate::units::UnitHandle)>,
+        gate: &Gate,
+    ) {
+        let mut off = Vec::new();
+        walk.retain(|w| match self.units.dense_index(w.1) {
+            Some(i) if !self.can_reach(i, gate) => {
+                off.push(i);
+                false
+            }
+            _ => true,
+        });
+        self.set_out(&off, t);
     }
 
     /// Brings walkers that wait out of reach of the hub closer, as those

@@ -532,6 +532,109 @@ fn hubs_board_eight_a_second() {
     assert_eq!(most, Some(8));
 }
 
+/// Walls the first hub in 75 m out on every side, with one gap a cell wide
+/// to the west: small units get through, larger ones do not.
+fn wall_in(s: &mut Scene) {
+    use StructureTypeId as S;
+    // Yards 30 m square stand wall to wall.
+    let mut list = Vec::new();
+    for k in 0..6 {
+        let along = -70.0 + 30.0 * k as f32;
+        for out in [-70.0, 80.0] {
+            list.push((S::LATTICE_ENERGY_STORAGE, HUB + at(along, out)));
+            if (1..5).contains(&k) && (out > 0.0 || k != 2) {
+                list.push((S::LATTICE_ENERGY_STORAGE, HUB + at(out, along)));
+            }
+        }
+    }
+    // A post 20 m square fills all but 10 m of the gap.
+    list.push((S::LATTICE_POINT_DEFENCE_T1, HUB + at(-70.0, -15.0)));
+    s.build(&list);
+}
+
+/// A line tank and a heavy one west of the first hub, outside its walls.
+fn small_and_heavy(s: &mut Scene) -> (UnitHandle, UnitHandle) {
+    let u = s.spawn(
+        0,
+        &[
+            (UnitTypeId::LATTICE_LINE_TANK, at(800.0, 980.0)),
+            (UnitTypeId::LATTICE_HEAVY_TANK, at(800.0, 1_020.0)),
+        ],
+    );
+    (u[0], u[1])
+}
+
+/// Units board only at hubs they can walk to: a small unit goes through a
+/// gap that is too narrow for a heavy one, which walks instead.
+#[test]
+fn units_too_big_for_the_way_to_a_hub_walk() {
+    let mut s = Scene::new();
+    s.railway();
+    wall_in(&mut s);
+    let (small, heavy) = small_and_heavy(&mut s);
+    let goal = at(3_400.0, 1_000.0);
+    s.attack_move(&[small], goal);
+    s.attack_move(&[heavy], goal);
+    s.run_until(60, "the small unit boards", |s| s.riding() == 1);
+    assert!(s.sim.units().dense_index(small).is_none());
+    s.run_until(400, "the heavy unit walks there", |s| {
+        s.sim.units().dense_index(heavy).is_some() && (s.pos(heavy) - goal).length() < 60.0
+    });
+    assert_eq!(s.sim.mechanic_uses(0), 1);
+}
+
+/// With another hub in reach, a unit shut out of the nearest one boards
+/// there.
+#[test]
+fn units_shut_out_of_a_hub_use_another() {
+    let mut s = Scene::new();
+    s.railway();
+    s.build(&[(StructureTypeId::LATTICE_HUB, at(1_000.0, 1_180.0))]);
+    s.tick();
+    assert!(s.sim.rail(0).nodes.iter().all(|n| n.linked));
+    wall_in(&mut s);
+    let (_, heavy) = small_and_heavy(&mut s);
+    s.attack_move(&[heavy], at(3_400.0, 1_000.0));
+    s.run_until(60, "boarding", |s| s.riding() == 1);
+}
+
+/// Buildings that shut waiting units out of their hub send them on by
+/// foot, with their orders. Saves and thread counts give the same match.
+#[test]
+fn units_shut_out_while_they_wait_walk() {
+    let run = |reload: bool| {
+        let mut s = Scene::new();
+        s.railway();
+        let (small, heavy) = small_and_heavy(&mut s);
+        let goal = at(3_400.0, 1_000.0);
+        s.attack_move(&[small, heavy], goal);
+        s.run(1);
+        wall_in(&mut s);
+        if reload {
+            let bytes = s.sim.save(&SaveInfo::default());
+            s.sim = Sim::load(&bytes, Some(&s.sim)).unwrap().0;
+        }
+        s.run_until(60, "the small unit boards", |s| s.riding() == 1);
+        s.run_until(400, "both get there", |s| {
+            [small, heavy].iter().all(|&h| {
+                s.sim.units().dense_index(h).is_some() && (s.pos(h) - goal).length() < 60.0
+            })
+        });
+        assert_eq!(s.sim.mechanic_uses(0), 1);
+        (s.sim.current_tick(), s.sim.state_hash())
+    };
+    let in_pool = |threads, reload| {
+        ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| run(reload))
+    };
+    let one = in_pool(1, false);
+    assert_eq!(one, in_pool(6, false));
+    assert_eq!(one, in_pool(1, true));
+}
+
 /// Track cut ahead: riders take another way, or else get off at the last
 /// node and walk.
 #[test]
