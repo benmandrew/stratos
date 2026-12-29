@@ -968,11 +968,16 @@ mod tests {
     use super::*;
     use crate::commands::{Command, CommandKind};
 
-    /// Every cached field must equal a fresh computation: a field over a
-    /// sector whose cells changed must be dropped, never served stale.
+    /// Every cached field and route must equal a fresh computation: one that
+    /// a change to the grid could alter must be dropped, never served stale.
     fn assert_cache_fresh(sim: &Sim) {
         for (key, (field, _)) in &sim.flow_cache.map {
             assert!(**field == sim.nav.flow_field(*key), "stale field {key:?}");
+        }
+        for (&(class, start, x, y), path) in &sim.route_cache.map {
+            let goal = Vec2::new(f32::from_bits(x), f32::from_bits(y));
+            let fresh = sim.nav.find_path(sim.nav.cell_centre(start), goal, class);
+            assert_eq!(*path, fresh, "stale route");
         }
     }
 
@@ -1015,6 +1020,7 @@ mod tests {
             assert_cache_fresh(&sim);
         }
         assert!(sim.flow_cache.len() > 0, "the route uses flow fields");
+        assert!(!sim.route_cache.map.is_empty(), "the route is kept");
 
         // Drop a structure into the sector the units are crossing. Its
         // fields go at once, and the ones computed next see the structure.

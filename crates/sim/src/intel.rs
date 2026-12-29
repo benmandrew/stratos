@@ -25,8 +25,8 @@
 //! The grids depend on the positions at the last rebuild, not only on the
 //! current state, and the ghosts on the whole history. Both are state:
 //! the hash covers each grid through a digest, and every ghost. A save must
-//! store them. The digest is taken when the hash or a save first asks for
-//! it after a rebuild, so a run without hashes never pays for it.
+//! store them. A tick without a hash leaves the digest until a save or a
+//! later hash asks for it, so a run without hashes never pays for it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -402,13 +402,18 @@ fn digest(cells: &[u8]) -> u64 {
 impl PlayerIntel {
     /// The digest of the grid, of `cols` columns. Zero before there is one.
     pub(crate) fn digest(&self, cols: u32) -> u64 {
-        *self.digest.get_or_init(|| {
-            if self.cells.is_empty() {
-                0
-            } else {
-                grid_digest(&self.cells, cols)
-            }
-        })
+        if let Some(&d) = self.digest.get() {
+            return d;
+        }
+        // Not inside `get_or_init`: the work runs in parallel, and a thread
+        // that waits for it may pick up another task that wants the same
+        // digest.
+        let d = if self.cells.is_empty() {
+            0
+        } else {
+            grid_digest(&self.cells, cols)
+        };
+        *self.digest.get_or_init(|| d)
     }
 
     /// Refreshes the ghosts of enemy structures in vision, adds those seen
@@ -450,8 +455,10 @@ impl PlayerIntel {
 impl Sim {
     /// Phase 2, every [`INTEL_PERIOD`] ticks: rebuilds every player's
     /// visibility grid from the positions at the start of the tick, then
-    /// their ghosts. One player per task.
-    pub(crate) fn update_intel(&mut self) {
+    /// their ghosts. One player per task. A tick that will be `hashed` takes
+    /// the digests here, so that the invariant checks notice a grid that
+    /// changes before the next rebuild.
+    pub(crate) fn update_intel(&mut self, hashed: bool) {
         let intel = &mut self.intel;
         for s in &mut intel.sources {
             s.clear();
@@ -544,6 +551,9 @@ impl Sim {
                             }
                         }
                     });
+                if hashed {
+                    pi.digest(cols);
+                }
                 pi.update_ghosts(p as u8, s, cols, rows);
             });
     }

@@ -487,7 +487,7 @@ impl Sim {
         self.rebuild_spatial();
         timings.spatial = lap();
         if self.tick.is_multiple_of(INTEL_PERIOD) {
-            self.update_intel();
+            self.update_intel(hashed);
         }
         timings.intel = lap();
         self.engineer_logic();

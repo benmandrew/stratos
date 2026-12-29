@@ -1088,9 +1088,10 @@ impl NavGrid {
         }
     }
 
-    /// The second half of [`Self::refresh`]: rebuilds portals, regions and
-    /// distances for the `touched` sectors (sorted, without repeats) and
-    /// their neighbours, then the map-wide components.
+    /// The second half of [`Self::refresh`]: finds the portals of the
+    /// `touched` sectors (sorted, without repeats) again, then rebuilds the
+    /// regions and distances of each sector and class whose cells or edge
+    /// portals changed, and the map-wide components of those classes.
     pub(crate) fn rebuild_sectors(&mut self, touched: &[u32]) {
         if touched.is_empty() {
             return;
@@ -1695,7 +1696,7 @@ pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::rand_u64;
+    use crate::rng::{rand_u64, unit_f32};
 
     fn holds(set: &CellSet, i: usize) -> bool {
         set[i / SECTOR_ROWS] >> (i % SECTOR_ROWS) & 1 != 0
@@ -1896,7 +1897,21 @@ mod tests {
             let mut fresh = nav.clone();
             fresh.rebuild_all();
             assert!(*nav == fresh);
+            // Routes planned here fill in distances to portals, which the
+            // next change must drop wherever they no longer hold.
+            for k in 0..60 {
+                let at = |s: u64| {
+                    let r = rand_u64(5, k, s, 0);
+                    Vec2::new(unit_f32(r), unit_f32(r << 24)) * 1_000.0
+                };
+                let class = (k % 3) as u8 + 1;
+                let (a, b) = (at(0), at(1));
+                assert_eq!(nav.find_path(a, b, class), fresh.find_path(a, b, class));
+            }
+            let filled = nav.sectors.iter().flatten().flat_map(|s| &s.fields.0);
+            assert!(filled.filter(|f| f.get().is_some()).count() > 20);
         };
+        check(&nav);
         let mut touched = Vec::new();
         for &fp in &fps[..3] {
             nav.mark_structure(fp, true);

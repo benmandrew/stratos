@@ -776,8 +776,13 @@ mod tests {
         let extent = Vec2::new(3000.0, 2000.0);
         let mut g = SpatialGrid::new(extent);
         let cells = (g.cols * g.rows) as usize;
-        for round in 0..8u64 {
-            let n = [300, 0, 40, 1, 0, 500, 2, 300][round as usize];
+        for round in 0..100u64 {
+            // After the first rounds a few units at a time, so that long
+            // stretches of empty cells keep or change their value.
+            let n = match [300, 0, 40, 1, 0, 500, 2, 300].get(round as usize) {
+                Some(&n) => n,
+                None => crate::rng::rand_u64(8, round as u32, 0, 0) % 12,
+            };
             let pos: Vec<Vec3> = (0..n)
                 .map(|i| {
                     let r = crate::rng::rand_u64(7, round as u32, i, 0);
