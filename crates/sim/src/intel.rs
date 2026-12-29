@@ -24,14 +24,18 @@
 //!
 //! The grids depend on the positions at the last rebuild, not only on the
 //! current state, and the ghosts on the whole history. Both are state:
-//! the hash covers each grid through a digest taken at its rebuild, and
-//! every ghost. A save must store them.
+//! the hash covers each grid through a digest, and every ghost. A save must
+//! store them. The digest is taken when the hash or a save first asks for
+//! it after a rebuild, so a run without hashes never pays for it.
+
+use std::sync::OnceLock;
 
 use rayon::prelude::*;
 
 use crate::economy::MAX_PLAYERS;
 use crate::hash::StateHasher;
 use crate::math::Vec2;
+use crate::nav::CELL_M;
 use crate::sim::Sim;
 use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, StructureHandle, Structures};
@@ -40,6 +44,11 @@ use crate::units::EntityId;
 /// Side of a visibility cell, in metres.
 pub const INTEL_CELL_M: f32 = 40.0;
 
+/// Navigation cells, which footprints are counted in, along the side of a
+/// visibility cell.
+const NAV_CELLS: u32 = (INTEL_CELL_M / CELL_M) as u32;
+const _: () = assert!(NAV_CELLS as f32 * CELL_M == INTEL_CELL_M);
+
 /// The grids are rebuilt on ticks that are a multiple of this.
 pub const INTEL_PERIOD: u32 = 5;
 
@@ -47,8 +56,7 @@ pub const INTEL_PERIOD: u32 = 5;
 /// this many times as much as usual.
 pub const RADAR_SPREAD: f32 = 3.0;
 
-/// Rows per strip: grids are stamped and digested in strips, in
-/// parallel.
+/// Rows per strip: grids are stamped and digested in strips, in parallel.
 const STRIP_ROWS: u32 = 64;
 
 /// Bits of a visibility cell.
@@ -137,14 +145,15 @@ fn stamp_rows(cells: &mut [u8], cols: u32, row0: u32, rows: u32, c: Circle, half
 /// circles of one flag on one cell, only the widest is kept. Then orders
 /// them by flag and radius, so equal stencils come together.
 fn prune(circles: &mut Vec<Circle>) {
-    circles.sort_unstable_by(|a, b| {
-        (a.flag, a.y, a.x)
-            .cmp(&(b.flag, b.y, b.x))
-            .then(b.radius.total_cmp(&a.radius))
+    // Each order as one number. The bits of radii of zero and more sort as
+    // the radii do.
+    let cell = |c: &Circle| u128::from(c.y) << 32 | u128::from(c.x);
+    circles.sort_unstable_by_key(|c| {
+        u128::from(c.flag) << 96 | cell(c) << 32 | u128::from(!c.radius.to_bits())
     });
     circles.dedup_by(|b, a| (a.flag, a.y, a.x) == (b.flag, b.y, b.x));
-    circles.sort_by(|a, b| {
-        (a.flag, a.radius.to_bits(), a.y, a.x).cmp(&(b.flag, b.radius.to_bits(), b.y, b.x))
+    circles.sort_unstable_by_key(|c| {
+        u128::from(c.flag) << 96 | u128::from(c.radius.to_bits()) << 64 | cell(c)
     });
 }
 
@@ -173,8 +182,9 @@ pub struct PlayerIntel {
     pub(crate) cells: Vec<u8>,
     /// Remembered enemy structures, sorted by ID.
     pub(crate) ghosts: Vec<Ghost>,
-    /// Digest of `cells` at the last rebuild.
-    pub(crate) digest: u64,
+    /// Digest of `cells`, once something has asked for it since the last
+    /// rebuild.
+    pub(crate) digest: OnceLock<u64>,
 }
 
 /// Every player's intel.
@@ -259,7 +269,7 @@ impl Intel {
     pub(crate) fn hash_into(&self, h: &mut StateHasher) {
         for p in &self.players {
             h.write_u8(u8::from(!p.cells.is_empty()));
-            h.write_u64(p.digest);
+            h.write_u64(p.digest(self.cols));
             h.write_u64(p.ghosts.len() as u64);
             for g in &p.ghosts {
                 h.write_u64(g.id.0);
@@ -289,7 +299,7 @@ impl Intel {
                 {
                     return Err(format!("player {k} grid has unknown flags"));
                 }
-                if grid_digest(&p.cells, self.cols) != p.digest {
+                if grid_digest(&p.cells, self.cols) != p.digest(self.cols) {
                     return Err(format!("player {k} grid changed since its rebuild"));
                 }
             }
@@ -314,16 +324,14 @@ impl Intel {
 
 /// The combined flags of the cells a footprint overlaps.
 fn footprint_flags(cells: &[u8], cols: u32, rows: u32, fp: Footprint) -> u8 {
-    let (lo, hi) = fp.bounds();
-    let c0 = ((lo.x / INTEL_CELL_M) as u32).min(cols - 1);
-    let r0 = ((lo.y / INTEL_CELL_M) as u32).min(rows - 1);
+    let c0 = (fp.x0 / NAV_CELLS).min(cols - 1);
+    let r0 = (fp.y0 / NAV_CELLS).min(rows - 1);
     // The far edge is exclusive: a footprint ending on a cell boundary
     // does not reach into the next cell.
-    let last = |v: f32, first: u32, n: u32| {
-        ((libm::ceilf(v / INTEL_CELL_M) as u32).max(first + 1) - 1).min(n - 1)
-    };
-    let c1 = last(hi.x, c0, cols);
-    let r1 = last(hi.y, r0, rows);
+    let last =
+        |end: u32, first: u32, n: u32| (end.div_ceil(NAV_CELLS).max(first + 1) - 1).min(n - 1);
+    let c1 = last(fp.x0 + fp.w, c0, cols);
+    let r1 = last(fp.y0 + fp.h, r0, rows);
     let mut f = 0;
     for r in r0..=r1 {
         let base = r as usize * cols as usize;
@@ -345,22 +353,18 @@ fn cell_index(cols: u32, rows: u32, p: Vec2) -> usize {
 
 /// A digest of a grid: of each strip, then of those in order.
 pub(crate) fn grid_digest(cells: &[u8], cols: u32) -> u64 {
-    combine(cells.len(), cells.chunks(strip_len(cols)).map(digest))
+    let strips: Vec<u64> = cells.par_chunks(strip_len(cols)).map(digest).collect();
+    let mut h = StateHasher::new();
+    h.write_u64(cells.len() as u64);
+    for d in strips {
+        h.write_u64(d);
+    }
+    h.finish()
 }
 
 /// Cells in one strip of [`STRIP_ROWS`] rows.
 fn strip_len(cols: u32) -> usize {
     STRIP_ROWS as usize * cols as usize
-}
-
-/// The grid digest from its length and its strips' digests, in order.
-fn combine(len: usize, strips: impl Iterator<Item = u64>) -> u64 {
-    let mut h = StateHasher::new();
-    h.write_u64(len as u64);
-    for d in strips {
-        h.write_u64(d);
-    }
-    h.finish()
 }
 
 /// A digest of a run of cells, eight to a word.
@@ -378,6 +382,17 @@ fn digest(cells: &[u8]) -> u64 {
 }
 
 impl PlayerIntel {
+    /// The digest of the grid, of `cols` columns. Zero before there is one.
+    pub(crate) fn digest(&self, cols: u32) -> u64 {
+        *self.digest.get_or_init(|| {
+            if self.cells.is_empty() {
+                0
+            } else {
+                grid_digest(&self.cells, cols)
+            }
+        })
+    }
+
     /// Refreshes the ghosts of enemy structures in vision, adds those seen
     /// for the first time, and drops those whose place is in vision but
     /// whose structure is gone.
@@ -491,13 +506,13 @@ impl Sim {
                 }
                 prune(src);
                 let src = &*src;
-                // Strips of rows in parallel, each cleared, stamped and
-                // digested on its own.
-                let strips: Vec<u64> = pi
-                    .cells
+                pi.digest.take();
+                // Strips of rows in parallel, each cleared and stamped on its
+                // own.
+                pi.cells
                     .par_chunks_mut(strip_len(cols))
                     .enumerate()
-                    .map(|(k, strip)| {
+                    .for_each(|(k, strip)| {
                         strip.fill(0);
                         let row0 = k as u32 * STRIP_ROWS;
                         let here = (strip.len() / cols as usize) as u32;
@@ -512,10 +527,7 @@ impl Sim {
                             }
                             stamp_rows(strip, cols, row0, here, c, &half);
                         }
-                        digest(strip)
-                    })
-                    .collect();
-                pi.digest = combine(n, strips.into_iter());
+                    });
                 pi.update_ghosts(p as u8, s, cols, rows);
             });
     }

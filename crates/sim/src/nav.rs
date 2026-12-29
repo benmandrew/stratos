@@ -1655,12 +1655,13 @@ fn octile(x0: u32, y0: u32, x1: u32, y1: u32) -> u32 {
     DIAG * dx.min(dy) + ORTHO * dx.abs_diff(dy)
 }
 
-/// A cheap hasher for `u32` keys. Maps built with it are only looked up,
-/// never iterated, so hash order cannot leak into results.
+/// A cheap hasher for keys of a few words. Maps built with it are only
+/// looked up and thinned out key by key, never iterated for a result, so
+/// hash order cannot leak into one.
 #[derive(Default)]
-struct U32Hasher(u64);
+pub(crate) struct WordHasher(u64);
 
-impl Hasher for U32Hasher {
+impl Hasher for WordHasher {
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
             self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
@@ -1668,7 +1669,20 @@ impl Hasher for U32Hasher {
     }
 
     fn write_u32(&mut self, v: u32) {
-        self.0 = u64::from(v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = (self.0.rotate_left(5) ^ u64::from(v)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.write_u32(u32::from(v));
+    }
+
+    fn write_u16(&mut self, v: u16) {
+        self.write_u32(u32::from(v));
+    }
+
+    fn write_isize(&mut self, v: isize) {
+        // An enum's variant.
+        self.write_u32(v as u32);
     }
 
     fn finish(&self) -> u64 {
@@ -1676,7 +1690,7 @@ impl Hasher for U32Hasher {
     }
 }
 
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<U32Hasher>>;
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
 
 #[cfg(test)]
 mod tests {

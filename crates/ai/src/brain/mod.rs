@@ -35,8 +35,7 @@ mod raid;
 mod scout;
 mod transport;
 
-use std::collections::BTreeMap;
-
+use sim::nav::CELL_M;
 use sim::rng::{rand_u64, unit_f32};
 use sim::{
     CommandKind, Faction, Footprint, Job, OwnStructureInfo, OwnUnitInfo, StructureTypeId as S,
@@ -79,44 +78,61 @@ pub fn think(s: &Snapshot) -> Vec<CommandKind> {
     b.out
 }
 
-/// Known structures, by area, for placement.
+/// Known structures, by area, for placement: a grid of buckets, each a
+/// chain of the footprints that reach into it.
 struct Occupancy {
-    buckets: BTreeMap<(u32, u32), Vec<Footprint>>,
+    cols: u32,
+    rows: u32,
+    /// The first link of each bucket's chain.
+    heads: Vec<u32>,
+    /// A footprint, and the next link.
+    links: Vec<(Footprint, u32)>,
 }
 
+/// The end of a chain.
+const NO_LINK: u32 = u32::MAX;
+
 impl Occupancy {
-    fn new() -> Self {
+    /// For a map of this size, in metres.
+    fn new(extent: Vec2) -> Self {
+        let side = BUCKET_CELLS as f32 * CELL_M;
+        let (cols, rows) = ((extent.x / side) as u32 + 1, (extent.y / side) as u32 + 1);
         Self {
-            buckets: BTreeMap::new(),
+            cols,
+            rows,
+            heads: vec![NO_LINK; (cols * rows) as usize],
+            links: Vec::new(),
         }
     }
 
-    fn range(fp: &Footprint) -> (u32, u32, u32, u32) {
-        (
-            fp.x0 / BUCKET_CELLS,
-            fp.y0 / BUCKET_CELLS,
-            (fp.x0 + fp.w.max(1) - 1) / BUCKET_CELLS,
-            (fp.y0 + fp.h.max(1) - 1) / BUCKET_CELLS,
-        )
+    /// The buckets a footprint reaches into. One beyond the map counts for
+    /// those at its edge.
+    fn buckets(&self, fp: &Footprint) -> impl Iterator<Item = usize> + use<> {
+        let (cols, rows) = (self.cols, self.rows);
+        let col = |x: u32| (x / BUCKET_CELLS).min(cols - 1);
+        let row = |y: u32| (y / BUCKET_CELLS).min(rows - 1);
+        let (x0, x1) = (col(fp.x0), col(fp.x0 + fp.w.max(1) - 1));
+        let (y0, y1) = (row(fp.y0), row(fp.y0 + fp.h.max(1) - 1));
+        (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (y * cols + x) as usize))
     }
 
     fn add(&mut self, fp: Footprint) {
-        let (x0, y0, x1, y1) = Self::range(&fp);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                self.buckets.entry((x, y)).or_default().push(fp);
-            }
+        for b in self.buckets(&fp) {
+            self.links.push((fp, self.heads[b]));
+            self.heads[b] = self.links.len() as u32 - 1;
         }
     }
 
     fn overlaps(&self, fp: &Footprint) -> bool {
-        let (x0, y0, x1, y1) = Self::range(fp);
-        (y0..=y1).any(|y| {
-            (x0..=x1).any(|x| {
-                self.buckets
-                    .get(&(x, y))
-                    .is_some_and(|v| v.iter().any(|o| o.overlaps(fp)))
-            })
+        self.buckets(fp).any(|b| {
+            let mut at = self.heads[b];
+            while let Some((other, next)) = self.links.get(at as usize) {
+                if other.overlaps(fp) {
+                    return true;
+                }
+                at = *next;
+            }
+            false
         })
     }
 }
@@ -253,7 +269,7 @@ impl<'a> Brain<'a> {
                 planned.push((structure_type, fp));
             }
         }
-        let mut occupied = Occupancy::new();
+        let mut occupied = Occupancy::new(s.map.extent());
         for st in &s.structures {
             occupied.add(st.info.footprint);
         }

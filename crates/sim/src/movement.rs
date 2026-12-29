@@ -13,7 +13,6 @@
 
 pub(crate) mod flight;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -21,7 +20,7 @@ use rayon::prelude::*;
 use crate::groups::{Group, Groups, Route};
 use crate::heightmap::Heightmap;
 use crate::math::{Vec2, Vec3};
-use crate::nav::{FlowField, FlowKey, FlowSample, NavGrid, Path, SNAP_RADIUS};
+use crate::nav::{FastMap, FlowField, FlowKey, FlowSample, NavGrid, Path, SNAP_RADIUS};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
@@ -87,11 +86,10 @@ const MIN_LEN: usize = 256;
 ///
 /// The cache is derived data. A field is a pure function of its key and
 /// the navigation grid, so whether a field is cached, evicted or
-/// recomputed never changes a result. A `BTreeMap` keeps even eviction
-/// order independent of hashing.
+/// recomputed never changes a result.
 #[derive(Clone, Debug, Default)]
 pub struct FlowCache {
-    map: BTreeMap<FlowKey, (Arc<FlowField>, u32)>,
+    map: FastMap<FlowKey, (Arc<FlowField>, u32)>,
 }
 
 impl FlowCache {
@@ -120,11 +118,11 @@ impl FlowCache {
 /// and the grid.
 #[derive(Clone, Debug, Default)]
 pub struct RouteCache {
-    map: BTreeMap<RouteKey, Option<Path>>,
+    map: FastMap<RouteKey, Option<Path>>,
 }
 
 /// Clearance class, start cell, and the bits of the goal's coordinates.
-type RouteKey = (u8, u32, [u32; 2]);
+type RouteKey = (u8, u32, u32, u32);
 
 impl RouteCache {
     pub fn clear(&mut self) {
@@ -137,7 +135,11 @@ impl RouteCache {
 pub struct Scratch {
     /// Each unit's flow key this tick, if it follows a flow field.
     keys: Vec<Option<FlowKey>>,
-    /// The distinct keys, sorted, and their fields.
+    /// Where that key stands in the two lists below.
+    slot: Vec<u32>,
+    /// The place of each distinct key in them, and the keys and their
+    /// fields, in the order the units come to them.
+    places: FastMap<FlowKey, u32>,
     uniq: Vec<FlowKey>,
     fields: Vec<Arc<FlowField>>,
     /// Whether each unit moves this tick: it has a goal and is not holding
@@ -226,7 +228,7 @@ impl Sim {
                 }
                 let goal = self.groups.get(r.group)?.goal;
                 let start = nav.cell_at(u.pos[row as usize].xy());
-                Some((r.class, start, [goal.x.to_bits(), goal.y.to_bits()]))
+                Some((r.class, start, goal.x.to_bits(), goal.y.to_bits()))
             })
             .collect();
         let cache = &mut self.route_cache.map;
@@ -241,7 +243,7 @@ impl Sim {
         missing.dedup();
         let planned: Vec<Option<Path>> = missing
             .par_iter()
-            .map(|&(class, start, [x, y])| {
+            .map(|&(class, start, x, y)| {
                 let goal = Vec2::new(f32::from_bits(x), f32::from_bits(y));
                 nav.find_path(nav.cell_centre(start), goal, class)
             })
@@ -325,9 +327,16 @@ impl Sim {
             .collect_into_vec(&mut scratch.keys);
 
         scratch.uniq.clear();
-        scratch.uniq.extend(scratch.keys.iter().flatten());
-        scratch.uniq.sort_unstable();
-        scratch.uniq.dedup();
+        scratch.places.clear();
+        scratch.slot.clear();
+        for key in &scratch.keys {
+            scratch.slot.push(key.map_or(u32::MAX, |k| {
+                *scratch.places.entry(k).or_insert_with(|| {
+                    scratch.uniq.push(k);
+                    scratch.uniq.len() as u32 - 1
+                })
+            }));
+        }
         let cache = &mut self.flow_cache;
         let missing: Vec<FlowKey> = scratch
             .uniq
@@ -759,9 +768,8 @@ impl MoveCtx<'_> {
     }
 
     fn flow(&self, i: usize) -> Option<&FlowField> {
-        let key = self.scratch.keys.get(i).copied().flatten()?;
-        let k = self.scratch.uniq.binary_search(&key).ok()?;
-        Some(&self.scratch.fields[k])
+        let k = *self.scratch.slot.get(i)?;
+        self.scratch.fields.get(k as usize).map(|f| &**f)
     }
 
     /// Whether a land unit may step from `a` to `b`: `b`'s cell is open to
