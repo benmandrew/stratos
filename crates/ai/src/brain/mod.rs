@@ -323,6 +323,23 @@ impl<'a> Brain<'a> {
         p.clamp(m, self.extent - m)
     }
 
+    /// The points of a square grid out to `reach` steps each way, nearest
+    /// first. Of points equally far, the one towards the base's own side of
+    /// the map comes first, so that two bases facing each other lay out their
+    /// structures as mirror images and neither place has an advantage.
+    fn offsets(&self, reach: i32) -> Vec<Vec2> {
+        let mut steps: Vec<(i32, i32)> = (-reach..=reach)
+            .flat_map(|i| (-reach..=reach).map(move |j| (i, j)))
+            .collect();
+        steps.sort_unstable_by_key(|&(i, j)| (i * i + j * j, i, j));
+        let side = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+        let (x, y) = (side(self.forward.x), side(self.forward.y));
+        steps
+            .into_iter()
+            .map(|(i, j)| Vec2::new(i as f32 * x, j as f32 * y))
+            .collect()
+    }
+
     /// Whether a footprint is clear of every structure the player knows
     /// of, built or planned.
     fn clear(&self, fp: &Footprint) -> bool {

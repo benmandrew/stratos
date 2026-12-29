@@ -261,12 +261,8 @@ impl Brain<'_> {
             )
             .collect();
         let anchor = self.base + self.forward * 110.0;
-        let mut offsets: Vec<(i32, i32)> = (-NEST_REACH..=NEST_REACH)
-            .flat_map(|i| (-NEST_REACH..=NEST_REACH).map(move |j| (i, j)))
-            .collect();
-        offsets.sort_unstable_by_key(|&(i, j)| (i * i + j * j, i, j));
-        offsets.into_iter().find_map(|(i, j)| {
-            let pos = anchor + Vec2::new(i as f32, j as f32) * NEST_GRID_M;
+        self.offsets(NEST_REACH).into_iter().find_map(|offset| {
+            let pos = anchor + offset * NEST_GRID_M;
             if (pos - self.base).length() > max_reach {
                 return None;
             }

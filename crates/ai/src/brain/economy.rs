@@ -388,12 +388,8 @@ impl Brain<'_> {
             _ => (self.base - forward * 150.0, (def.size_m() + 20.0).max(30.0)),
         };
         const REACH: i32 = 8;
-        let mut offsets: Vec<(i32, i32)> = (-REACH..=REACH)
-            .flat_map(|i| (-REACH..=REACH).map(move |j| (i, j)))
-            .collect();
-        offsets.sort_unstable_by_key(|&(i, j)| (i * i + j * j, i, j));
-        offsets.into_iter().find_map(|(i, j)| {
-            let pos = anchor + Vec2::new(i as f32, j as f32) * spacing;
+        self.offsets(REACH).into_iter().find_map(|offset| {
+            let pos = anchor + offset * spacing;
             let fp = map.site(t, pos)?;
             let free = match def.assembles {
                 Some(unit) => self.can_leave(unit, &fp),
