@@ -16,7 +16,7 @@ pub(crate) mod march;
 pub(crate) mod trace;
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -238,40 +238,130 @@ struct RouteReq {
 }
 
 /// How many units are on their way over each sector edge.
-pub(crate) struct Crowds {
-    /// Units by (player, edge), sorted.
-    load: Vec<((u8, u32), u32)>,
-    /// Units by (group, edge), sorted: each group's part of `load`.
-    part: Vec<((u32, u32), u32)>,
-    /// Each group's members, sorted by group ID.
-    members: Vec<(u32, u32)>,
+///
+/// Only a search that meets a narrow gap asks, so nothing is counted before
+/// the first question, and a group's own part only when that group asks.
+pub(crate) struct Crowds<'a> {
+    groups: &'a [Group],
+    mv: &'a [MoveState],
+    edges: usize,
+    counts: OnceLock<Counts>,
+    /// Each group's units by edge, sorted, in the order of `groups`.
+    parts: Vec<OnceLock<Vec<(u32, u32)>>>,
 }
 
-/// Sorts entries by key and adds up those that share one.
-fn sum_by_key<K: Ord>(list: &mut Vec<(K, u32)>) {
-    list.sort_unstable();
-    list.dedup_by(|b, a| {
-        let same = a.0 == b.0;
-        if same {
-            a.1 += b.1;
+struct Counts {
+    /// Each group's members.
+    members: Vec<u32>,
+    /// Where each group's routes start in `routes`.
+    first: Vec<usize>,
+    /// For each route, the units on it and the earliest step any is on.
+    routes: Vec<(u32, u16)>,
+    /// Units by `owner * edges + edge`.
+    load: Vec<u32>,
+}
+
+impl<'a> Crowds<'a> {
+    fn new(groups: &'a [Group], mv: &'a [MoveState], edges: usize) -> Self {
+        Self {
+            groups,
+            mv,
+            edges,
+            counts: OnceLock::new(),
+            parts: vec![OnceLock::new(); groups.len()],
         }
-        same
-    });
-}
+    }
 
-impl Crowds {
+    fn counts(&self) -> &Counts {
+        self.counts.get_or_init(|| {
+            let mut members = vec![0u32; self.groups.len()];
+            let mut first = Vec::with_capacity(self.groups.len());
+            let mut len = 0;
+            for g in self.groups {
+                first.push(len);
+                len += g.routes.len();
+            }
+            let mut routes = vec![(0, u16::MAX); len];
+            // Neighbouring rows are often of one group.
+            let mut last = (NO_GROUP, None);
+            for m in self.mv {
+                if m.group == NO_GROUP {
+                    continue;
+                }
+                if m.group != last.0 {
+                    let k = self.groups.binary_search_by_key(&m.group, |g| g.id);
+                    last = (m.group, k.ok());
+                }
+                let Some(k) = last.1 else {
+                    continue;
+                };
+                members[k] += 1;
+                if !m.has(move_flags::NEED_ROUTE | move_flags::WAITING)
+                    && usize::from(m.route) < self.groups[k].routes.len()
+                {
+                    let r = &mut routes[first[k] + usize::from(m.route)];
+                    *r = (r.0 + 1, r.1.min(m.step));
+                }
+            }
+            let owners = (self.groups.iter().map(|g| usize::from(g.owner) + 1).max()).unwrap_or(0);
+            let mut counts = Counts {
+                members,
+                first,
+                routes,
+                load: Vec::new(),
+            };
+            let mut load = vec![0; owners * self.edges];
+            for (k, g) in self.groups.iter().enumerate() {
+                let row = &mut load[usize::from(g.owner) * self.edges..][..self.edges];
+                counts.each_crossing(k, g, |edge, units| row[edge as usize] += units);
+            }
+            counts.load = load;
+            counts
+        })
+    }
+
     /// The units that group `g` would queue with at each edge, its own
     /// members included.
     pub(crate) fn on_way(&self, g: &Group) -> impl Fn(u32) -> u32 + '_ {
-        let (owner, id) = (g.owner, g.id);
-        let own =
-            (self.members.binary_search_by_key(&g.id, |m| m.0)).map_or(0, |k| self.members[k].1);
+        let (owner, id) = (usize::from(g.owner), g.id);
         move |edge| {
-            let all = (self.load.binary_search_by_key(&(owner, edge), |l| l.0))
-                .map_or(0, |k| self.load[k].1);
-            let part = (self.part.binary_search_by_key(&(id, edge), |l| l.0))
-                .map_or(0, |k| self.part[k].1);
-            own + all - part
+            let c = self.counts();
+            let all = c.load[owner * self.edges + edge as usize];
+            let Ok(k) = self.groups.binary_search_by_key(&id, |g| g.id) else {
+                return all;
+            };
+            let part = self.parts[k].get_or_init(|| {
+                let mut part = Vec::new();
+                c.each_crossing(k, &self.groups[k], |edge, units| part.push((edge, units)));
+                part.sort_unstable();
+                part.dedup_by(|b, a| {
+                    let same = a.0 == b.0;
+                    if same {
+                        a.1 += b.1;
+                    }
+                    same
+                });
+                part
+            });
+            let own = (part.binary_search_by_key(&edge, |p| p.0)).map_or(0, |k| part[k].1);
+            c.members[k] + all - own
+        }
+    }
+}
+
+impl Counts {
+    /// Calls `f` with each edge still ahead of the units on each route of
+    /// group `g`, the one at `k`, and the number of those units.
+    fn each_crossing(&self, k: usize, g: &Group, mut f: impl FnMut(u32, u32)) {
+        for (r, &(units, step)) in g.routes.iter().zip(&self.routes[self.first[k]..]) {
+            let Some(path) = r.path.as_ref().filter(|_| units > 0) else {
+                continue;
+            };
+            for s in path.steps.iter().skip(usize::from(step)) {
+                if let FlowTarget::Span { edge, .. } = s.target {
+                    f(edge, units);
+                }
+            }
         }
     }
 }
@@ -410,53 +500,14 @@ impl Sim {
         }
     }
 
-    /// Counts each player's land units on the way over every sector edge,
-    /// for routes to go round the busy gaps.
-    pub(crate) fn crowds(&self) -> Crowds {
-        // Per group: its members, and per route those on it and the
-        // earliest step any of them is on.
-        let list = &self.groups.list;
-        let mut members = vec![0u32; list.len()];
-        let mut on: Vec<Vec<(u32, u16)>> = (list.iter())
-            .map(|g| vec![(0, u16::MAX); g.routes.len()])
-            .collect();
-        for m in &self.units.mv {
-            if m.group == NO_GROUP {
-                continue;
-            }
-            let Ok(k) = list.binary_search_by_key(&m.group, |g| g.id) else {
-                continue;
-            };
-            members[k] += 1;
-            if !m.has(move_flags::NEED_ROUTE | move_flags::WAITING)
-                && let Some(r) = on[k].get_mut(usize::from(m.route))
-            {
-                *r = (r.0 + 1, r.1.min(m.step));
-            }
-        }
-        let mut load: Vec<((u8, u32), u32)> = Vec::new();
-        let mut part: Vec<((u32, u32), u32)> = Vec::new();
-        for (g, on) in list.iter().zip(&on) {
-            for (r, &(units, step)) in g.routes.iter().zip(on) {
-                let Some(path) = r.path.as_ref().filter(|_| units > 0) else {
-                    continue;
-                };
-                for s in path.steps.iter().skip(usize::from(step)) {
-                    if let FlowTarget::Span { edge, .. } = s.target {
-                        load.push(((g.owner, edge), units));
-                        part.push(((g.id, edge), units));
-                    }
-                }
-            }
-        }
-        sum_by_key(&mut load);
-        sum_by_key(&mut part);
-        let members = list.iter().zip(members).map(|(g, n)| (g.id, n)).collect();
-        Crowds {
-            load,
-            part,
-            members,
-        }
+    /// Each player's land units on the way over every sector edge, for
+    /// routes to go round the busy gaps.
+    pub(crate) fn crowds(&self) -> Crowds<'_> {
+        Crowds::new(
+            &self.groups.list,
+            &self.units.mv,
+            self.nav.edge_count() as usize,
+        )
     }
 
     /// Phase 2: finds each land unit's route step and the flow field it
@@ -1272,10 +1323,12 @@ mod tests {
         cmd(&mut sim, 0, CommandKind::Move { units, target });
         sim.tick();
         let crowds = sim.crowds();
-        assert!(!crowds.load.is_empty());
+        let load = &crowds.counts().load;
+        assert!(load.contains(&6), "the group is on its way over an edge");
         let on_way = crowds.on_way(&sim.groups.list[0]);
-        for &((_, edge), units) in &crowds.load {
-            assert_eq!((units, on_way(edge)), (6, 6));
+        for (edge, &units) in load.iter().enumerate() {
+            assert!(units == 0 || units == 6);
+            assert_eq!(on_way(edge as u32), 6);
         }
     }
 

@@ -805,7 +805,7 @@ impl NavGrid {
         (self.scols - 1) * self.srows
     }
 
-    fn edge_count(&self) -> u32 {
+    pub(crate) fn edge_count(&self) -> u32 {
         self.east_edges() + self.scols * (self.srows - 1)
     }
 
@@ -1360,8 +1360,15 @@ impl NavGrid {
                 break;
             }
             at.closed = true;
+            let from = at.via;
             let edge = self.edge(node / PORTAL_SLOTS);
             for via in [edge.a, edge.b] {
+                // The way back over the sector it came by leads nowhere
+                // new: its parent has offered every portal there, and the
+                // goal, a way that is no longer.
+                if via == from {
+                    continue;
+                }
                 let sd = &self.sectors[via as usize][ci];
                 let Some(idx) = sd.nodes.iter().position(|&n| n == node) else {
                     continue;
@@ -1438,30 +1445,13 @@ impl NavGrid {
         }
         let mut cost = [INF; SECTOR_LEN];
         dijkstra(&mask, &seeds, &[0; SECTOR_ROWS], &mut cost);
-        let mut dirs = vec![dir::NONE; SECTOR_LEN];
+        let mut dirs = directions(&mask, &cost);
         // A seed whose cost was not beaten by a neighbour crosses here.
         for &(i, start) in &seeds {
             let i = usize::from(i);
             if i < SECTOR_LEN && cost[i] == start {
                 dirs[i] = exit;
             }
-        }
-        for i in 0..SECTOR_LEN {
-            if cost[i] == INF || dirs[i] != dir::NONE {
-                continue;
-            }
-            let (x, y) = ((i as u32 % SECTOR) as i32, (i as u32 / SECTOR) as i32);
-            let mut best = (INF, dir::NONE);
-            for (k, &(dx, dy)) in DIR_STEPS.iter().enumerate() {
-                let Some(n) = step_local(passable(&mask), x, y, dx, dy) else {
-                    continue;
-                };
-                let c = cost[n].saturating_add(step_cost(&mask, i, n, dx != 0 && dy != 0));
-                if c < best.0 {
-                    best = (c, k as u8);
-                }
-            }
-            dirs[i] = best.1;
         }
         FlowField {
             key,
@@ -1582,6 +1572,7 @@ fn cells(costs: &Costs, ok: impl Fn(u8) -> bool) -> CellSet {
 }
 
 /// Whether a local cell, inside the sector, is passable.
+#[cfg(test)]
 fn passable(costs: &Costs) -> impl Fn(i32, i32) -> bool + '_ {
     |x, y| costs[y as usize * SECTOR_ROWS + x as usize] != 0
 }
@@ -1769,6 +1760,63 @@ fn dijkstra(mask: &Costs, seeds: &[(u16, u32)], want: &CellSet, cost: &mut [u32;
     }
 }
 
+/// The direction of the first step of a shortest path from each cell, given
+/// every cell's distance: the neighbour through which it is nearest, and of
+/// several the first in [`DIR_STEPS`].
+///
+/// It takes one direction and one row at a time, over a copy with a blocked
+/// border, so that the compiler can work on many cells at once.
+fn directions(mask: &Costs, cost: &[u32; SECTOR_LEN]) -> Vec<u8> {
+    const ROWS: usize = SECTOR_ROWS;
+    let mut weight = [[0u16; ROWS + 2]; ROWS + 2];
+    let mut far = [[INF; ROWS + 2]; ROWS + 2];
+    for y in 0..ROWS {
+        for x in 0..ROWS {
+            weight[y + 1][x + 1] = u16::from(mask[y * ROWS + x]);
+            far[y + 1][x + 1] = cost[y * ROWS + x];
+        }
+    }
+    let mut dirs = vec![dir::NONE; SECTOR_LEN];
+    for (y, dirs) in dirs.as_chunks_mut::<ROWS>().0.iter_mut().enumerate() {
+        // The 32 cells of row `y`, moved by a step of (dx, dy).
+        let at = |dx: i32, dy: i32| {
+            let y = (y + 1).wrapping_add_signed(dy as isize);
+            (y, 1usize.wrapping_add_signed(dx as isize))
+        };
+        let weights = |dx, dy| -> &[u16; ROWS] {
+            let (y, x) = at(dx, dy);
+            weight[y][x..].first_chunk().expect("within the border")
+        };
+        let own = weights(0, 0);
+        let mut best = [INF; ROWS];
+        let mut way = [u32::from(dir::NONE); ROWS];
+        for (k, &(dx, dy)) in DIR_STEPS.iter().enumerate() {
+            let (ny, nx) = at(dx, dy);
+            let next: &[u32; ROWS] = far[ny][nx..].first_chunk().expect("within the border");
+            let (to, side, front) = (weights(dx, dy), weights(dx, 0), weights(0, dy));
+            let base = if dx != 0 && dy != 0 { DIAG } else { ORTHO } as u16;
+            let mut step = [0u16; ROWS];
+            for x in 0..ROWS {
+                // Of a straight step, one side is the cell itself.
+                let open = own[x] != 0 && side[x] != 0 && front[x] != 0;
+                let cost = base * (own[x] + to[x]) / (2 * OPEN as u16);
+                step[x] = if open { cost } else { u16::MAX };
+            }
+            for x in 0..ROWS {
+                let open = step[x] != u16::MAX && next[x] != INF;
+                let c = next[x].wrapping_add(u32::from(step[x]));
+                let nearer = open && c < best[x];
+                best[x] = if nearer { c } else { best[x] };
+                way[x] = if nearer { k as u32 } else { way[x] };
+            }
+        }
+        for x in 0..ROWS {
+            dirs[x] = way[x] as u8;
+        }
+    }
+    dirs
+}
+
 /// The cost of a step between neighbouring cells `a` and `b`, the same
 /// either way.
 fn step_cost(mask: &Costs, a: usize, b: usize, diagonal: bool) -> u32 {
@@ -1896,6 +1944,38 @@ mod tests {
             dijkstra_by_heap(&mask, &seeds, &mut want);
             dijkstra(&mask, &seeds, &[0; SECTOR_ROWS], &mut got);
             assert_eq!(want, got, "case {case}");
+        }
+    }
+
+    /// Directions worked out a row at a time, against each cell on its own.
+    #[test]
+    fn directions_match_the_cells() {
+        for case in 0..2_000u64 {
+            let blocked = [0, 5, 20, 40, 60][case as usize % 5];
+            let mask = random_mask(case, blocked, 100 * (case % 2));
+            let r = |k: u64, n: u64| rand_u64(case, k as u32, 7, 0) % n;
+            let seeds: Vec<(u16, u32)> = (0..1 + r(5_000, 8))
+                .map(|k| (r(6_000 + k, 1_024) as u16, r(7_000 + k, 400) as u32))
+                .collect();
+            let mut cost = [0; SECTOR_LEN];
+            dijkstra(&mask, &seeds, &[0; SECTOR_ROWS], &mut cost);
+            let got = directions(&mask, &cost);
+            for i in 0..SECTOR_LEN {
+                let (x, y) = ((i as u32 % SECTOR) as i32, (i as u32 / SECTOR) as i32);
+                let mut best = (INF, dir::NONE);
+                for (k, &(dx, dy)) in DIR_STEPS.iter().enumerate() {
+                    let Some(n) = step_local(passable(&mask), x, y, dx, dy) else {
+                        continue;
+                    };
+                    let step = step_cost(&mask, i, n, dx != 0 && dy != 0);
+                    let c = cost[n].saturating_add(step);
+                    if c < best.0 {
+                        best = (c, k as u8);
+                    }
+                }
+                let want = if mask[i] == 0 { dir::NONE } else { best.1 };
+                assert_eq!(got[i], want, "case {case}, cell {i}");
+            }
         }
     }
 

@@ -15,6 +15,8 @@
 //! or with no clear line to it, follows the group's route instead. Near
 //! the goal the march ends, and the members go to their slots there.
 
+use rayon::prelude::*;
+
 use super::{Scratch, heading_vec, slide, step_for, wrap_angle};
 use crate::groups::{Group, Groups, Route, WaypointKind};
 use crate::heightmap::Heightmap;
@@ -365,32 +367,41 @@ impl Sim {
         if !self.groups.list.iter().any(due) {
             return;
         }
-        let crowds = self.crowds();
-        let nav = &self.nav;
-        let mut ended = Vec::new();
-        for g in &mut self.groups.list {
-            let crowd = crowds.on_way(g);
-            let Some(march) = &mut g.march else {
-                continue;
-            };
-            if !march.lead.has(move_flags::NEED_ROUTE) {
-                continue;
-            }
-            let cell = nav.cell_at(march.anchor);
-            let (sector, region) = (nav.sector_of_cell(cell), nav.region(cell, march.class));
-            let have = g
-                .routes
-                .iter()
-                .position(|r| (r.class, r.sector, r.region) == (march.class, sector, region));
-            let k = have.unwrap_or_else(|| {
-                g.routes.push(Route {
+        // Which route each such anchor takes: one that its group has, or a
+        // new one.
+        let (crowds, nav) = (self.crowds(), &self.nav);
+        let found: Vec<(usize, Result<usize, Route>)> = (self.groups.list.par_iter().enumerate())
+            .filter(|(_, g)| due(g))
+            .filter_map(|(i, g)| {
+                let march = g.march.as_ref()?;
+                let cell = nav.cell_at(march.anchor);
+                let (sector, region) = (nav.sector_of_cell(cell), nav.region(cell, march.class));
+                let have = (g.routes.iter())
+                    .position(|r| (r.class, r.sector, r.region) == (march.class, sector, region));
+                let route = have.ok_or_else(|| Route {
                     class: march.class,
                     sector,
                     region,
-                    path: nav.find_path_in_crowd(march.anchor, g.goal, march.class, &crowd),
+                    path: nav.find_path_in_crowd(
+                        march.anchor,
+                        g.goal,
+                        march.class,
+                        crowds.on_way(g),
+                    ),
                 });
+                Some((i, route))
+            })
+            .collect();
+        let mut ended = Vec::new();
+        for (i, route) in found {
+            let g = &mut self.groups.list[i];
+            let k = route.unwrap_or_else(|new| {
+                g.routes.push(new);
                 g.routes.len() - 1
             });
+            let Some(march) = &mut g.march else {
+                continue;
+            };
             let path = g.routes[k].path.as_ref();
             if path.is_none_or(|p| (p.goal - g.goal).length() > SHORT_M) {
                 ended.push(g.id);
