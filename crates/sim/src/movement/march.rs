@@ -25,8 +25,10 @@ use crate::units::{MoveState, NO_GROUP, NO_ROUTE, Order, move_flags};
 
 /// The fewest members that march in formation.
 const MIN_MEMBERS: usize = 3;
-/// A group with less than this to go does not form up.
-const MIN_MARCH_M: f32 = 150.0;
+/// A group with less than this to go does not form up: it closes in at once,
+/// each unit at its own best speed. A wave that formed up this near a
+/// defended base did it under fire, and traded a third worse.
+const MIN_MARCH_M: f32 = 1_200.0;
 /// The march ends once the anchor is this near the goal.
 const END_M: f32 = 60.0;
 /// A route that ends this far short of the goal is not marched.
@@ -44,8 +46,10 @@ const IN_PLACE_M: f32 = 25.0;
 const STRAGGLER_M: f32 = 400.0;
 /// A member steers straight at its station from within this distance.
 const STATION_M: f32 = 150.0;
-/// The anchor's pace with every member out of place.
-const CREEP: f32 = 0.15;
+/// The anchor's pace with every member out of place. Large armies are never
+/// all in place, so a much lower pace held them on the way for most of a
+/// match.
+const CREEP: f32 = 0.8;
 /// Full pace at this share of members in place, and [`CREEP`] at
 /// [`SHARE_CREEP`].
 const SHARE_FULL: f32 = 0.85;
