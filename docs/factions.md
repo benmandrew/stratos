@@ -39,6 +39,10 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - Experimentals are tier 4, cost about 20,000 mass and 200,000 energy, and count as one unit toward the cap.
 - T3 engineers build Bastion's and Lattice's experimentals in the open, from a site that several engineers can work on. The site can be seen, attacked and cancelled like a structure's. When it is complete, the unit stands in its place.
 - An experimental cannot board a transport. Its wreck holds 80% of its mass, as others do.
+- The site is a T3 structure with the unit's cost. It blocks the ground while it stands, and engineers can repair it. The unit starts with the share of its health that the site had. Factories cannot build experimentals.
+- At the unit cap, a finished site waits until a place is free, and takes it before any factory does. Until then it can be hit, or cancelled with a refund, so its mass is not lost.
+- An experimental's combat value per mass is about 2× that of T1, against 1.7× for T3, and counts its shield.
+- In a formation, experimentals stand in rows of their own in front.
 
 ## Bastion
 
@@ -53,8 +57,12 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ### Provisional rules: siege walker
 
-- Health 100,000, speed 4 m/s, footprint radius 18 m. A personal shield of 20,000 regenerates 100/s, and absorbs shots as a generator's bubble does.
-- Two siege cannons reach 400 m with a blast. Anti-air flak covers it to 250 m.
+- Health 260,000, speed 4 m/s, footprint radius 18 m. The first draft had 100,000 health, which gave it less combat value per mass than T3 units.
+- A personal shield of 20,000 regenerates 100/s and needs no energy. It absorbs a whole shot with no blast, as a generator's bubble does. Once down, it returns at half its pool after 20 s. A crashing aircraft's blast goes through it.
+- Twin siege cannons reach 400 m and fire every 4 s, for 36,000 damage with a 10 m blast. Rapid light shells of the same damage per second killed 33 assault walkers without losing any health, because a shell that kills a walker wastes little; heavy, slow shells waste most of their damage on small units.
+- Anti-air flak covers it to 250 m, for 60 damage every 0.5 s with a 12 m blast.
+- It takes a T3 engineer 500 s to build, and five of them 100 s.
+- One siege walker beats an equal mass of assault walkers in the open, and breaks a line of 26 T2 point defences held by T3 units on which the same mass of assault walkers dies.
 
 ## Brood
 

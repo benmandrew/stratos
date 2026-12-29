@@ -9,8 +9,9 @@
 use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
 use crate::nav::CELL_M;
+use crate::sim::TICK_SECONDS;
 use crate::slots::SlotTable;
-use crate::structure_types::StructureTypeId;
+use crate::structure_types::{ShieldStats, StructureTypeId};
 use crate::unit_types::UnitTypeId;
 use crate::units::{Combat, EntityId, NO_GROUP, write_combat};
 
@@ -92,8 +93,9 @@ impl Factory {
     };
 }
 
-/// A shield generator's bubble, per structure. Every other structure keeps
-/// the default, a shield that is down with no delay.
+/// A shield generator's bubble, per structure, or a unit's personal
+/// shield, per unit. Every other structure and unit keeps the default, a
+/// shield that is down with no delay.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShieldState {
     /// Health left in the bubble; zero while it is down.
@@ -107,6 +109,36 @@ impl ShieldState {
     /// Whether the bubble absorbs shots.
     pub fn is_up(&self) -> bool {
         self.hp > 0.0
+    }
+
+    /// Takes `amount` from a bubble that is up; at zero it drops and
+    /// starts to recharge.
+    pub(crate) fn absorb(&mut self, amount: f32, def: &ShieldStats) {
+        self.hp -= amount;
+        if self.hp <= 0.0 {
+            self.hp = 0.0;
+            self.down = def.recharge_ticks();
+        }
+    }
+
+    /// One tick of regeneration, or of the recharge while it is down.
+    pub(crate) fn recover(&mut self, def: &ShieldStats) {
+        if self.down > 0 {
+            self.down -= 1;
+            if self.down == 0 {
+                self.hp = def.restore * def.health;
+            }
+        } else {
+            self.hp = (self.hp + def.regen * TICK_SECONDS).min(def.health);
+        }
+    }
+
+    /// Whether the state can occur under `def`.
+    pub(crate) fn fits(&self, def: &ShieldStats) -> bool {
+        self.hp.is_finite()
+            && (0.0..=def.health).contains(&self.hp)
+            && self.down <= def.recharge_ticks()
+            && (self.down == 0 || self.hp == 0.0)
     }
 }
 
@@ -393,17 +425,10 @@ impl Structures {
                 None if sh != ShieldState::default() => {
                     return Err(format!("structure {i} ({}) has a shield", t.name));
                 }
-                Some(def) => {
-                    let ok = sh.hp.is_finite()
-                        && (0.0..=def.health).contains(&sh.hp)
-                        && sh.down <= def.recharge_ticks()
-                        && (sh.down == 0 || sh.hp == 0.0)
-                        && (b >= 1.0 || sh.hp == 0.0);
-                    if !ok {
-                        return Err(format!("structure {i} ({}) has shield {sh:?}", t.name));
-                    }
+                Some(def) if !sh.fits(&def) || (b < 1.0 && sh.is_up()) => {
+                    return Err(format!("structure {i} ({}) has shield {sh:?}", t.name));
                 }
-                None => {}
+                _ => {}
             }
             if !self.z[i].is_finite() {
                 return Err(format!("structure {i} at height {}", self.z[i]));

@@ -56,6 +56,10 @@ const SETUP_SOURCE: EntityId = EntityId(u64::MAX - 1);
 /// in, in cells.
 const SLOT_SNAP_RADIUS: u32 = 8;
 
+/// Land units with a larger footprint radius are giants, which take rows
+/// of their own in a formation. Only tier 4 units are.
+const GIANT_RADIUS_M: f32 = 12.0;
+
 /// An attack group's goal follows its target once the target is this far
 /// from it, checked once in this many ticks, staggered by group.
 const ATTACK_FOLLOW_M: f32 = 40.0;
@@ -890,7 +894,7 @@ impl Sim {
         unit_type: UnitTypeId,
         count: u32,
     ) {
-        let Some(ut) = unit_type.get().filter(|t| t.buildable) else {
+        let Some(ut) = unit_type.get().filter(|t| t.factory_built()) else {
             return;
         };
         if !self.faction(player).has_unit(unit_type) {
@@ -942,14 +946,15 @@ impl Sim {
         }
     }
 
-    /// Cancels the work of a structure: removes an unfinished one, stops
+    /// Cancels the work of a structure: removes an unfinished one, or the
+    /// finished site of a tier 4 unit that waits for a place, stops
     /// an upgrade, or drops a factory's current unit, with a refund of
     /// what was spent.
     fn cancel(&mut self, j: usize, seq: &mut u32) {
         let s = &mut self.structures;
         let owner = s.owner[j];
         let t = s.stype[j].def();
-        if !s.is_complete(j) {
+        if !s.is_complete(j) || t.assembles.is_some() {
             let h = s.handle_at(j);
             let target = s.id[j];
             let kind = EventKind::RemoveStructure {
@@ -1153,17 +1158,41 @@ impl Sim {
     }
 
     /// Gives units `rows` of group `group` formation slots round its goal,
-    /// facing its heading, and a fresh move state under `order`.
+    /// facing its heading, and a fresh move state under `order`. Giants
+    /// among smaller land units stand in rows of their own in front, so
+    /// that they do not spread out the rest.
     pub(crate) fn form(&mut self, group: u32, rows: &[usize], order: Order) {
         let Some(g) = self.groups.get(group) else {
             return;
         };
         let (layer, goal, heading) = (g.layer, g.goal, g.heading);
-        let (_, _, radius) = self.muster(rows);
-        let u = &self.units;
-        let members: Vec<(Vec2, u64)> = rows.iter().map(|&i| (u.pos[i].xy(), u.id[i].0)).collect();
-        let slots = formation(goal, heading, 2.0 * radius + gap(layer), &members);
-        self.assign(group, layer, rows, &slots, goal, order);
+        let slots_of = |rows: &[usize], at: Vec2| {
+            let (_, _, radius) = self.muster(rows);
+            let u = &self.units;
+            let members: Vec<(Vec2, u64)> =
+                rows.iter().map(|&i| (u.pos[i].xy(), u.id[i].0)).collect();
+            formation(at, heading, 2.0 * radius + gap(layer), &members)
+        };
+        let (giants, rest): (Vec<usize>, Vec<usize>) =
+            (rows.iter()).partition(|&&i| self.units.unit_type[i].def().radius > GIANT_RADIUS_M);
+        if layer == Layer::Air || giants.is_empty() || rest.is_empty() {
+            let slots = slots_of(rows, goal);
+            self.assign(group, layer, rows, &slots, goal, order);
+            return;
+        }
+        let slots = slots_of(&rest, goal);
+        // The giants' rows start a gap ahead of the front row.
+        let fwd = Vec2::new(libm::cosf(heading), libm::sinf(heading));
+        let extent = |slots: &[Vec2], at: Vec2| {
+            (slots.iter()).fold(0.0f32, |m, &s| m.max((s - at).dot(fwd).abs()))
+        };
+        let (_, _, small) = self.muster(&rest);
+        let (_, _, large) = self.muster(&giants);
+        let depth = extent(&slots_of(&giants, goal), goal);
+        let ahead = extent(&slots, goal) + small + gap(layer) + large + depth;
+        let front = slots_of(&giants, goal + fwd * ahead);
+        self.assign(group, layer, &rest, &slots, goal, order);
+        self.assign(group, layer, &giants, &front, goal, order);
     }
 
     /// Sends units `rows` of group `group` to `slots`, one each, moved
@@ -1236,8 +1265,9 @@ impl Sim {
                     }
                 }
                 EventKind::Crash { unit, amount } => {
-                    self.hurt(unit, amount);
+                    self.wound(unit, amount);
                 }
+                EventKind::Assemble { structure } => self.assemble(structure, &mut touched),
                 EventKind::SpawnProjectile(p) => {
                     let id = EntityId(self.next_entity_id);
                     self.next_entity_id += 1;
@@ -1303,11 +1333,7 @@ impl Sim {
                         if let Some(def) = def
                             && sh.is_up()
                         {
-                            sh.hp -= amount;
-                            if sh.hp <= 0.0 {
-                                sh.hp = 0.0;
-                                sh.down = def.recharge_ticks();
-                            }
+                            sh.absorb(amount, &def);
                         }
                     }
                 }
@@ -1524,9 +1550,49 @@ impl Sim {
         self.stats.lost[usize::from(owner)] += 1;
     }
 
+    /// Phase 6: replaces a finished site by the unit it assembles, with
+    /// the share of its health that the site has. No land unit is in the
+    /// way, as the site blocked its cells until now.
+    fn assemble(&mut self, structure: StructureHandle, touched: &mut Vec<u32>) {
+        let s = &self.structures;
+        let Some(j) = s.dense_index(structure) else {
+            return;
+        };
+        let stype = s.stype[j];
+        let Some(unit_type) = stype.def().assembles else {
+            return;
+        };
+        let (owner, footprint) = (s.owner[j], s.footprint[j]);
+        // Build steps add up with rounding, so a site never hit may lack a
+        // little.
+        let share = s.health[j] / stype.def().health;
+        let share = if share > 0.999 { 1.0 } else { share };
+        self.remove_structure(structure, touched);
+        self.drop_build_jobs(owner, stype, footprint);
+        let h = self.spawn(owner, unit_type, footprint.centre(), None);
+        if let Some(i) = self.units.dense_index(h) {
+            self.units.health[i] = share * unit_type.def().health;
+        }
+        self.stats.produced += 1;
+    }
+
+    /// Phase 6: a shot's damage to a unit. A personal shield that is up
+    /// takes all of it, even if it drops. Returns the unit's row if it
+    /// lives.
+    fn hurt(&mut self, unit: UnitHandle, amount: f32) -> Option<usize> {
+        let i = self.units.dense_index(unit)?;
+        if let Some(def) = &self.units.unit_type[i].def().shield
+            && self.units.shield[i].is_up()
+        {
+            self.units.shield[i].absorb(amount, def);
+            return Some(i);
+        }
+        self.wound(unit, amount)
+    }
+
     /// Phase 6: takes `amount` of health from a unit, if it is still
     /// alive. At zero it dies; otherwise its row is returned.
-    fn hurt(&mut self, unit: UnitHandle, amount: f32) -> Option<usize> {
+    fn wound(&mut self, unit: UnitHandle, amount: f32) -> Option<usize> {
         let i = self.units.dense_index(unit)?;
         let h = &mut self.units.health[i];
         *h -= amount;
@@ -1689,7 +1755,13 @@ impl Sim {
         }
     }
 
-    fn spawn(&mut self, owner: u8, unit_type: UnitTypeId, pos: Vec2, rally: Option<Vec2>) {
+    fn spawn(
+        &mut self,
+        owner: u8,
+        unit_type: UnitTypeId,
+        pos: Vec2,
+        rally: Option<Vec2>,
+    ) -> UnitHandle {
         let id = EntityId(self.next_entity_id);
         self.next_entity_id += 1;
         let t = unit_type.def();
@@ -1731,6 +1803,7 @@ impl Sim {
                 _ => self.order_units(owner, &[h], r, Order::Move, None),
             }
         }
+        h
     }
 
     /// After structures change: drop flow fields over the changed sectors,

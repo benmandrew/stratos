@@ -79,7 +79,7 @@ fn wreck() -> impl Strategy<Value = WreckHandle> {
 
 /// Mostly real structure types, some unknown.
 fn structure_type() -> impl Strategy<Value = StructureTypeId> {
-    prop_oneof![8 => 0u8..24, 1 => any::<u8>()].prop_map(StructureTypeId)
+    prop_oneof![8 => 0u8..25, 1 => any::<u8>()].prop_map(StructureTypeId)
 }
 
 /// Economy and building commands.
@@ -108,14 +108,14 @@ fn economy_kind() -> impl Strategy<Value = CommandKind> {
         1 => (units(), point(), any::<bool>())
             .prop_map(|(units, to, queue)| CommandKind::PatrolReclaim { units, to, queue }),
         1 => units().prop_map(|units| CommandKind::Stop { units }),
-        3 => (structures(), 0u8..25, 0u32..30).prop_map(|(factories, t, count)| {
+        3 => (structures(), 0u8..26, 0u32..30).prop_map(|(factories, t, count)| {
             CommandKind::QueueUnits {
                 factories,
                 unit_type: UnitTypeId(t),
                 count,
             }
         }),
-        1 => (structures(), 0u8..25, 0u32..30).prop_map(|(factories, t, count)| {
+        1 => (structures(), 0u8..26, 0u32..30).prop_map(|(factories, t, count)| {
             CommandKind::DequeueUnits {
                 factories,
                 unit_type: UnitTypeId(t),
@@ -171,7 +171,7 @@ fn carry_kind() -> impl Strategy<Value = CommandKind> {
 
 fn kind() -> impl Strategy<Value = CommandKind> {
     prop_oneof![
-        3 => (point(), 0u8..25).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+        3 => (point(), 0u8..26).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
             unit_type: UnitTypeId(t),
         }),

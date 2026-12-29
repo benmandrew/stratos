@@ -46,9 +46,7 @@ use crate::slots::SlotTable;
 use crate::spatial::{SpatialGrid, StructureGrid, max_step};
 use crate::structure_types::StructureTypeId;
 use crate::structures::{Footprint, ShieldState, StructureHandle, Structures};
-use crate::unit_types::{
-    GRAVITY, Layer, MAX_RADIUS, Targets, UnitType, UnitTypeId, Weapon, WeaponKind,
-};
+use crate::unit_types::{GRAVITY, Layer, Targets, UnitType, UnitTypeId, Weapon, WeaponKind};
 use crate::units::{Combat, EntityId, Order, Target, UnitHandle, Units};
 
 /// Each shooter looks for new targets once in this many ticks, on the tick
@@ -253,6 +251,8 @@ pub(crate) struct World<'a> {
     pub types: &'a [UnitTypeId],
     pub owner: &'a [u8],
     pub slots: &'a SlotTable,
+    /// Each unit's personal shield.
+    pub shield: &'a [ShieldState],
     pub st: StructView<'a>,
     pub intel: &'a Intel,
 }
@@ -272,6 +272,16 @@ impl World<'_> {
 
     pub fn centre(&self, j: usize) -> Vec3 {
         centre(self.pos[j], self.types[j].def())
+    }
+
+    /// The centre of a unit's personal shield, if `r` is a unit with one
+    /// that is up. The shield is the unit's bounding sphere, so a shot
+    /// that hits the unit stops on it.
+    pub fn personal_shield(&self, r: Row) -> Option<Vec3> {
+        match r {
+            Row::Unit(j) if self.shield[j].is_up() => Some(self.centre(j)),
+            _ => None,
+        }
     }
 
     /// The unit's velocity over the last tick.
@@ -404,7 +414,7 @@ impl World<'_> {
         let limit = terrain.unwrap_or(1.0);
         let mut best: Option<(f32, EntityId, Struck)> = None;
         let mid = ((a + b) * 0.5).xy();
-        let reach = |layer| len * 0.5 + MAX_RADIUS + max_step(layer) + fuse;
+        let reach = |layer| len * 0.5 + self.grid.layer(layer).max_radius + max_step(layer) + fuse;
         let mut offer = |s: f32, id: EntityId, r: Struck| {
             if s <= limit && best.is_none_or(|(bs, bid, _)| (s, id) < (bs, bid)) {
                 best = Some((s, id, r));
@@ -542,7 +552,7 @@ impl World<'_> {
         owner: u8,
         mut f: impl FnMut(Row),
     ) {
-        let reach = |layer| radius + MAX_RADIUS + max_step(layer);
+        let reach = |layer| radius + self.grid.layer(layer).max_radius + max_step(layer);
         let mut cover: Vec<(Vec3, f32)> = Vec::new();
         self.st
             .for_each_enemy_bubble(p.xy(), reach(Layer::Air), owner, |c, r, _| {
@@ -839,6 +849,7 @@ impl Sim {
             order,
             combat,
             slots,
+            shield,
             ..
         } = &mut self.units;
         let s = &self.structures;
@@ -852,6 +863,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
+            shield,
             st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
@@ -893,6 +905,7 @@ impl Sim {
             types: &u.unit_type,
             owner: &u.owner,
             slots: &u.slots,
+            shield: &u.shield,
             st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
@@ -928,6 +941,7 @@ impl Sim {
             unit_type,
             combat,
             slots,
+            shield,
             heading,
             ..
         } = &mut self.units;
@@ -943,6 +957,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
+            shield,
             st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
@@ -981,6 +996,7 @@ impl Sim {
             types: &u.unit_type,
             owner: &u.owner,
             slots: &u.slots,
+            shield: &u.shield,
             st: struct_view!(s, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
@@ -1418,7 +1434,10 @@ fn fire_ray(
         radius: 0.0,
         source,
         seq: slot as u32,
-        shield: hit.shield.and_then(|j| world.st.bubble(j)).map(|(c, _)| c),
+        shield: match hit.row {
+            Some(r) => world.personal_shield(r),
+            None => (hit.shield.and_then(|j| world.st.bubble(j))).map(|(c, _)| c),
+        },
     });
 }
 

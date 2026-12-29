@@ -22,7 +22,7 @@ use crate::math::{Vec2, Vec3};
 use crate::rng::{rand_f32, stream};
 use crate::sim::{Sim, TICK_SECONDS};
 use crate::spatial::max_step;
-use crate::unit_types::{GRAVITY, Layer, MAX_RADIUS, UnitTypeId};
+use crate::unit_types::{GRAVITY, Layer, UnitTypeId};
 use crate::units::{EntityId, write_vec3};
 
 /// The longest fall, in ticks. From the highest terrain an aircraft
@@ -255,29 +255,28 @@ impl Sim {
         };
         let p = f.land;
         // The grid holds start-of-tick positions.
-        let reach = |layer| radius + MAX_RADIUS + max_step(layer);
         let u = &self.units;
         let mut seq = 0;
         for layer in [Layer::Land, Layer::Air] {
             let g = self.spatial.layer(layer);
-            self.spatial
-                .for_each_near(layer, p.xy(), reach(layer), |e| {
-                    let j = g.rows[e] as usize;
-                    let t = u.unit_type[j].def();
-                    let r = radius + t.radius;
-                    if (centre(u.pos[j], t) - p).length_squared() <= r * r {
-                        self.events.push(Event {
-                            target: u.id[j],
-                            source: f.id,
-                            seq,
-                            kind: EventKind::Crash {
-                                unit: u.handle_at(j),
-                                amount,
-                            },
-                        });
-                        seq += 1;
-                    }
-                });
+            let reach = radius + g.max_radius + max_step(layer);
+            self.spatial.for_each_near(layer, p.xy(), reach, |e| {
+                let j = g.rows[e] as usize;
+                let t = u.unit_type[j].def();
+                let r = radius + t.radius;
+                if (centre(u.pos[j], t) - p).length_squared() <= r * r {
+                    self.events.push(Event {
+                        target: u.id[j],
+                        source: f.id,
+                        seq,
+                        kind: EventKind::Crash {
+                            unit: u.handle_at(j),
+                            amount,
+                        },
+                    });
+                    seq += 1;
+                }
+            });
         }
         self.impacts.push(Impact {
             pos: p,

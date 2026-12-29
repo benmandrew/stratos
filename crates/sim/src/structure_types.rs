@@ -28,7 +28,7 @@ mod brood;
 mod lattice;
 
 use crate::faction::Faction;
-use crate::unit_types::{Layer, Targets, Weapon, WeaponKind, weapon};
+use crate::unit_types::{Layer, Targets, UNIT_TYPES, UnitTypeId, Weapon, WeaponKind, weapon};
 
 /// Most structures one player may have at once.
 pub const STRUCTURE_CAP: usize = 1_000;
@@ -58,6 +58,10 @@ pub enum StructureKind {
     Shield,
     /// Long-range artillery: a gun that reaches across much of the map.
     Artillery,
+    /// The site of a tier 4 unit. Engineers build it as they build any
+    /// structure, but when it is complete the unit stands in its place:
+    /// see [`StructureType::assembles`].
+    Assembly,
 }
 
 impl StructureKind {
@@ -75,7 +79,9 @@ impl StructureKind {
     }
 }
 
-/// A shield generator's bubble.
+/// A shield generator's bubble, or a unit's personal shield: see
+/// [`UnitType::shield`](crate::UnitType::shield). What follows is the
+/// generator's.
 ///
 /// The bubble is a sphere round the centre of the footprint, at ground
 /// height. While up, it absorbs every enemy shot that meets its surface
@@ -149,6 +155,10 @@ pub struct StructureType {
     /// The faction that may build it, or none if every faction shares
     /// it.
     pub faction: Option<Faction>,
+    /// For an [`Assembly`](StructureKind::Assembly) site, the unit that
+    /// replaces it once complete. If the owner is at the unit cap, the
+    /// finished site stands until there is room.
+    pub assembles: Option<UnitTypeId>,
 }
 
 impl StructureType {
@@ -198,6 +208,7 @@ impl StructureTypeId {
     pub const RADAR_T3: Self = Self(21);
     pub const SHIELD_GENERATOR: Self = Self(22);
     pub const ARTILLERY_T3: Self = Self(23);
+    pub const SIEGE_WALKER_SITE: Self = Self(24);
 
     /// The type's stats, or `None` if the ID names no type.
     pub fn get(self) -> Option<&'static StructureType> {
@@ -338,11 +349,35 @@ const fn structure(name: &'static str, kind: StructureKind, tier: u8) -> Structu
         energy_upkeep: 0.0,
         shield: None,
         faction: Some(Faction::Bastion),
+        assembles: None,
     }
 }
 
+/// The site of a tier 4 unit of type `id`, for the entry of the same
+/// name. It costs what the unit does, a T3 engineer builds it, and its
+/// footprint is wide enough that the unit fits on its middle cell however
+/// close the structures round it stand.
+const fn assembly(id: UnitTypeId, name: &'static str) -> StructureType {
+    let u = &UNIT_TYPES[id.0 as usize];
+    StructureType {
+        cells: 2 * u.clearance as u32 - 1,
+        height: u.radius,
+        health: 20_000.0,
+        mass: u.mass,
+        energy: u.energy,
+        work: u.build_time * T3_BUILD_RATE,
+        vision: 200.0,
+        assembles: Some(id),
+        faction: u.faction,
+        ..structure(name, StructureKind::Assembly, 3)
+    }
+}
+
+/// A T3 engineer's build rate, in T1-engineer units.
+const T3_BUILD_RATE: f32 = UNIT_TYPES[UnitTypeId::ENGINEER_T3.0 as usize].build_rate;
+
 /// Bastion's table, after the debug block, which belongs to nobody.
-const BASTION: [StructureType; 24] = [
+const BASTION: [StructureType; 25] = [
     // Debug obstacle; any size, from debug commands only.
     StructureType {
         tier: 0,
@@ -652,6 +687,8 @@ const BASTION: [StructureType; 24] = [
         vision: 300.0,
         ..structure("long-range artillery", StructureKind::Artillery, 3)
     },
+    // ---- Sites of tier 4 units ----
+    assembly(UnitTypeId::SIEGE_WALKER, "siege walker"),
 ];
 
 /// Every structure type, by ID: Bastion's table, then Brood's, then Lattice's.
@@ -675,7 +712,9 @@ pub const STRUCTURE_TYPES: [StructureType;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit_types::{GRAVITY, MAX_RANGE, MAX_STRUCTURE_RANGE, MAX_WEAPONS, UnitTypeId};
+    use crate::unit_types::{
+        EXPERIMENTAL_TIER, GRAVITY, MAX_RANGE, MAX_STRUCTURE_RANGE, MAX_WEAPONS,
+    };
 
     #[test]
     fn table_is_consistent() {
@@ -714,6 +753,15 @@ mod tests {
                 !t.weapons.is_empty()
             );
             assert_eq!(t.kind == StructureKind::Shield, t.shield.is_some());
+            assert_eq!(t.kind == StructureKind::Assembly, t.assembles.is_some());
+            if let Some(u) = t.assembles.map(UnitTypeId::def) {
+                assert_eq!(u.tier, EXPERIMENTAL_TIER);
+                assert_eq!(u.layer, Layer::Land, "a site stands on the ground");
+                assert_eq!((t.mass, t.energy, t.name), (u.mass, u.energy, u.name));
+                // The unit appears on the middle cell, which must have its
+                // clearance whatever stands round the site.
+                assert!(t.cells % 2 == 1 && t.cells > 2 * (u32::from(u.clearance) - 1));
+            }
             if let Some(sh) = t.shield {
                 assert!(sh.radius > 0.5 * t.size_m() && sh.health > 0.0 && sh.regen > 0.0);
                 assert!((0.0..=1.0).contains(&sh.restore) && sh.recharge_ticks() > 1);
@@ -748,11 +796,15 @@ mod tests {
         assert_eq!(tiers(StructureKind::Shield), [3]);
         assert_eq!(tiers(StructureKind::Artillery), [3]);
         // Long-range artillery reaches about 12 km, fires on radar, and
-        // costs more than anything else built.
+        // costs more than any other lasting structure.
         let lra = StructureTypeId::ARTILLERY_T3.def();
         let gun = &lra.weapons[0];
         assert!(gun.range >= 10_000.0 && gun.fires_on_radar() && gun.damage_radius >= 20.0);
-        assert!(STRUCTURE_TYPES.iter().all(|t| t.mass <= lra.mass));
+        assert!(
+            STRUCTURE_TYPES
+                .iter()
+                .all(|t| t.mass <= lra.mass || t.kind == StructureKind::Assembly)
+        );
         // Radar reaches further, and costs more to run, by tier. Each tier
         // is built, not upgraded.
         let radars = [

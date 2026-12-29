@@ -775,7 +775,9 @@ fn legs(b: &mut MeshBuilder, hip: f32, half: f32, thick: f32) {
     }
 }
 
-fn assault_walker(r: f32) -> Model {
+/// The assault walker, or with `siege` the siege walker's placeholder,
+/// which only has a second barrel on each arm.
+fn assault_walker(r: f32, siege: bool) -> Model {
     let mut b = MeshBuilder::new();
     let hip = 1.25 * r;
     legs(&mut b, hip, 0.42 * r, 0.24 * r);
@@ -807,6 +809,9 @@ fn assault_walker(r: f32) -> Model {
             Paint::HULL,
         );
         gun(&mut t, 0.3 * r, 0.2 * r, z, 0.8 * r, 0.06 * r, 0.0);
+        if siege {
+            gun(&mut t, 0.3 * r, 0.45 * r, z, 0.9 * r, 0.07 * r, 0.0);
+        }
     }
     post(
         &mut t,
@@ -1354,7 +1359,9 @@ pub fn unit_model(t: U) -> Model {
         U::MOBILE_FLAK => mobile_flak(r),
         U::GUNSHIP => gunship(r, false),
         U::TRANSPORT => transport(r),
-        U::ASSAULT_WALKER => assault_walker(r),
+        U::ASSAULT_WALKER => assault_walker(r, false),
+        // A placeholder: the assault walker at the siege walker's size.
+        U::SIEGE_WALKER => assault_walker(r, true),
         U::HEAVY_ARTILLERY => heavy_artillery(r),
         U::HEAVY_AA => heavy_aa(r),
         U::SNIPER => sniper(r),
@@ -1435,17 +1442,19 @@ mod tests {
     }
 
     #[test]
-    fn commander_is_the_largest_land_model() {
+    fn only_tier_4_units_are_larger_than_the_commander() {
         let height = |t: U| {
             let (lo, hi) = unit_model(t).bounds();
             hi.y - lo.y
         };
         let c = height(U::COMMANDER);
         for t in all().filter(|&t| t != U::COMMANDER && t.def().layer == Layer::Land) {
-            assert!(
-                height(t) < c,
-                "{} is taller than the commander",
-                t.def().name
+            assert_eq!(
+                height(t) > c,
+                t.def().tier == sim::EXPERIMENTAL_TIER,
+                "{} is {} high, the commander {c}",
+                t.def().name,
+                height(t)
             );
         }
     }

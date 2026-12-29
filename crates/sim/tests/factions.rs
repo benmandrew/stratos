@@ -99,7 +99,7 @@ fn factories_queue_only_their_factions_units() {
             );
             let s = sim.structures();
             let queued = s.factories().iter().any(|x| x.current == Some(unit_type));
-            let expected = unit_type.def().buildable && f.has_unit(unit_type);
+            let expected = unit_type.def().factory_built() && f.has_unit(unit_type);
             assert_eq!(queued, expected, "{f:?} {}", unit_type.def().name);
             assert!(
                 sim.factory_groups()

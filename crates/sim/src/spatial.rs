@@ -65,6 +65,9 @@ pub struct LayerGrid {
     pub pos: Vec<Vec2>,
     /// Footprint radius of each entry.
     pub radius: Vec<f32>,
+    /// The largest radius in the layer, or zero if it is empty: how much
+    /// further than its own reach a query for footprints must look.
+    pub max_radius: f32,
     /// Height of each entry's position.
     pub z: Vec<f32>,
     /// Owner of each entry.
@@ -168,6 +171,7 @@ impl SpatialGrid {
             l.radius.resize(n, 0.0);
             l.z.resize(n, 0.0);
             l.owner.resize(n, 0);
+            l.max_radius = 0.0;
         }
         // Scatter in reverse row order, moving each cell's cursor down
         // from its end. Each cursor ends at its cell's start, and each
@@ -179,7 +183,9 @@ impl SpatialGrid {
             let at = *slot as usize;
             layer.rows[at] = i as u32;
             layer.pos[at] = pos[i].xy();
-            layer.radius[at] = types[i].def().radius;
+            let radius = types[i].def().radius;
+            layer.radius[at] = radius;
+            layer.max_radius = layer.max_radius.max(radius);
             layer.z[at] = pos[i].z;
             layer.owner[at] = owners[i];
         }

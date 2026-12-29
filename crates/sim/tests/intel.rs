@@ -795,7 +795,7 @@ fn check_view(sim: &Sim, me: u8) -> Result<(), TestCaseError> {
 fn spawn_kind() -> impl Strategy<Value = CommandKind> {
     let pos = (0.0f32..1000.0, 0.0f32..1000.0).prop_map(|(x, y)| p(x, y));
     prop_oneof![
-        4 => (pos.clone(), 0u8..23).prop_map(|(pos, t)| CommandKind::DebugSpawn {
+        4 => (pos.clone(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugSpawn {
             pos,
             unit_type: U(t),
         }),
@@ -803,7 +803,7 @@ fn spawn_kind() -> impl Strategy<Value = CommandKind> {
             pos,
             unit_type: U::TRANSPORT,
         }),
-        1 => (pos.clone(), 0u8..24).prop_map(|(pos, t)| CommandKind::DebugStructure {
+        1 => (pos.clone(), 0u8..25).prop_map(|(pos, t)| CommandKind::DebugStructure {
             structure_type: S(t),
             pos,
         }),

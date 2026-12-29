@@ -77,7 +77,8 @@ pub use structure_types::{
 pub use structures::{Factory, Footprint, ShieldState, StructureHandle, Structures};
 pub use transports::{CarryJob, Passenger, Transport, Transports};
 pub use unit_types::{
-    Flight, Layer, STALL_SHARE, Targets, UNIT_TYPES, UnitType, UnitTypeId, Weapon, WeaponKind,
+    EXPERIMENTAL_TIER, Flight, Layer, STALL_SHARE, Targets, UNIT_TYPES, UnitType, UnitTypeId,
+    Weapon, WeaponKind,
 };
 pub use units::{Combat, EntityId, Order, Target, UnitHandle, Units, WeaponState};
 pub use view::{

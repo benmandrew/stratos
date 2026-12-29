@@ -26,7 +26,7 @@ use crate::sim::{Sim, TICK_SECONDS};
 use crate::slots::SlotTable;
 use crate::spatial::{MAX_STEP_M, SpatialGrid};
 use crate::structures::Structures;
-use crate::unit_types::{Layer, MAX_RADIUS, UnitType, UnitTypeId};
+use crate::unit_types::{Layer, UnitType, UnitTypeId};
 use crate::units::{Combat, MoveState, NO_GROUP, NO_ROUTE, Order, Units, move_flags};
 
 /// Gap between neighbouring formation slots, beyond the footprints.
@@ -335,7 +335,7 @@ impl Sim {
             .map(|a| {
                 let (p, r) = (g.pos[a], g.radius[a]);
                 let mut depth = 0.0f32;
-                grid.for_each_near(layer, p, r + MAX_RADIUS, |b| {
+                grid.for_each_near(layer, p, r + g.max_radius, |b| {
                     if b != a {
                         let gap = (p - g.pos[b]).length() - r - g.radius[b];
                         depth = depth.max(-gap);
@@ -580,7 +580,7 @@ impl MoveCtx<'_> {
     /// metres of overlap.
     fn separation(&self, i: usize, layer: Layer, p: Vec2, radius: f32) -> Vec2 {
         let g = self.grid.layer(layer);
-        let reach = radius + MAX_RADIUS + SEPARATION_MARGIN_M;
+        let reach = radius + g.max_radius + SEPARATION_MARGIN_M;
         let mut push = Vec2::ZERO;
         self.grid.for_each_near(layer, p, reach, |e| {
             let j = g.rows[e] as usize;
@@ -620,7 +620,7 @@ impl MoveCtx<'_> {
         let g = self.grid.layer(Layer::Land);
         // Beyond this gap, closing a share of it allows the whole drive.
         let look = (drive.length() / CLOSE).max(SEPARATION_MARGIN_M);
-        let reach = t.radius + MAX_RADIUS + look;
+        let reach = t.radius + g.max_radius + look;
         let near_base = t.radius + look;
         let min_base = t.radius + SEPARATION_MARGIN_M;
         let mut acc = Contact {

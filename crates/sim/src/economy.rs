@@ -559,9 +559,34 @@ impl Sim {
                 }
             }
         }
+        // Finished units count toward the cap from here on. The sites of
+        // tier 4 units have the first claim on a free place, as factories
+        // would otherwise take every one: a finished site stands until its
+        // owner is below the cap, and becomes its unit in the next phase 6.
+        let mut pending = [0u32; MAX_PLAYERS];
+        let s = &self.structures;
+        for j in 0..s.len() {
+            let p = usize::from(s.owner[j]);
+            if s.stype[j].def().assembles.is_none()
+                || !s.is_complete(j)
+                || p >= n_players
+                || self.match_state.is_defeated(p as u8)
+                || self.economy.players[p].units + pending[p] >= UNIT_CAP
+            {
+                continue;
+            }
+            pending[p] += 1;
+            self.events.push(Event {
+                target: s.id[j],
+                source: s.id[j],
+                seq: 0,
+                kind: EventKind::Assemble {
+                    structure: s.handle_at(j),
+                },
+            });
+        }
         // Factories that finished a unit: spawn it if the owner is below
         // the cap, or hold it until there is room.
-        let mut pending = [0u32; MAX_PLAYERS];
         for j in 0..self.structures.len() {
             let f = self.structures.factory[j];
             if f.current.is_none() || f.progress < 1.0 || self.structures.upgrade[j].is_some() {
@@ -623,13 +648,15 @@ impl Sim {
                     hp: 0.0,
                     down: def.recharge_ticks(),
                 };
-            } else if sh.down > 0 {
-                sh.down -= 1;
-                if sh.down == 0 {
-                    sh.hp = def.restore * def.health;
-                }
             } else {
-                sh.hp = (sh.hp + def.regen * dt).min(def.health);
+                sh.recover(&def);
+            }
+        }
+        // Personal shields need no energy.
+        let u = &mut self.units;
+        for (sh, t) in u.shield.iter_mut().zip(&u.unit_type) {
+            if let Some(def) = &t.def().shield {
+                sh.recover(def);
             }
         }
     }

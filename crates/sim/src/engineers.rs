@@ -498,6 +498,31 @@ impl Sim {
         }
     }
 
+    /// Drops every job to build `stype` on `footprint` from the owner's
+    /// engineers, because the unit it was the site of now stands: with the
+    /// site gone, an engineer still to come would start another.
+    pub(crate) fn drop_build_jobs(
+        &mut self,
+        owner: u8,
+        stype: StructureTypeId,
+        footprint: Footprint,
+    ) {
+        let done = Job::Build { stype, footprint };
+        for i in 0..self.units.len() {
+            if self.units.owner[i] != owner || !self.units.work[i].jobs.contains(&done) {
+                continue;
+            }
+            let w = &mut self.units.work[i];
+            let front = w.jobs[0] == done;
+            w.jobs.retain(|j| *j != done);
+            if front {
+                w.active = Active::None;
+                w.tries = 0;
+                self.halt(i);
+            }
+        }
+    }
+
     /// Clears the jobs of a player's units, for a new order.
     pub(crate) fn clear_jobs(&mut self, player: u8, units: &[UnitHandle]) {
         for &h in units {

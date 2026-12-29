@@ -66,7 +66,7 @@ use crate::wrecks::{WreckHandle, WreckSource, Wrecks};
 pub const SAVE_MAGIC: [u8; 8] = *b"STRGSAVE";
 
 /// The save format version. Files of another version are refused.
-pub const SAVE_VERSION: u32 = 8;
+pub const SAVE_VERSION: u32 = 9;
 
 /// The fastest turn a saved unit may have, in radians per second: more
 /// than any type can reach.
@@ -1028,6 +1028,7 @@ persist_struct!(Units {
     order,
     combat,
     work,
+    shield,
     slots,
 });
 
@@ -1273,6 +1274,7 @@ persist_enum!(EventKind {
     8 => DamageShield { structure: a, amount: b },
     9 => RemoveWreck { wreck: a },
     10 => Crash { unit: a, amount: b },
+    11 => Assemble { structure: a },
 });
 persist_struct!(Event {
     target,

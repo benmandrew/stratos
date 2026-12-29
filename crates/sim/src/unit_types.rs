@@ -6,8 +6,9 @@
 //! - Matches of about 45 minutes: T1 units take seconds to build, T3 units
 //!   more than a minute.
 //! - Combat value per mass grows by tier: about 1.3× at T2 and 1.7× at T3,
-//!   relative to T1. Combat value is `sqrt(health × damage per second)`;
-//!   the test at the bottom checks the ratios along the main lines.
+//!   relative to T1, and 2× at tier 4. Combat value is `sqrt(health ×
+//!   damage per second)`, a personal shield counting as health; the test
+//!   at the bottom checks the ratios along the main lines.
 //! - T1 keeps late roles: scouts, raiders, cheap anti-air and engineers.
 //! - Mobile anti-air cannot hit ground units.
 //! - Artillery and missiles outrange direct fire; the sniper has long
@@ -16,6 +17,9 @@
 //!   missiles see less than they reach, so they rely on others' vision or
 //!   radar. Scouts and air scouts see furthest, and the land scout
 //!   carries a small radar.
+//!
+//! Tier 4 units, the experimentals, are built by T3 engineers from a site
+//! in the open, not by factories: see `StructureKind::Assembly`.
 //!
 //! The commander is outside the roster: one per player, placed at the
 //! match start and never built. It builds T1 structures fast, fights well
@@ -27,6 +31,7 @@ mod lattice;
 
 use crate::faction::Faction;
 use crate::sim::TICK_RATE_HZ;
+use crate::structure_types::{ShieldStats, StructureTypeId};
 
 /// The movement layer a unit lives in. The layer set stays open so naval,
 /// hover and amphibious layers can be added later.
@@ -160,7 +165,8 @@ impl Weapon {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitType {
     pub name: &'static str,
-    /// Tech tier, 1 to 3.
+    /// Tech tier: 1 to 3 from factories, or [`EXPERIMENTAL_TIER`] from a
+    /// site.
     pub tier: u8,
     pub layer: Layer,
     /// Footprint radius, in metres. Also the radius of the bounding sphere
@@ -185,7 +191,8 @@ pub struct UnitType {
     pub mass: f32,
     /// Energy cost.
     pub energy: f32,
-    /// Seconds to build at a factory of its tier.
+    /// Seconds to build at a factory of its tier, or for a tier 4 unit by
+    /// one T3 engineer.
     pub build_time: f32,
     pub weapons: &'static [Weapon],
     /// Build rate of an engineer, in T1-engineer units: the T1 engineer
@@ -196,7 +203,8 @@ pub struct UnitType {
     /// Radius in which the unit gives its owner radar, in metres; zero for
     /// most types.
     pub radar: f32,
-    /// Whether factories can build it: every type but the commander.
+    /// Whether it can be built: every type but the commander. Factories
+    /// build those below tier 4; see [`UnitType::factory_built`].
     pub buildable: bool,
     /// Income the unit gives its owner while alive, per second.
     pub mass_income: f32,
@@ -209,6 +217,10 @@ pub struct UnitType {
     pub capacity: u8,
     /// The faction that may build it, or none if every faction shares it.
     pub faction: Option<Faction>,
+    /// A personal shield, which covers the unit's own bounding sphere. While
+    /// it is up it takes the damage of every hit in place of the unit, and
+    /// a shot it stops has no blast. It needs no energy.
+    pub shield: Option<ShieldStats>,
 }
 
 /// Standard gravity, in metres per second squared, for sideways forces
@@ -244,10 +256,15 @@ pub const MEDIUM_CARGO_M: f32 = 8.0;
 pub const LARGE_CARGO_M: f32 = 10.0;
 
 impl UnitType {
+    /// Whether factories build it: every buildable type below tier 4.
+    pub fn factory_built(&self) -> bool {
+        self.buildable && self.tier < EXPERIMENTAL_TIER
+    }
+
     /// Transport slots the unit takes, by footprint radius: 1, 2 or 4.
     /// Zero for units that cannot board: aircraft, the commander, which
     /// factories cannot build, and land units too large for a transport,
-    /// such as the assault walker.
+    /// such as the assault walker and every tier 4 unit.
     pub fn cargo_slots(&self) -> u8 {
         if self.layer != Layer::Land || !self.buildable {
             0
@@ -318,9 +335,11 @@ impl UnitType {
         self.weapons.iter().map(Weapon::dps).sum()
     }
 
-    /// `sqrt(health × damage per second)` per unit of mass.
+    /// `sqrt(health × damage per second)` per unit of mass. A personal
+    /// shield counts as health.
     pub fn combat_value_per_mass(&self) -> f32 {
-        (self.health * self.dps()).sqrt() / self.mass
+        let shield = self.shield.map_or(0.0, |s| s.health);
+        ((self.health + shield) * self.dps()).sqrt() / self.mass
     }
 }
 
@@ -354,6 +373,8 @@ impl UnitTypeId {
     pub const HEAVY_GUNSHIP: Self = Self(21);
     /// One per player, outside the roster.
     pub const COMMANDER: Self = Self(22);
+    /// Tier 4: built from a site by T3 engineers.
+    pub const SIEGE_WALKER: Self = Self(23);
 
     /// The type's stats, or `None` if the ID names no type.
     pub fn get(self) -> Option<&'static UnitType> {
@@ -377,15 +398,27 @@ impl UnitTypeId {
     pub fn roster() -> impl Iterator<Item = Self> {
         (0..UNIT_TYPES.len() as u8)
             .map(Self)
-            .filter(|t| t.def().buildable)
+            .filter(|t| t.def().factory_built())
+    }
+
+    /// The structure type whose finished site becomes this unit, for a
+    /// tier 4 type.
+    pub fn assembly_site(self) -> Option<StructureTypeId> {
+        StructureTypeId::buildable().find(|s| s.def().assembles == Some(self))
     }
 }
 
 /// The most weapons any type carries.
 pub const MAX_WEAPONS: usize = 2;
 
-/// The largest footprint radius of any type, for spatial queries.
-pub const MAX_RADIUS: f32 = 12.0;
+/// The tier of units built from a site in the open instead of in a
+/// factory: the experimentals.
+pub const EXPERIMENTAL_TIER: u8 = 4;
+
+/// The largest footprint radius of any type. Spatial queries reach only as
+/// far as the largest unit on the map needs; see
+/// [`LayerGrid::max_radius`](crate::spatial::LayerGrid::max_radius).
+pub const MAX_RADIUS: f32 = 18.0;
 
 /// The longest weapon range of any unit type, in metres.
 pub const MAX_RANGE: f32 = 1_000.0;
@@ -616,8 +649,40 @@ const fn unit(name: &'static str, tier: u8, layer: Layer) -> UnitType {
         energy_storage: 0.0,
         capacity: 0,
         faction: Some(Faction::Bastion),
+        shield: None,
     }
 }
+
+/// The siege walker's twin guns, fired together. They outrange every
+/// turret and destroy most of what they hit, but slowly: a crowd of small
+/// units, or an equal mass that closes in, takes most of their shots on
+/// one unit each.
+const TWIN_SIEGE_CANNONS: Weapon = Weapon {
+    range: 400.0,
+    reload: 4.0,
+    damage: 36_000.0,
+    damage_radius: 10.0,
+    speed: 220.0,
+    spread: 0.01,
+    ..weapon("twin siege cannons", WeaponKind::Direct, Targets::LAND)
+};
+/// The siege walker's own cover against aircraft.
+const SIEGE_FLAK: Weapon = Weapon {
+    range: 250.0,
+    reload: 0.5,
+    damage: 60.0,
+    damage_radius: 12.0,
+    speed: 330.0,
+    spread: 0.03,
+    ..weapon("siege flak", WeaponKind::Direct, Targets::AIR)
+};
+const SIEGE_WALKER_SHIELD: ShieldStats = ShieldStats {
+    radius: 18.0,
+    health: 20_000.0,
+    regen: 100.0,
+    recharge_secs: 20.0,
+    restore: 0.5,
+};
 
 /// The commander's gun: outranges the main battle tank, and hits like
 /// one and a half.
@@ -632,8 +697,8 @@ const COMMANDER_CANNON: Weapon = Weapon {
 };
 
 /// Bastion's table: its roster, then the commander, which every faction
-/// shares.
-const BASTION: [UnitType; 23] = [
+/// shares, then its tier 4 types.
+const BASTION: [UnitType; 24] = [
     // ---- T1 land ----
     // Builds and reclaims; unarmed.
     UnitType {
@@ -986,6 +1051,24 @@ const BASTION: [UnitType; 23] = [
         faction: None,
         ..unit("commander", 1, Layer::Land)
     },
+    // ---- Tier 4: built from a site ----
+    // The siege walker: breaks a fortified line that an equal mass of
+    // assault walkers cannot, by outranging its turrets and soaking its
+    // fire. Slow, and one unit, so it can be gone round. Its cost is its
+    // site's: see `StructureTypeId::SIEGE_WALKER_SITE`.
+    UnitType {
+        radius: 18.0,
+        max_speed: 4.0,
+        clearance: 3,
+        health: 260_000.0,
+        mass: 20_000.0,
+        energy: 200_000.0,
+        build_time: 500.0,
+        weapons: &[TWIN_SIEGE_CANNONS, SIEGE_FLAK],
+        vision: 420.0,
+        shield: Some(SIEGE_WALKER_SHIELD),
+        ..unit("siege walker", EXPERIMENTAL_TIER, Layer::Land)
+    },
 ];
 
 /// Every unit type, by ID: Bastion's table, then Brood's, then Lattice's.
@@ -1016,7 +1099,15 @@ mod tests {
             assert!(t.radius <= MAX_RADIUS, "{}", t.name);
             assert!(t.max_speed > 0.0);
             assert!(t.max_speed * TICK_SECONDS <= crate::spatial::max_step(t.layer));
-            assert!((1..=3).contains(&t.tier));
+            assert!((1..=EXPERIMENTAL_TIER).contains(&t.tier));
+            if let Some(sh) = t.shield {
+                // The shield is the unit's own bounding sphere. A carried
+                // unit keeps no shield state, so none may board.
+                assert_eq!(sh.radius, t.radius, "{}", t.name);
+                assert!(sh.health > 0.0 && sh.regen > 0.0 && sh.recharge_ticks() > 1);
+                assert!((0.0..=1.0).contains(&sh.restore));
+                assert_eq!(t.cargo_slots(), 0, "{}", t.name);
+            }
             assert!(t.health > 0.0 && t.mass > 0.0 && t.energy > 0.0 && t.build_time > 0.0);
             assert!(t.weapons.len() <= MAX_WEAPONS);
             match t.layer {
@@ -1127,6 +1218,14 @@ mod tests {
             [1, 2, 3].map(|t| (count(t, Layer::Land), count(t, Layer::Air))),
             [(5, 3), (4, 2), (5, 3)]
         );
+        // Tier 4 units come from sites, not factories, and cannot board.
+        for id in (0..UNIT_TYPES.len() as u8).map(UnitTypeId) {
+            let t = id.def();
+            assert_eq!(id.assembly_site().is_some(), t.tier == EXPERIMENTAL_TIER);
+            if t.tier == EXPERIMENTAL_TIER {
+                assert!(t.buildable && !t.factory_built() && t.cargo_slots() == 0);
+            }
+        }
         // Mobile anti-air cannot hit ground units.
         for id in [
             UnitTypeId::MOBILE_AA,
@@ -1136,11 +1235,11 @@ mod tests {
             let t = id.def();
             assert!(t.weapons.iter().all(|w| !w.targets.hits(Layer::Land)));
         }
-        // Artillery and missiles outrange every direct-fire weapon but the
-        // sniper's.
+        // Artillery and missiles outrange every direct-fire weapon that
+        // factories build but the sniper's.
         let direct = UNIT_TYPES
             .iter()
-            .filter(|t| t.buildable && t.name != "sniper")
+            .filter(|t| t.factory_built() && t.name != "sniper")
             .flat_map(|t| t.weapons)
             .filter(|w| w.kind == WeaponKind::Direct && w.targets.hits(Layer::Land))
             .map(|w| w.range)
@@ -1231,5 +1330,17 @@ mod tests {
         assert!((1.6..1.8).contains(&r), "bombers: {r}");
         let r = value(UnitTypeId::HEAVY_GUNSHIP) / value(UnitTypeId::GUNSHIP);
         assert!((1.2..1.4).contains(&r), "gunships: {r}");
+        // Tier 4 is worth about 2× T1, a shield counted as health and
+        // weapons that hit only aircraft left out.
+        let light = value(UnitTypeId::LIGHT_TANK);
+        for t in UNIT_TYPES.iter().filter(|t| t.tier == EXPERIMENTAL_TIER) {
+            let ground: f32 = (t.weapons.iter())
+                .filter(|w| w.targets.hits(Layer::Land))
+                .map(Weapon::dps)
+                .sum();
+            let toughness = t.health + t.shield.map_or(0.0, |s| s.health);
+            let r = (toughness * ground).sqrt() / t.mass / light;
+            assert!((1.85..2.15).contains(&r), "{}: {r}", t.name);
+        }
     }
 }

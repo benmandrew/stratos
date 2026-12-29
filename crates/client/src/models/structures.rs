@@ -576,7 +576,8 @@ pub fn structure_model(t: S) -> Model {
         }
         StructureKind::MassExtractor => mass_extractor(s, h, tier),
         StructureKind::EnergyGenerator => energy_generator(s, h, tier),
-        StructureKind::MassStorage => storage(s, h, false),
+        // A placeholder for tier 4 sites: the mass store at their size.
+        StructureKind::MassStorage | StructureKind::Assembly => storage(s, h, false),
         StructureKind::EnergyStorage => storage(s, h, true),
         StructureKind::LandFactory => land_factory(s, h, tier),
         StructureKind::AirFactory => air_factory(s, h, tier),

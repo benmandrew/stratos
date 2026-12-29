@@ -53,7 +53,8 @@ pub enum EventKind {
     /// Remove a unit, leaving a wreck. Ignored if the unit is already
     /// gone.
     Death { unit: UnitHandle },
-    /// Take health from a unit; at zero it dies and leaves a wreck.
+    /// Take health from a unit, or from its personal shield while that is
+    /// up; at zero health it dies and leaves a wreck.
     /// Ignored if the unit is already gone. An idle unit that survives
     /// may answer the shot.
     Damage {
@@ -61,7 +62,8 @@ pub enum EventKind {
         amount: f32,
         by: ShotFrom,
     },
-    /// Take health from a unit hit by a crashing aircraft; at zero it
+    /// Take health from a unit hit by a crashing aircraft, past any
+    /// personal shield; at zero it
     /// dies and leaves a wreck. Ignored if the unit is already gone. A
     /// crash has no shooter, so no unit answers it and no guard responds.
     Crash { unit: UnitHandle, amount: f32 },
@@ -96,6 +98,10 @@ pub enum EventKind {
     /// Destroy a structure, leaving a wreck, whatever its health: a
     /// defeated player's base going down. Ignored if it is already gone.
     DestroyStructure { structure: StructureHandle },
+    /// Replace a finished site by the unit it assembles, standing in its
+    /// middle. The target and the source are the site. Ignored if the site
+    /// is already gone.
+    Assemble { structure: StructureHandle },
     /// Take health from a shield generator's bubble; at zero the bubble
     /// drops. Ignored if the structure is gone or its bubble is down.
     DamageShield {

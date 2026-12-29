@@ -316,6 +316,7 @@ impl Sim {
             owner,
             unit_type,
             slots,
+            shield,
             ..
         } = &self.units;
         let world = World {
@@ -328,6 +329,7 @@ impl Sim {
             types: unit_type,
             owner,
             slots,
+            shield,
             st: StructView::of(&self.structures, &self.structure_grid, &self.shield_grid),
             intel: &self.intel,
         };
@@ -404,6 +406,19 @@ impl Sim {
                             source,
                             seq: 0,
                             shield: world.st.bubble(j).map(|(c, _)| c),
+                        });
+                    } else if let Some((r, c)) =
+                        (hit.row).and_then(|r| world.personal_shield(r).map(|c| (r, c)))
+                    {
+                        // So does a unit's own, but a unit was hit, so the
+                        // damage tells it who fired.
+                        damage(&mut out, r);
+                        out.impacts.push(Impact {
+                            pos: hit.point,
+                            radius: w.damage_radius,
+                            source,
+                            seq: 0,
+                            shield: Some(c),
                         });
                     } else if w.damage_radius > 0.0 {
                         world.for_each_in_blast(hit.point, w.damage_radius, w.targets, mine, |j| {

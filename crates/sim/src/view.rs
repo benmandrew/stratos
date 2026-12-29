@@ -52,6 +52,8 @@ pub struct UnitInfo {
     pub prev_pos: Vec3,
     pub heading: f32,
     pub health: f32,
+    /// Its personal shield; the default for types without one.
+    pub shield: ShieldState,
 }
 
 /// A structure the player owns or sees.
@@ -376,6 +378,7 @@ impl<'a> PlayerView<'a> {
             prev_pos: u.prev_pos[i],
             heading: u.heading[i],
             health: u.health[i],
+            shield: u.shield[i],
         }
     }
 

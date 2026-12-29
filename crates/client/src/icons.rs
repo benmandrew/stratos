@@ -3,7 +3,7 @@
 //! aircraft (an arrowhead for fighters, a broad wedge for bombers, a
 //! pentagon for gunships), a square for structures, a wide rectangle for
 //! factories and a large hexagon for the commander. A black marking
-//! inside gives the role, and 1 to 3 bars below give the tier. Every
+//! inside gives the role, and 1 to 4 bars below give the tier. Every
 //! shape and bar has a black outline, so icons stand out from the
 //! terrain and from each other.
 //!
@@ -94,7 +94,9 @@ pub fn unit_icon(t: UnitTypeId) -> Icon {
         U::COMMANDER => (S::Commander, M::Commander),
         U::ENGINEER_T1 | U::ENGINEER_T2 | U::ENGINEER_T3 => (S::Land, M::Engineer),
         U::SCOUT => (S::Land, M::Intel),
-        U::LIGHT_TANK | U::MAIN_BATTLE_TANK | U::ASSAULT_WALKER => (S::Land, M::DirectFire),
+        U::LIGHT_TANK | U::MAIN_BATTLE_TANK | U::ASSAULT_WALKER | U::SIEGE_WALKER => {
+            (S::Land, M::DirectFire)
+        }
         U::SNIPER => (S::Land, M::Sniper),
         U::LIGHT_ARTILLERY | U::HEAVY_ARTILLERY => (S::Land, M::Artillery),
         U::MISSILE_LAUNCHER => (S::Land, M::Missile),
@@ -135,11 +137,16 @@ pub fn structure_icon(t: StructureTypeId) -> Icon {
         StructureKind::Radar => (S::Structure, M::Intel),
         StructureKind::Shield => (S::Structure, M::Shield),
         StructureKind::Artillery => (S::Structure, M::Artillery),
+        // The marking and bars of the unit it becomes.
+        StructureKind::Assembly => (
+            S::Structure,
+            def.assembles.map_or(M::None, |u| unit_icon(u).mark),
+        ),
     };
     Icon {
         shape,
         mark,
-        tier: def.tier,
+        tier: def.assembles.map_or(def.tier, |u| u.def().tier),
     }
 }
 
@@ -159,6 +166,10 @@ const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const BAR_HALF_W: f32 = 0.26;
 const BAR_H: f32 = 0.09;
 const BAR_GAP: f32 = 0.06;
+
+/// Four bars are thinner and closer, so that they stay in the icon's box.
+const BAR_H_T4: f32 = 0.08;
+const BAR_GAP_T4: f32 = 0.05;
 
 /// An outer shape: its outline counter-clockwise, a point inside it from
 /// which every corner is visible, and the circle the marking fills.
@@ -444,11 +455,16 @@ pub fn icon_mesh(icon: Icon) -> Mesh {
     draw_mark(&mut b, icon.mark, o.mark_centre, o.mark_radius);
     if icon.tier > 0 {
         let n = f32::from(icon.tier);
+        let (bar, gap) = if icon.tier < 4 {
+            (BAR_H, BAR_GAP)
+        } else {
+            (BAR_H_T4, BAR_GAP_T4)
+        };
         let bottom = o.corners.iter().map(|c| c.y).fold(f32::INFINITY, f32::min);
         // The bars hang below the outline, on a black backing that
         // outlines them and fills the gaps between them.
         let top = bottom - OUTLINE * 0.5;
-        let height = 2.0 * OUTLINE + n * BAR_H + (n - 1.0) * BAR_GAP;
+        let height = 2.0 * OUTLINE + n * bar + (n - 1.0) * gap;
         b.rect(
             Vec2::new(0.0, top - height * 0.5),
             Vec2::new(BAR_HALF_W + OUTLINE, height * 0.5),
@@ -456,10 +472,10 @@ pub fn icon_mesh(icon: Icon) -> Mesh {
             BLACK,
         );
         for k in 0..icon.tier {
-            let y = top - OUTLINE - BAR_H * 0.5 - f32::from(k) * (BAR_H + BAR_GAP);
+            let y = top - OUTLINE - bar * 0.5 - f32::from(k) * (bar + gap);
             b.rect(
                 Vec2::new(0.0, y),
-                Vec2::new(BAR_HALF_W, BAR_H * 0.5),
+                Vec2::new(BAR_HALF_W, bar * 0.5),
                 FILL_Z,
                 WHITE,
             );

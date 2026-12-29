@@ -12,7 +12,7 @@ use crate::engineers::Work;
 use crate::hash::StateHasher;
 use crate::math::{Vec2, Vec3};
 use crate::slots::SlotTable;
-use crate::structures::StructureHandle;
+use crate::structures::{ShieldState, StructureHandle};
 use crate::transports::Passenger;
 use crate::unit_types::{MAX_WEAPONS, STALL_SHARE, UnitTypeId};
 
@@ -197,6 +197,8 @@ pub struct Units {
     pub(crate) combat: Vec<Combat>,
     /// Engineers' jobs; empty for other types.
     pub(crate) work: Vec<Work>,
+    /// Personal shields; the default for types without one.
+    pub(crate) shield: Vec<ShieldState>,
 
     // Sparse indirection.
     pub(crate) slots: SlotTable,
@@ -295,6 +297,11 @@ impl Units {
         &self.combat
     }
 
+    /// Personal shields; the default for types without one.
+    pub fn shields(&self) -> &[ShieldState] {
+        &self.shield
+    }
+
     /// Engineers' job queues and current work.
     pub fn work(&self) -> &[Work] {
         &self.work
@@ -334,6 +341,11 @@ impl Units {
         self.order.push(Order::Move);
         self.combat.push(Combat::default());
         self.work.push(Work::default());
+        // A personal shield starts up and full.
+        self.shield.push(ShieldState {
+            hp: t.shield.map_or(0.0, |s| s.health),
+            down: 0,
+        });
     }
 
     /// Takes a unit off the map into a transport: removes its row but
@@ -424,6 +436,7 @@ impl Units {
         self.order.swap_remove(i);
         self.combat.swap_remove(i);
         self.work.swap_remove(i);
+        self.shield.swap_remove(i);
         if i < self.len() {
             // The former last row now sits at `i`.
             self.slots.repoint(self.slot[i], i);
@@ -466,6 +479,9 @@ impl Units {
         });
         h.write_column(&self.combat, write_combat);
         h.write_column(&self.work, |h, w| w.hash_into(h));
+        h.write_column(&self.shield, |h, s| {
+            h.write_u32x2(s.hp.to_bits(), u32::from(s.down));
+        });
         self.slots.hash_into(h);
     }
 
@@ -488,6 +504,7 @@ impl Units {
             self.order.len(),
             self.combat.len(),
             self.work.len(),
+            self.shield.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(format!("column lengths {lens:?} differ from {n}"));
@@ -500,6 +517,15 @@ impl Units {
         }
         if let Some(i) = self.unit_type.iter().position(|t| t.get().is_none()) {
             return Err(format!("row {i} has unknown type {:?}", self.unit_type[i]));
+        }
+        for (i, sh) in self.shield.iter().enumerate() {
+            let ok = match self.unit_type[i].def().shield {
+                None => *sh == ShieldState::default(),
+                Some(def) => sh.fits(&def),
+            };
+            if !ok {
+                return Err(format!("row {i} has personal shield {sh:?}"));
+            }
         }
         Ok(())
     }

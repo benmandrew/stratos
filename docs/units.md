@@ -26,6 +26,9 @@ Provisional values, chosen to fit the design decisions in [game-design.md](game-
 | Air-superiority fighter | 3 | 1,800 | 140 | 200 | 4,000 | 40 | air-to-air missile: homing, air only, 300 m, 200, 2 s |
 | Strategic bomber | 3 | 4,000 | 90 | 720 | 12,000 | 90 | heavy bomb: drop, 700 m, 2,500 (blast radius 30), 6 s |
 | Heavy gunship | 3 | 5,000 | 40 | 880 | 10,000 | 90 | beam: instant, 150 m, 24 per tick for 10 ticks, 1.5 s |
+| Siege walker | 4 | 260,000 | 4 | 20,000 | 200,000 | 500 | twin siege cannons: direct, 400 m, 36,000 (blast radius 10), 4 s; siege flak: direct, air only, 250 m, 60 (blast radius 12), 0.5 s |
+
+The siege walker has a personal shield: pool 20,000, regen 100/s, 20 s recharge at 50%, no upkeep. Its build time is for one T3 engineer, because engineers build tier 4 units from a site.
 
 A bomb's range is the distance at which the bomber picks a target; it releases when the predicted landing point is on the target.
 
@@ -66,6 +69,7 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 | Anti-air turret T1 / T2 | 120 / 450 | 1,200 / 4,500 | 20 / 60 | 1,500 / 4,500 | |
 | Shield generator (T3) | 1,800 | 18,000 | 300 | 3,000 | 200 m bubble, pool 12,000, regen 60/s, 20 s recharge at 50%, 150 energy/s upkeep |
 | Long-range artillery (T3) | 6,000 | 60,000 | 600 | 8,000 | ballistic, 800–12,000 m, 4,000 damage (blast radius 30), 15 s, fired at 45°, structures before units |
+| Siege walker site (T3) | 20,000 | 200,000 | 3,000 | 20,000 | becomes a siege walker |
 
 ## Economy
 
@@ -77,9 +81,9 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 
 ## Vision and radar
 
-Vision radius in metres. Units: T1 engineer 160, scout 450 (radar 700), light tank 180, light artillery 160, mobile anti-air 260, air scout 700, interceptor 300, light bomber 400. T2 engineer 180, main battle tank 220, missile launcher 200, flak 320, gunship 240, transport 240. T3 engineer 200, assault walker 260, heavy artillery 200, heavy anti-air 420, sniper 640, air-superiority fighter 400, strategic bomber 450, heavy gunship 280.
+Vision radius in metres. Units: T1 engineer 160, scout 450 (radar 700), light tank 180, light artillery 160, mobile anti-air 260, air scout 700, interceptor 300, light bomber 400. T2 engineer 180, main battle tank 220, missile launcher 200, flak 320, gunship 240, transport 240. T3 engineer 200, assault walker 260, heavy artillery 200, heavy anti-air 420, sniper 640, air-superiority fighter 400, strategic bomber 450, heavy gunship 280. Siege walker 420.
 
-Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100, factories 200, point defence 210 / 270, anti-air 300 / 480.
+Structures: extractors 120 / 140 / 160, generators 120 / 150 / 180, storage 100, factories 200, point defence 210 / 270, anti-air 300 / 480, siege walker site 200.
 
 | Radar | Health | Mass | Energy | Vision | Radar | Upkeep |
 |---|---|---|---|---|---|---|
