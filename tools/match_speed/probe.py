@@ -30,3 +30,17 @@ for p,r in R.items():
         s=np.polyfit(np.log(n[ok]),np.log(y[ok]),1)[0] if ok.sum()>9 else float('nan')
         print(f"   {q:12} {y.sum()/tot.sum():6.1%}  us/tick {y.mean()/600:7.2f}  ns/unit/tick {y.sum()/n.sum()/600*1e3:6.1f}  exponent in units {s:5.2f}")
     s=np.polyfit(np.log(n[n>100]),np.log(tot[n>100]),1)[0]; print(f"   total us/tick {tot.mean()/600:.0f}, exponent {s:.2f}")
+# The share of the time that units standing still with no target account for: a least-squares fit, resampled by match.
+from scipy.optimize import nnls
+M={}
+for l in open(sys.argv[1]):
+    if l.startswith('PROBE'):
+        f=l.strip().split(','); M.setdefault('+'.join(sorted(re.findall('Bastion|Brood|Lattice',f[1]))),{}).setdefault(f[1]+f[2],[]).append([float(x) for x in f[3:]])
+def still(ms):
+    a=np.vstack(ms); C=a[:,16:]; y=a[:,1:15].sum(1)
+    b=nnls(np.c_[C[:,5],C[:,6],C[:,7],C[:,1],np.ones(len(a))],y)[0]
+    return b[0]*C[:,5].sum()/y.sum()
+g=np.random.default_rng(0); print()
+for p,m in M.items():
+    m=[np.array(x) for x in m.values()]; bs=[still([m[i] for i in g.integers(0,len(m),len(m))]) for _ in range(1000)]
+    print(f'{p}: still units with no target account for {still(m):.0%} of the time, 90% interval {np.percentile(bs,5):.0%} to {np.percentile(bs,95):.0%}')
