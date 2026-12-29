@@ -185,6 +185,19 @@ const ENERGY_MARGIN: f32 = 30.0;
 const HUB_STEP_M: f32 = 1_400.0;
 const HUB_FROM: u32 = 3_000;
 const HUB_TICKS: u32 = 2_400;
+/// From this tick on, flank hubs stand on either side of the way to the
+/// enemy: at this share of it, this far to the side. Bought in this order.
+/// One goes beside the player's own track, if that comes this near to its
+/// place, and there are never two hubs closer together than `FLANK_APART_M`.
+const FLANK_FROM: u32 = 6_000;
+const FLANK_HUBS: [(f32, f32); 4] = [
+    (0.45, 2_000.0),
+    (0.45, -2_000.0),
+    (0.6, 2_800.0),
+    (0.6, -2_800.0),
+];
+const FLANK_TRACK_M: f32 = 1_500.0;
+const FLANK_APART_M: f32 = 1_000.0;
 /// No hub is planned nearer to the enemy start than this.
 const HUB_STOP_M: f32 = 2_000.0;
 /// The army does not gather nearer to the enemy start than this.
@@ -774,16 +787,52 @@ impl Brain<'_> {
         }
     }
 
-    /// The first place on the way to the enemy that is due a hub and has
-    /// none.
-    fn hub_site(&self) -> Option<(S, Vec2, Footprint)> {
-        let due = self.tick.checked_sub(HUB_FROM)? / HUB_TICKS;
-        let hubs: Vec<Vec2> = (self.structures().iter())
+    /// The centres of the player's hubs, built or planned.
+    fn hubs(&self) -> Vec<Vec2> {
+        (self.structures().iter())
             .map(|s| (s.info.stype, s.info.footprint))
             .chain(self.planned.iter().copied())
             .filter(|(t, _)| *t == S::LATTICE_HUB)
             .map(|(_, fp)| fp.centre())
-            .collect();
+            .collect()
+    }
+
+    /// The first flank that is due a hub and has none. Flank hubs let the
+    /// army board and leave the railway near the outer extractors, and the
+    /// turrets that guard every hub then cover them.
+    fn flank_hub(&self) -> Option<(S, Vec2, Footprint)> {
+        if self.tick < FLANK_FROM {
+            return None;
+        }
+        let way = self.enemy_base - self.base;
+        let side = Vec2::new(-self.forward.y, self.forward.x);
+        let hubs = self.hubs();
+        FLANK_HUBS.into_iter().find_map(|(along, off)| {
+            let at = self.clamp(self.base + way * along + side * off);
+            let from = |p: Vec2| (p - at).length();
+            let track = (self.s.rail.nodes.iter())
+                .filter(|n| n.linked)
+                .map(|n| n.pos)
+                .min_by(|a, b| from(*a).total_cmp(&from(*b)))?;
+            let at = if from(track) < FLANK_TRACK_M {
+                track
+            } else {
+                at
+            };
+            let taken = hubs.iter().any(|&h| (h - at).length() < FLANK_APART_M);
+            if taken || self.contested(at) {
+                return None;
+            }
+            (self.beside(S::LATTICE_HUB, at, 80.0, 200.0, 0))
+                .filter(|b| self.s.map.joined(b.1, self.base, 2))
+        })
+    }
+
+    /// The first place on the way to the enemy that is due a hub and has
+    /// none.
+    fn hub_site(&self) -> Option<(S, Vec2, Footprint)> {
+        let due = self.tick.checked_sub(HUB_FROM)? / HUB_TICKS;
+        let hubs = self.hubs();
         let first = (self.rally - self.base).length();
         for k in 0..=due {
             let far = first + k as f32 * HUB_STEP_M;
@@ -1098,7 +1147,7 @@ impl Brain<'_> {
             return Some(b);
         }
         let field = max_reach.is_infinite();
-        if field && let Some(b) = self.hub_site() {
+        if field && let Some(b) = self.hub_site().or_else(|| self.flank_hub()) {
             return Some(b);
         }
         if (e.mass >= GUN_STORE * e.mass_capacity || self.at_cap())
@@ -1366,6 +1415,43 @@ mod tests {
         let s = view(lost);
         assert_eq!(s.enemy_units.len(), 4);
         assert!(near(rally(&s), home));
+    }
+
+    /// The flanks get hubs one after the other, beside our own track if
+    /// it is near, and none too early or on ground the enemy holds.
+    #[test]
+    fn hubs_stand_on_both_flanks() {
+        let place = |s: &Snapshot| Brain::new(s).unwrap().flank_hub().map(|b| b.1);
+        let mut s = view(track(false));
+        assert!(place(&s).is_none());
+        s.tick = FLANK_FROM;
+        // The map ends short of the place on one side, which moves the hub
+        // to its edge or to the track there.
+        let mut found = Vec::new();
+        let mut extra = track(false);
+        while let Some(at) = place(&s) {
+            let free = |&h: &Vec2| (at - h).length() > FLANK_APART_M - 200.0;
+            assert!(found.iter().all(free), "{at:?} beside {found:?}");
+            found.push(at);
+            extra.push((0, structure(S::LATTICE_HUB, at)));
+            s = view(extra.clone());
+            s.tick = FLANK_FROM;
+        }
+        assert!((2..=FLANK_HUBS.len()).contains(&found.len()), "{found:?}");
+        let first = Vec2::new(1_000.0 + 8_000.0 * FLANK_HUBS[0].0, 3_000.0);
+        assert!((found[0] - first).length() < 200.0, "{found:?}");
+
+        let mut held = track(false);
+        let spot = |k: usize| first + Vec2::new(100.0, 20.0 * k as f32);
+        held.extend((0..4).map(|k| (1, unit(U::LIGHT_TANK, spot(k)))));
+        held.push((0, unit(U::LATTICE_OUTRIDER, first)));
+        let mut s = view(held);
+        s.tick = FLANK_FROM;
+        let next = place(&s);
+        assert!(
+            next.is_none_or(|p| (p - first).length() > 500.0),
+            "{next:?}"
+        );
     }
 
     /// Units that wait at home are sent on to the front hub.
