@@ -21,7 +21,9 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
 - **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
 
-First measurement of Lattice against Bastion, over seeds 1 to 8 on a 10 km map with each in turn as player 1: Bastion won 10 of the 13 matches that ended, and Lattice 3. With Lattice as player 2, it had the larger army on every seed from 30 to 50 minutes, but lost most matches after that. Tuning is left to M18.
+Lattice against Bastion, over seeds 1 to 64 on a 10 km map with each in turn as player 1: 44 of 128 matches ended within 120 minutes, and Lattice won 27 of them (61%), 13 of 20 as player 1 and 14 of 24 as player 2. With so few matches decided, the true share could be anywhere from about 47 to 76%.
+
+Of the 84 undecided matches, 62 stopped under the stall rule, mostly at 90 minutes, and 22 ran to 120 minutes. In 21 of those 22 Lattice had the larger army at the end, at least twice Bastion's, so more time would probably raise its share. In the stalled matches looked at in detail, from 50 to 90 minutes, the incomes are about equal, both armies grind in the middle of the map, neither commander is hit, and Bastion rebuilds to parity after Lattice's lead at 50 to 60 minutes. A railway gun in place there kills 8,000 to 19,000 mass in 5 minutes, but Bastion's long-range guns appear to wear them down where they stand. Building the guns with spare mass and rejoining stranded ones cut the undecided matches on seeds 1 to 32 from 50 of 64 to 41. Upgrading three times as many factories while the mass store is full did not help on seeds 1 to 12: 16 of 24 undecided against 13, and Lattice won 6 of the 8 that ended.
 
 ## Common rules
 
