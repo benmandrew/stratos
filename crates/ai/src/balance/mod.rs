@@ -424,6 +424,10 @@ fn threat_ratio(s: &Sample) -> f32 {
 /// fitting and checking seeds it stopped no match that ended within 120
 /// minutes; within 90, it stopped one that ended suddenly at 84 minutes
 /// without a collapse.
+///
+/// Those seeds are from before bombers raided commanders. Since then the
+/// smaller army often wins at once, and the rule stops about a third of the
+/// matches that would end, so a sweep uses it only on request.
 pub fn stalled(samples: &[Sample], horizon: u32) -> bool {
     let Some(s) = samples.last() else {
         return false;

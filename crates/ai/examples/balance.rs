@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p ai --example balance -- sweep [--seeds LIST]
 //! [--km K] [--minutes M] [--difficulty LIST] [--factions LIST] [--jobs N]
-//! [--no-stop] [--forecast] [--both] [--verdict] [--out DIR]`
+//! [--stop-stalls] [--forecast] [--both] [--verdict] [--out DIR]`
 //!
 //! - `--seeds LIST`: seeds to run, as numbers and inclusive ranges,
 //!   comma-separated, such as `1-12` or `10,14,24-26` (default 1-12).
@@ -22,9 +22,11 @@
 //!   A pairing close to even runs every seed.
 //! - `--jobs N`: matches at once, each on one thread (default: the
 //!   available cores).
-//! - `--no-stop`: run stalled matches on to their last minute. By
-//!   default a match stops once `ai::balance::stalled` says it will not
-//!   end in time.
+//! - `--stop-stalls`: stop a match once `ai::balance::stalled` says that it
+//!   will not end in time. The rule was fitted before bombers raided
+//!   commanders, and now stops a third of the matches that would end, so
+//!   do not count decided matches with it.
+//! - `--no-stop`: what a sweep does by default; older tools pass it.
 //! - `--forecast`: also stop a match once one army has collapsed
 //!   (`ai::balance::collapsed`), and count it as ending 12 minutes later.
 //!   This saves more time but misses matches whose leader cannot finish.
@@ -79,7 +81,7 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
         difficulty: vec![Difficulty::Normal; 2],
         factions: Vec::new(),
         jobs: std::thread::available_parallelism().map_or(4, |n| n.get()),
-        stop: true,
+        stop: false,
         forecast: false,
         both: false,
         verdict: false,
@@ -111,6 +113,7 @@ fn parse_sweep(mut it: impl Iterator<Item = String>) -> Result<Sweep, String> {
                 a.factions =
                     Faction::parse_list(&list).ok_or_else(|| format!("bad factions {list}"))?;
             }
+            "--stop-stalls" => a.stop = true,
             "--no-stop" => a.stop = false,
             "--forecast" => a.forecast = true,
             "--both" => a.both = true,
