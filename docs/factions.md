@@ -21,21 +21,21 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
 - **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
 
-With each faction in turn as player 1, on a 10 km map to 90 minutes (`cargo run --release -p ai --example balance -- sweep --seeds 5001-5256 --both --minutes 90 --factions A,B`), 1212 of 1536 matches end, half of those by 63 minutes. The results are wins, losses, and undecided matches, then the share of decided matches won with its standard error.
+With each faction in turn as player 1, on a 10 km map to 90 minutes (`cargo run --release -p ai --example balance -- sweep --seeds 13001-13256 --both --minutes 90 --factions A,B`), 1171 of 1536 matches end, half of those by 67 minutes. Land units finish the losing commander in 62% of them: 99% between Brood and Lattice, 68% between Bastion and Brood, and none between Lattice and Bastion, where bombers and gunships do it. The results are wins, losses, and undecided matches, then the share of decided matches won with its standard error.
 
 | Pairing | Seeds | Result | Wins | Decided | Median end |
 |---|---|---|---|---|---|
-| Bastion against Brood | 5001 to 5256 | 166–180–166 | 48.0% ± 2.7 | 68% | 64 min |
-| Brood against Lattice | 5001 to 5256 | 201–184–127 | 52.2% ± 2.5 | 75% | 42 min |
-| Lattice against Bastion | 4001 to 4256 | 225–256–31 | 46.8% ± 2.3 | 94% | 65 min |
+| Bastion against Brood | 13001 to 13256 | 177–172–163 | 50.7% ± 2.7 | 68% | 77 min |
+| Brood against Lattice | 13001 to 13256 | 251–238–23 | 51.3% ± 2.3 | 96% | 40 min |
+| Lattice against Bastion | 13001 to 13256 | 155–178–179 | 46.5% ± 2.7 | 65% | 75 min |
 
-The three pairings are in the band, but with these standard errors a true share just outside it is not ruled out for Bastion against Brood or for Lattice against Bastion. Every number was measured with 2 players.
+The three pairings are in the band, but with these standard errors a true share just outside it is not ruled out for Lattice against Bastion. Every number was measured with 2 players on a 10 km map. On a 20 km map to 120 minutes, Brood won none of 128 matches.
 
 What moves the balance:
 
 - **Order of tuning.** If income only makes a faction stronger or weaker overall, the log-odds of the three pairings add up to a total that no income changes. Set that total first, with something that acts on one pairing more than on the others, such as the size of the raids or the number of Brood's home nests. Then level the pairings with income.
 - **Brood's strikes.** The mass that sets out sets the result of each pairing alone. Against Bastion, 10,000 gave Brood about 65%, 15,000 gave 53%, and 20,000 gave 37%. Against Lattice, 1,250 gave it 51% and 2,500 gave 40%.
-- **Raids that wait.** Between Lattice and Bastion, a longer wait helps Lattice and leaves more matches undecided.
+- **Raids that wait.** Between Lattice and Bastion, a longer wait helps Lattice. On seeds 14301 to 14556, a Bastion raid of 300, 350, and 400 aircraft gave Lattice 48.7%, 55.8%, and 60.8% of 512 matches each. Two seed sets of 256 maps can differ by 9 points in this pairing, so tune it on 512 matches or more.
 - **Brood's home nests.** They act on Brood against Lattice alone, and steeply: 2 in place of 3 took Brood from 41% to 51% on seeds 113 to 240. Anything that slows or speeds Brood's opening moves this pairing too.
 - **Extractor income.** Brood's siphons act on both its pairings, and Lattice's T3 extractor on both of Lattice's.
 - **Gun post range.** At 290 and 370 m, Lattice's gun posts stopped Brood's early strike, which gives Brood its wins: 1 win in 30, against 7 in 29 at 220 and 300 m.

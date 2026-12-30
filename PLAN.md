@@ -27,8 +27,9 @@ The code is written, reviewed, and unit tested, and the maps are done. The march
 ## Faction balance
 
 - [x] Sweep the three mixed pairings after the march tuning, and level them. The results are at the start of `docs/factions.md`.
-- **Margin.** Lattice won 47% against Bastion and Brood 46% against Lattice on seeds 3001 to 3256, each with a standard error of 2 to 3 points, so either could be just outside the band. Check any further change on seeds from 4001 on.
-- [ ] Play longer and larger matches with the bomber raids: every tuning match had 2 players on a 10 km map. Results after 90 minutes are not measured.
+- **Margin.** Lattice won 46.5% against Bastion on seeds 13001 to 13256, with a standard error of 2.7 points, so it could be just outside the band.
+- [ ] Give Brood a way to win on 20 km maps. It won none of 128 matches there: from 70 minutes Bastion and Lattice earn over 200 mass/s from T3 extractors, and Brood about 80.
+- [ ] Let land units finish Lattice against Bastion. They finish none of these matches. The staging point of a base assault lies about 1,200 m from the base centre, inside its guns' reach, so the army arrives a few units at a time; staging at 2,000 to 2,800 m did not change this.
 - **Sample size.** Play at least 256 matches a pairing: one setting won 46% of decided matches on seeds 1 to 16 and 36% on seeds 17 to 128.
 - **Brood's nests.** The number of nests that Brood's AI keeps at home moved its result against Lattice by 25 to 30 points a nest on the old maps, so any change to its opening needs a new sweep.
 - **Power grid.** Factories got a bonus in 0 to 4% of ticks, because mass is almost always the limit. Letting them use income left over below a full store would raise that to 6 to 19%, but fills the store more slowly.
