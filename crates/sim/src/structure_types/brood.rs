@@ -68,7 +68,7 @@ pub(super) const TYPES: &[StructureType] = &[
         mass: 45.0,
         energy: 450.0,
         work: 9.0,
-        mass_income: 1.97,
+        mass_income: 2.01,
         upgrade_to: Some(StructureTypeId::SIPHON_T2),
         ..brood("T1 siphon", StructureKind::MassExtractor, 1)
     },
@@ -79,7 +79,7 @@ pub(super) const TYPES: &[StructureType] = &[
         energy: 3_500.0,
         work: 0.0,
         upgrade_secs: 50.0,
-        mass_income: 3.74,
+        mass_income: 3.81,
         buildable: false,
         vision: 140.0,
         ..brood("T2 siphon", StructureKind::MassExtractor, 2)
