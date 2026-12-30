@@ -72,6 +72,9 @@ const OUTPOST_M: f32 = 3_000.0;
 /// their way to it from this close.
 const POST_RADIUS_M: f32 = 500.0;
 const POST_CROWD_M: f32 = 1_000.0;
+/// Brood fights at the front only against an enemy that starts this close.
+/// Further away it cannot keep the front fed, and loses its nests there.
+const FRONT_MAX_M: f32 = 10_000.0;
 /// A rally point this far from the base is one at the front.
 const FORWARD_RALLY_M: f32 = 2_000.0;
 /// Idle units this close to the base or the rally point are at home.
@@ -188,10 +191,17 @@ impl Brain<'_> {
         self.enemy_faction() == Some(Faction::Lattice)
     }
 
+    /// Whether the nearest standing enemy starts too far away for Brood to
+    /// keep nests and an army at the front.
+    pub(super) fn far_apart(&self) -> bool {
+        (self.enemy_base - self.base).length() > FRONT_MAX_M
+    }
+
     /// The size of a strike on the nearest enemy, or `None` if the army
     /// keeps to the shared waves against it.
     fn strike_size(&self) -> Option<Strike> {
         match (self.s.factions.get(self.me), self.enemy_faction()?) {
+            (Faction::Brood, _) if self.far_apart() => None,
             (Faction::Brood, Faction::Bastion) => Some(AGAINST_BASTION),
             (Faction::Brood, Faction::Lattice) => Some(AGAINST_LATTICE),
             (Faction::Lattice, Faction::Bastion) if self.tick >= LATTICE_TICK => {
@@ -561,15 +571,22 @@ mod tests {
     }
 
     fn view_as(me: Faction, enemy: Faction, tick: u32, extra: Vec<Order>) -> Snapshot {
+        view_at(ENEMY, me, enemy, tick, extra)
+    }
+
+    /// The same with the enemy at `start`.
+    fn view_at(start: Vec2, me: Faction, enemy: Faction, tick: u32, extra: Vec<Order>) -> Snapshot {
         let info = MapInfo {
-            starts: vec![HOME, ENEMY],
+            starts: vec![HOME, start],
             deposits: vec![PUMP, NEXT_PUMP],
         };
-        let map = Arc::new(Heightmap::flat(1_001, 1_001));
+        // Samples are 10 m apart.
+        let width = 1_001.max(start.x as u32 / 10 + 101);
+        let map = Arc::new(Heightmap::flat(width, 1_001));
         let mut sim = Sim::with_map(1, map, Arc::new(info));
         sim.set_faction(0, me);
         sim.set_faction(1, enemy);
-        let commanders = [unit(0, U::COMMANDER, HOME), unit(1, U::COMMANDER, ENEMY)];
+        let commanders = [unit(0, U::COMMANDER, HOME), unit(1, U::COMMANDER, start)];
         for (seq, (player, kind)) in commanders.into_iter().chain(extra).enumerate() {
             sim.insert_command(Command {
                 tick: 0,
@@ -797,6 +814,20 @@ mod tests {
         b.strike();
         assert!(b.out.is_empty() && b.outpost_site().is_none());
         assert_eq!(b.wave, wave);
+    }
+
+    /// Brood keeps its army and nests at home when the enemy starts far away.
+    #[test]
+    fn no_front_against_a_distant_enemy() {
+        let front = |x: f32, enemy| {
+            let start = HOME + Vec2::new(x, 0.0);
+            let s = view_at(start, Faction::Brood, enemy, OUTPOST_TICK, Vec::new());
+            Brain::new(&s).unwrap().outpost_site().is_some()
+        };
+        for enemy in [Faction::Bastion, Faction::Lattice] {
+            assert!(front(FRONT_MAX_M - 100.0, enemy));
+            assert!(!front(FRONT_MAX_M + 100.0, enemy));
+        }
     }
 
     /// The first nests stand at home and the next ones behind the outpost,

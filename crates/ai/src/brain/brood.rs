@@ -83,6 +83,9 @@ const EXPANSION: [(f32, u32); 4] = [
     (4_000.0, 3_600),
     (6_000.0, 7_200),
 ];
+/// Extractors go up this many times further out when the enemy starts far
+/// away. The larger map has the deposits, and the war takes longer to come.
+const FAR_EXPANSION: f32 = 1.8;
 const UPGRADES: [Upgrade; 3] = [
     (S::SIPHON_T1, 2_400, usize::MAX),
     (S::POWER_CELL_T1, 4_200, usize::MAX),
@@ -362,7 +365,8 @@ impl Brain<'_> {
         {
             return Some(b);
         }
-        let reach = scheduled(&EXPANSION, tick).min(max_reach);
+        let wider = if self.far_apart() { FAR_EXPANSION } else { 1.0 };
+        let reach = (wider * scheduled(&EXPANSION, tick)).min(max_reach);
         if let Some((pos, fp)) = self.site(S::SIPHON_T1, here, reach, entity) {
             return Some((S::SIPHON_T1, pos, fp));
         }
