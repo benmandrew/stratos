@@ -82,7 +82,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - *Economy.* Bastion and Lattice start extractor upgrades from their running income, as long as they have energy, and do not wait for mass in store. They spend twice what they earn, so the store was full enough only by chance, and T2 came ten minutes late. Bastion runs one upgrade more at a time than the others, and takes its deposits in half the time it once took.
 - *Air guard.* T2 anti-air turrets stand within 350 m of the start, where the commander stays: 3 from 15 minutes, growing to 18 at 53 minutes. Raids by strike aircraft ended most of the matches that Bastion lost.
-- *Raids.* Bastion's and Lattice's strike aircraft raid the enemy commander together with the land army. A raid waits until 10 land units are within 3 km of the enemy start, or until it has twice the aircraft it needs, but at most 200. Bastion waits for 350 against Lattice, whose commander stands among anti-air posts and carriers.
+- *Raids.* Bastion's and Lattice's strike aircraft raid the enemy commander once the land army is near it. A raid waits until 10 land units are within 3 km of the enemy start, where an army that gathers for a strike counts, or until it has twice the aircraft it needs, but at most 200. Bastion waits for 350 against Lattice, whose commander stands among anti-air posts and carriers.
 
 ### Provisional rules: siege walker
 

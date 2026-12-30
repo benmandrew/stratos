@@ -387,7 +387,7 @@ impl Brain<'_> {
                 to_post.push(u.info.handle);
             }
         }
-        if home.len() >= wave_min(self.tick) && self.window(WAVE_PERIOD) {
+        if calm && home.len() >= wave_min(self.tick) && self.window(WAVE_PERIOD) {
             to_post.extend(home);
         }
         self.mark_busy(&ready);
@@ -746,6 +746,15 @@ mod tests {
         let (rally, wave) = (Vec2::new(1_600.0, 1_000.0), wave_min(window));
         assert_eq!(out(bastion, window, wave, rally), (true, false));
         assert_eq!(out(bastion, window, wave - 1, rally), (false, false));
+
+        // They stay while the base is under attack.
+        let mut all = block(0, t, wave, rally);
+        all.extend(block(1, U::LIGHT_TANK, 2, HOME - Vec2::new(250.0, 0.0)));
+        let s = view_as(Faction::Lattice, bastion, window, all);
+        let mut b = Brain::new(&s).unwrap();
+        assert!(b.threat().is_some());
+        b.strike();
+        assert!(b.out.is_empty(), "{:?}", b.out);
     }
 
     /// While the strike lasts, smaller groups follow it.
