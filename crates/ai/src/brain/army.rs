@@ -25,7 +25,7 @@ const RALLY_SPREAD_M: f32 = 250.0;
 pub(super) const DEFEND_RADIUS_M: f32 = 1_500.0;
 /// Ticks between chances to launch a land wave, and between changes of
 /// objective; players are staggered across the period.
-const WAVE_PERIOD: u32 = 600;
+pub(super) const WAVE_PERIOD: u32 = 600;
 /// Ticks between air strikes.
 const AIR_WAVE_PERIOD: u32 = 450;
 /// Raids on the enemy commander wait for the land army, so that both attack
@@ -36,6 +36,9 @@ const RAID_WITH_M: f32 = 3_000.0;
 const RAID_ALONE: usize = 2;
 /// No raid waits for more strike aircraft than this.
 const RAID_FULL: usize = 200;
+/// Bastion waits for this many against Lattice, whose commander stands
+/// among anti-air posts and carriers.
+const RAID_FULL_AT_LATTICE: usize = 300;
 /// Chance that a waiting unit joins a wave; the rest stay as a garrison.
 const WAVE_JOIN_CHANCE: f32 = 0.9;
 /// Land units at least this fast, in metres per second, move in a wave's
@@ -605,8 +608,15 @@ impl Brain<'_> {
     fn raid_ready(&self, n: usize) -> bool {
         let faction = self.s.factions.get(self.me);
         let least = air_wave_min(faction, self.tick);
-        let waits = faction != Faction::Brood && n < (RAID_ALONE * least).min(RAID_FULL);
-        n >= least && (!waits || self.army_attacks())
+        if faction == Faction::Brood || self.army_attacks() {
+            return n >= least;
+        }
+        let full = if faction == Faction::Bastion && self.against_lattice() {
+            RAID_FULL_AT_LATTICE
+        } else {
+            RAID_FULL
+        };
+        n >= (RAID_ALONE * least).min(full)
     }
 
     /// Whether the land army is at the enemy base.
@@ -732,9 +742,17 @@ mod tests {
         assert_eq!(sent(need - 1, RAID_WITH_UNITS), 0);
         assert_eq!(sent(need, RAID_WITH_UNITS), need);
         // Late in a match a full raid is enough.
-        let s = view(100 * AIR_WAVE_PERIOD, Vec::new());
-        let b = Brain::new(&s).unwrap();
-        assert!(b.raid_ready(RAID_FULL) && !b.raid_ready(RAID_FULL - 1));
+        let full = |enemy: Faction, n: usize| {
+            let mut sim = sim::Sim::new(1, std::sync::Arc::new(sim::Heightmap::flat(1_001, 1_001)));
+            sim.set_faction(1, enemy);
+            let mut s = view(100 * AIR_WAVE_PERIOD, Vec::new());
+            s.factions = *sim.view_for(0).factions();
+            Brain::new(&s).unwrap().raid_ready(n)
+        };
+        assert!(full(Faction::Brood, RAID_FULL) && !full(Faction::Brood, RAID_FULL - 1));
+        // Lattice's commander is better guarded.
+        assert!(full(Faction::Lattice, RAID_FULL_AT_LATTICE));
+        assert!(!full(Faction::Lattice, RAID_FULL_AT_LATTICE - 1));
         assert!(air_wave_min(Faction::Brood, tick) < need);
     }
 }

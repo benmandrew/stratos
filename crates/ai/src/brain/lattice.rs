@@ -367,6 +367,7 @@ pub(super) fn plan(b: &mut Brain) {
     b.task_engineers(|b, tier, here, reach, id| b.next_rail_build(tier, here, reach, id));
     b.drive_guns();
     b.rally_forward();
+    b.strike();
     b.army();
 }
 

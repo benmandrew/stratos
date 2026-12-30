@@ -81,7 +81,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: AI
 
 - *Air guard.* T2 anti-air turrets stand within 350 m of the commander: 3 from 15 minutes, growing to 18 at 53 minutes. Raids by strike aircraft ended most of the matches that Bastion lost.
-- *Raids.* Bastion's and Lattice's strike aircraft raid the enemy commander together with the land army. A raid waits until 10 land units are within 3 km of the enemy start, or until it has twice the aircraft it needs.
+- *Raids.* Bastion's and Lattice's strike aircraft raid the enemy commander together with the land army. A raid waits until 10 land units are within 3 km of the enemy start, or until it has twice the aircraft it needs, but at most 200. Bastion waits for 300 against Lattice, whose commander stands among anti-air posts and carriers.
 
 ### Provisional rules: siege walker
 
@@ -186,5 +186,6 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Turrets stand at the hubs nearest the enemy and at the junctions where most track meets.
 - The army gathers at the furthest hub that is joined to home, at least 2,800 m from the enemy's start, and not held by the enemy; units that wait further back ride on to it. If the hub falls or is cut off, the army gathers at the one before. A wave from there holds at least a fifth of the land army, or 120 units if that is fewer, so that it arrives together. Aircraft still gather near home.
 - Lattice has no shields, so anti-air posts and heavy anti-air carriers guard its commander, and those carriers join no wave. The guard grows from 1,100 mass at 11 minutes to 18,000 at 65, or to the mass of the enemy strike aircraft in sight if that is more, but takes at most a fifth of the army's mass. A little over half goes on 3 to 24 posts, the rest on at most 35 carriers. From 40 minutes the commander stops building and waits 350 m behind the base, among the posts.
-- The army is led as Bastion's is, and rides wherever that is quicker. The AI limits its fighters and anti-air carriers by the number of enemy aircraft it sees.
+- Against Bastion, from 15 minutes, the army strikes as Brood's does: it gathers at the outpost 3 km from the enemy start, or at the furthest hub if that is nearer to the enemy, and goes for the base once 40,000 mass waits there. While the strike lasts, groups of 12,800 follow.
+- Against the others the army is led as Bastion's is. It rides wherever that is quicker. The AI limits its fighters and anti-air carriers by the number of enemy aircraft it sees.
 - It builds railway guns from 20 minutes in, one at a time. While its mass store is at least 70% full, every T3 engineer drops its other work to build the next gun, and stays on it until a store falls below 20%. It moves each gun to the track nearest the objective, but no nearer to the objective than 1,200 m.

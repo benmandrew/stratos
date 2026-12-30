@@ -1,4 +1,4 @@
-//! Brood's war on Lattice and Bastion.
+//! Brood's war on Lattice and Bastion, and Lattice's on Bastion.
 //!
 //! - The army gathers at an *outpost* near the enemy, and most nests stand
 //!   behind it (see [`super::brood`]). From home the army would walk for
@@ -11,6 +11,9 @@
 //! - Against Lattice, small *raid* packs of the fastest land units go round the enemy army
 //!   and hit what Lattice cannot guard everywhere: its extractors, the
 //!   junctions that join them to a hub, and outlying hubs.
+//!
+//! Lattice strikes Bastion from its furthest hub in the same way, without
+//! raids or fusion.
 //!
 //! The AI keeps no state, so a pack is known by its orders: its units have
 //! an attack order on one structure, which no other land unit ever has.
@@ -26,7 +29,7 @@ use sim::{
 };
 
 use super::Brain;
-use super::army::{Role, role};
+use super::army::{Role, WAVE_PERIOD, role, wave_min};
 use super::brood::AUTO_FUSE;
 use super::economy::scheduled;
 use super::scout::segment_distance;
@@ -69,6 +72,8 @@ const OUTPOST_M: f32 = 3_000.0;
 /// their way to it from this close.
 const POST_RADIUS_M: f32 = 500.0;
 const POST_CROWD_M: f32 = 1_000.0;
+/// A rally point this far from the base is one at the front.
+const FORWARD_RALLY_M: f32 = 2_000.0;
 /// Idle units this close to the base or the rally point are at home.
 const HOME_M: f32 = 900.0;
 /// The mass that sets out on a strike, and that of the groups that follow
@@ -80,6 +85,12 @@ const AGAINST_LATTICE: Strike = Strike {
 const AGAINST_BASTION: Strike = Strike {
     first: 16_000.0,
     follow: 5_000.0,
+};
+/// Lattice's strikes on Bastion, from this tick on.
+const LATTICE_TICK: u32 = 9_000;
+const LATTICE_AT_BASTION: Strike = Strike {
+    first: 40_000.0,
+    follow: 12_800.0,
 };
 const STRIKING_MASS: f32 = 1_500.0;
 /// Units this close to the enemy start are at the strike.
@@ -180,10 +191,13 @@ impl Brain<'_> {
     /// The size of a strike on the nearest enemy, or `None` if the army
     /// keeps to the shared waves against it.
     fn strike_size(&self) -> Option<Strike> {
-        match self.enemy_faction()? {
-            Faction::Bastion => Some(AGAINST_BASTION),
-            Faction::Brood => None,
-            Faction::Lattice => Some(AGAINST_LATTICE),
+        match (self.s.factions.get(self.me), self.enemy_faction()?) {
+            (Faction::Brood, Faction::Bastion) => Some(AGAINST_BASTION),
+            (Faction::Brood, Faction::Lattice) => Some(AGAINST_LATTICE),
+            (Faction::Lattice, Faction::Bastion) if self.tick >= LATTICE_TICK => {
+                Some(LATTICE_AT_BASTION)
+            }
+            _ => None,
         }
     }
 
@@ -292,8 +306,9 @@ impl Brain<'_> {
     }
 
     /// Where the army gathers for its strikes: on the straight way to the
-    /// enemy start, at the last place that it can walk to. `None` if there
-    /// is none, or against Brood.
+    /// enemy start, at the last place that it can walk to. Lattice's rally
+    /// point can lie further on already, and is then the outpost. `None` if
+    /// there is no such place, or no strikes on this enemy.
     pub(super) fn outpost_site(&self) -> Option<Vec2> {
         self.strike_size()?;
         let mut out = (self.enemy_base - self.base).length() - OUTPOST_M;
@@ -304,18 +319,20 @@ impl Brain<'_> {
             }
             out -= 100.0;
         }
-        None
+        let forward = (self.rally - self.base).length() > FORWARD_RALLY_M;
+        forward.then_some(self.rally)
     }
 
     fn outpost(&self) -> Option<Vec2> {
         self.outpost_site().filter(|_| self.tick >= OUTPOST_TICK)
     }
 
-    /// Against Lattice and Bastion the land army strikes in place of the shared waves.
+    /// Against some enemies the land army strikes in place of the shared waves.
     /// Units born at home fuse at the rally point and walk to the outpost
     /// once they are as high a tier as the nests fuse to; those born at the
     /// front fuse at the outpost. Once enough mass waits there, it goes for
-    /// the enemy base together, and stays at it to the last.
+    /// the enemy base together, and stays at it to the last. Units that do
+    /// not fuse go to the outpost in waves.
     pub(super) fn strike(&mut self) {
         let (Some(post), Some(size)) = (self.outpost(), self.strike_size()) else {
             return;
@@ -329,6 +346,8 @@ impl Brain<'_> {
         let mut raw: BTreeMap<U, Vec<UnitHandle>> = BTreeMap::new();
         let mut to_post = Vec::new();
         let mut strike = Vec::new();
+        let mut home = Vec::new();
+        let fuse = self.s.factions.get(self.me) == Faction::Brood;
         for u in self.free_units() {
             if role(u.info.unit_type) != Role::Land || u.engaged {
                 continue;
@@ -352,9 +371,14 @@ impl Brain<'_> {
                 // On its way.
             } else if (here - self.enemy_base).length() < PUSH_ON_M {
                 strike.push(u.info.handle);
+            } else if !fuse && !(away(self.rally) && away(self.base)) {
+                home.push(u.info.handle);
             } else if (away(self.rally) && away(self.base)) || (d.tier >= tier && calm) {
                 to_post.push(u.info.handle);
             }
+        }
+        if home.len() >= wave_min(self.tick) && self.window(WAVE_PERIOD) {
+            to_post.extend(home);
         }
         self.mark_busy(&ready);
         self.mark_busy(&to_post);
@@ -533,13 +557,17 @@ mod tests {
     /// Brood's view, at `tick`, of a flat map with both commanders and
     /// `extra`, against `enemy`.
     fn view(enemy: Faction, tick: u32, extra: Vec<Order>) -> Snapshot {
+        view_as(Faction::Brood, enemy, tick, extra)
+    }
+
+    fn view_as(me: Faction, enemy: Faction, tick: u32, extra: Vec<Order>) -> Snapshot {
         let info = MapInfo {
             starts: vec![HOME, ENEMY],
             deposits: vec![PUMP, NEXT_PUMP],
         };
         let map = Arc::new(Heightmap::flat(1_001, 1_001));
         let mut sim = Sim::with_map(1, map, Arc::new(info));
-        sim.set_faction(0, Faction::Brood);
+        sim.set_faction(0, me);
         sim.set_faction(1, enemy);
         let commanders = [unit(0, U::COMMANDER, HOME), unit(1, U::COMMANDER, ENEMY)];
         for (seq, (player, kind)) in commanders.into_iter().chain(extra).enumerate() {
@@ -671,6 +699,36 @@ mod tests {
         let n = enough(U::BOMBARD, AGAINST_BASTION.first);
         assert!(strikes(Faction::Bastion, U::BOMBARD, n));
         assert!(!strikes(Faction::Bastion, U::BOMBARD, n - 1));
+    }
+
+    /// Lattice strikes Bastion alone. Its units go to the outpost in waves.
+    #[test]
+    fn lattice_strikes_bastion() {
+        let t = U::LATTICE_HEAVY_TANK;
+        let n = enough(t, LATTICE_AT_BASTION.first);
+        // A tick at which a wave may leave.
+        let window = LATTICE_TICK.next_multiple_of(WAVE_PERIOD);
+        let out = |enemy: Faction, tick: u32, n: usize, at: Vec2| {
+            let s = view_as(Faction::Lattice, enemy, tick, block(0, t, n, at));
+            let mut b = Brain::new(&s).unwrap();
+            b.strike();
+            let sent = |to: Vec2, attack: bool| {
+                (b.out.iter()).any(|c| match c {
+                    CommandKind::AttackMove { target, .. } => attack && near(*target, to),
+                    CommandKind::Move { target, .. } => !attack && near(*target, to),
+                    _ => false,
+                })
+            };
+            (sent(POST, false), sent(ENEMY, true))
+        };
+        let bastion = Faction::Bastion;
+        assert_eq!(out(bastion, LATTICE_TICK, n, POST), (false, true));
+        assert_eq!(out(bastion, LATTICE_TICK, n - 1, POST), (false, false));
+        assert_eq!(out(bastion, LATTICE_TICK - 1, n, POST), (false, false));
+        assert_eq!(out(Faction::Brood, LATTICE_TICK, n, POST), (false, false));
+        let (rally, wave) = (Vec2::new(1_600.0, 1_000.0), wave_min(window));
+        assert_eq!(out(bastion, window, wave, rally), (true, false));
+        assert_eq!(out(bastion, window, wave - 1, rally), (false, false));
     }
 
     /// While the strike lasts, smaller groups follow it.
