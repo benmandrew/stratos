@@ -119,7 +119,7 @@ Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70
 
 | Structure | Mass | Energy | Work (s) | Health | Effect |
 |---|---|---|---|---|---|
-| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 2.01 / 3.81 mass/s |
+| Siphon T1 / T2 / T3 | 45 / 350 / 1,500 | 450 / 3,500 / 15,000 | 9 / upgrade 50 / upgrade 100 | 450 / 1,200 / 2,600 | 2.01 / 3.81 / 7.4 mass/s |
 | Power cell T1 / T2 | 70 / 440 | 280 / 3,600 | 11 / upgrade 50 | 350 / 1,500 | 15 / 120 energy/s |
 | Mass vat | 150 | 1,500 | 15 | 700 | +1,000 mass capacity |
 | Energy vat | 120 | 1,200 | 15 | 700 | +8,000 energy capacity |
@@ -128,7 +128,7 @@ Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70
 | Needle turret | 100 | 1,000 | 16 | 1,100 | direct, air only, 260 m, 15 (blast radius 4), 0.4 s |
 | Feeler | 60 | 500 | 15 | 250 | radar 1,800 m, 15 energy/s upkeep |
 
-Vision: drone 160, gnat 600, raider 170, spitter 160, needler 240, wasp 240, stinger 220, mauler 190, lobber 180, thorn 320, hornet 280, locust 240, ravager 220, bombard 200, colossus 260. Structures: siphons 120 / 140, power cells 120 / 150, vats 100, nest 200, spine turrets 305 / 390, needle turret 300, feeler 200.
+Vision: drone 160, gnat 600, raider 170, spitter 160, needler 240, wasp 240, stinger 220, mauler 190, lobber 180, thorn 320, hornet 280, locust 240, ravager 220, bombard 200, colossus 260. Structures: siphons 120 / 140 / 160, power cells 120 / 150, vats 100, nest 200, spine turrets 305 / 390, needle turret 300, feeler 200.
 
 ## Lattice
 

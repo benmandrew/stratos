@@ -1,6 +1,6 @@
 //! Brood's structure types: a nest that builds everything, and little
-//! else. They grow in place: extractors, generators and spine turrets
-//! upgrade from T1 to T2, so that T1 drones reach all of them.
+//! else. They grow in place: extractors upgrade from T1 to T3, and
+//! generators and spine turrets to T2, so that T1 drones reach all of them.
 //!
 //! The table follows the ones before it in [`STRUCTURE_TYPES`](super::STRUCTURE_TYPES),
 //! so the type at index `k` here has the ID `FIRST + k`.
@@ -24,6 +24,7 @@ impl StructureTypeId {
     pub const SPINE_TURRET_T2: Self = Self(FIRST + 8);
     pub const NEEDLE_TURRET: Self = Self(FIRST + 9);
     pub const FEELER: Self = Self(FIRST + 10);
+    pub const SIPHON_T3: Self = Self(FIRST + 11);
 }
 
 const SPINE_GUN: Weapon = Weapon {
@@ -61,7 +62,7 @@ const fn brood(name: &'static str, kind: StructureKind, tier: u8) -> StructureTy
 }
 
 pub(super) const TYPES: &[StructureType] = &[
-    // ---- Mass: on deposits; the second tier is the last ----
+    // ---- Mass: on deposits; the third tier is at the end of the table ----
     StructureType {
         health: 450.0,
         height: 6.0,
@@ -81,6 +82,7 @@ pub(super) const TYPES: &[StructureType] = &[
         upgrade_secs: 50.0,
         mass_income: 3.81,
         buildable: false,
+        upgrade_to: Some(StructureTypeId::SIPHON_T3),
         vision: 140.0,
         ..brood("T2 siphon", StructureKind::MassExtractor, 2)
     },
@@ -186,6 +188,20 @@ pub(super) const TYPES: &[StructureType] = &[
         energy_upkeep: 15.0,
         ..brood("feeler", StructureKind::Radar, 1)
     },
+    // The only T3 structure. It earns less than the other factions' T3
+    // extractors, and costs less.
+    StructureType {
+        health: 2_600.0,
+        height: 10.0,
+        mass: 1_500.0,
+        energy: 15_000.0,
+        work: 0.0,
+        upgrade_secs: 100.0,
+        mass_income: 7.4,
+        buildable: false,
+        vision: 160.0,
+        ..brood("T3 siphon", StructureKind::MassExtractor, 3)
+    },
 ];
 
 #[cfg(test)]
@@ -198,15 +214,19 @@ mod tests {
             (StructureTypeId::SIPHON_T1, "T1 siphon"),
             (StructureTypeId::NEST, "nest"),
             (StructureTypeId::FEELER, "feeler"),
+            (StructureTypeId::SIPHON_T3, "T3 siphon"),
         ] {
             assert_eq!(id.def().name, name);
         }
     }
 
-    /// No shields, long-range guns or T3, and one factory type.
+    /// No shields or long-range guns, no T3 but the siphon, and one factory
+    /// type.
     #[test]
     fn roster_follows_the_design() {
-        assert!(TYPES.iter().all(|t| t.tier <= 2 && t.shield.is_none()));
+        assert!(TYPES.iter().all(|t| t.shield.is_none()));
+        let third: Vec<_> = TYPES.iter().filter(|t| t.tier > 2).collect();
+        assert_eq!(third, [StructureTypeId::SIPHON_T3.def()]);
         assert!(TYPES.iter().all(|t| t.kind != StructureKind::Artillery));
         assert!(TYPES.iter().all(|t| !t.buildable || t.tier == 1));
         let factories: Vec<_> = TYPES.iter().filter(|t| t.kind.is_factory()).collect();

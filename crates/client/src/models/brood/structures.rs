@@ -54,7 +54,8 @@ fn cell(b: &mut MeshBuilder, at: Vec3, w: f32, y0: f32, y1: f32, lit: f32) {
 }
 
 /// The siphon: a derrick of three straight legs over a drill, with a ring
-/// of light round the bore. The second tier has six legs and three pumps.
+/// of light round the bore. The second tier has six legs and three pumps,
+/// and the third has six tall pumps between the legs.
 pub fn siphon(s: f32, h: f32, tier: u8) -> Model {
     let mut b = MeshBuilder::new();
     foundation(&mut b, s);
@@ -73,7 +74,7 @@ pub fn siphon(s: f32, h: f32, tier: u8) -> Model {
         0.0,
         Paint::STEEL,
     );
-    let n = 3 * usize::from(tier);
+    let n = 3 * usize::from(tier.min(2));
     for k in 0..n {
         let dir = round(k as f32 / n as f32 * TAU);
         let foot = dir * 0.42 * s + Vec3::Y * BASE;
@@ -95,11 +96,15 @@ pub fn siphon(s: f32, h: f32, tier: u8) -> Model {
         );
     }
     cell(&mut b, Vec3::ZERO, 0.2 * s, 0.68 * h, h, 0.07 * s);
-    if tier >= 2 {
-        for k in 0..3 {
-            let at = round((k as f32 + 0.25) / 3.0 * TAU) * 0.35 * s;
-            cell(&mut b, at, 0.11 * s, BASE, 0.42 * h, 0.035 * s);
-        }
+    let (pumps, high) = match tier {
+        1 => (0, 0.0),
+        2 => (3, 0.42),
+        _ => (6, 0.6),
+    };
+    for k in 0..pumps {
+        let turn = k as f32 / pumps as f32 + 1.0 / 12.0;
+        let at = round(turn * TAU) * 0.35 * s;
+        cell(&mut b, at, 0.11 * s, BASE, high * h, 0.035 * s);
     }
     Model::body(b)
 }

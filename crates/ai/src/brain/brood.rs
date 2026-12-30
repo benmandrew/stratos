@@ -99,13 +99,16 @@ const EXPANSION_AGAINST_BROOD: [(f32, u32); 4] = [
 /// Extractors go up this many times further out when the enemy starts far
 /// away. The larger map has the deposits, and the war takes longer to come.
 const FAR_EXPANSION: f32 = 1.8;
-const UPGRADES: [Upgrade; 3] = [
+const UPGRADES: [Upgrade; 4] = [
     (S::SIPHON_T1, 2_400, usize::MAX),
     (S::POWER_CELL_T1, 4_200, usize::MAX),
+    (S::SIPHON_T2, SIPHON_T3_TICK, usize::MAX),
     (S::SPINE_TURRET_T1, 7_200, 6),
 ];
 /// Against Lattice the turrets stay T1: their mass goes to the army.
-const UPGRADES_AGAINST_LATTICE: [Upgrade; 2] = [UPGRADES[0], UPGRADES[1]];
+const UPGRADES_AGAINST_LATTICE: [Upgrade; 3] = [UPGRADES[0], UPGRADES[1], UPGRADES[2]];
+/// Siphons go on to T3 from this tick on, with spare mass alone.
+const SIPHON_T3_TICK: u32 = 12_000;
 /// Radar and turrets wanted from each tick on: (type, count, tick).
 const DEFENCES: [(S, usize, u32); 7] = [
     (S::FEELER, 1, 1_200),

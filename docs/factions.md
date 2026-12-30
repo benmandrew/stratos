@@ -106,7 +106,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
 - A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.4 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one.
-- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 2.01 mass/s, and 3.81 at T2, against Bastion's 2, 5.7 and 10.8.
+- Extractors upgrade in place to T2 and T3, and generators and spine turrets to T2. Extractors give 2.01, 3.81, and 7.4 mass/s, against Bastion's 2, 5.7, and 10.8. The T3 siphon is Brood's only T3 structure.
 - Every Brood land combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m of its edge at 2 mass/s. Its owner gains half of what it takes. It never leaves its path to do so. Aircraft do not eat.
 
 ### Provisional rules: fusing
@@ -126,7 +126,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ### Provisional rules: AI
 
-- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. It wants one more nest every 47 s. While 300 mass or more lies unspent it builds nests faster, and the commander adds some at home. Power cells upgrade only while the energy income is below 1.5 times the need. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
+- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. It wants one more nest every 47 s. While 300 mass or more lies unspent it builds nests faster, and the commander adds some at home. Power cells upgrade only while the energy income is below 1.5 times the need. Siphons go on to T3 from 20 minutes, with spare mass alone: nests never wait for them. On a 20 km map there is seldom any to spare, so few reach T3 there. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
 - Against Lattice and Bastion it fights by rules of its own, given below. The shared waves won no match against Lattice, because the army walked for 5 to 8 minutes and died a few units at a time. Against another Brood it keeps to the shared waves, because a Brood that struck from an outpost lost 33 of 34 decided matches to one that did not, and it takes its deposits 1.5 times faster. Against the others that would take the mass from its strikes.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
 - *Outpost.* The army gathers 3 km from the enemy start. The first 2 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds nests only there.

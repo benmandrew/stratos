@@ -604,9 +604,11 @@ impl Brain<'_> {
                     // Production holds back for a due factory upgrade,
                     // and for an extractor upgrade once the base has
                     // grown: otherwise factories spend every bit of mass
-                    // as it comes, and extractors never upgrade.
+                    // as it comes, and extractors never upgrade. Brood's T3
+                    // siphons wait for spare mass: its strikes need the rest.
                     if kind.is_factory()
                         || (kind == StructureKind::MassExtractor
+                            && from != S::SIPHON_T2
                             && e.mass_income >= EXTRACTOR_SAVE_INCOME)
                     {
                         return true;
@@ -1300,5 +1302,23 @@ mod tests {
         let mut b = Brain::new(&s).unwrap();
         b.start_upgrades(&UPGRADES[2..3]);
         assert!(matches!(b.out[..], [CommandKind::Upgrade { .. }]));
+    }
+
+    /// Production waits for a siphon's T2 upgrade, but not for its T3,
+    /// which takes spare mass alone.
+    #[test]
+    fn third_siphon_tier_takes_spare_mass() {
+        let start = |siphon: S, mass: f32| {
+            let mut s = view_as(Faction::Brood, 0, vec![structure(0, siphon, DEPOSIT)]);
+            let e = &mut s.economy;
+            (e.mass, e.efficiency) = (mass, 1.0);
+            e.mass_income = EXTRACTOR_SAVE_INCOME;
+            let mut b = Brain::new(&s).unwrap();
+            let waits = b.start_upgrades(&[(siphon, 0, usize::MAX)]);
+            (waits, b.out.len())
+        };
+        assert_eq!(start(S::SIPHON_T1, 0.0), (true, 0));
+        assert_eq!(start(S::SIPHON_T2, 0.0), (false, 0));
+        assert_eq!(start(S::SIPHON_T2, UPGRADE_RESERVE), (false, 1));
     }
 }
