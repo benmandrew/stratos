@@ -34,8 +34,8 @@ The three pairings are in the band, but with these standard errors a true share 
 What moves the balance:
 
 - **Order of tuning.** If income only makes a faction stronger or weaker overall, the log-odds of the three pairings add up to a total that no income changes. Set that total first, with something that acts on one pairing more than on the others, such as the size of the raids or the number of Brood's home nests. Then level the pairings with income.
-- **Brood's strikes.** The mass that sets out sets the result of each pairing alone. Against Bastion, 10,000 gave Brood about 65%, 15,000 gave 53%, and 20,000 gave 37%. Against Lattice, 1,250 gave it 51% and 2,500 gave 40%.
-- **Raids that wait.** Between Lattice and Bastion, a longer wait helps Lattice. On seeds 14301 to 14556, a Bastion raid of 300, 350, and 400 aircraft gave Lattice 48.7%, 55.8%, and 60.8% of 512 matches each. Two seed sets of 256 maps can differ by 9 points in this pairing, so tune it on 512 matches or more.
+- **Brood's strikes.** The mass that sets out sets the result of each pairing alone, and a smaller one helps Brood. Before extractors upgraded from running income, 10,000 against Bastion gave Brood about 65%, 15,000 gave 53%, and 20,000 gave 37%. Against Lattice, 1,250 gave it 51% and 2,500 gave 40%.
+- **Raids that wait.** Between Lattice and Bastion, a longer wait helps Lattice. On seeds 14301 to 14556, before extractors upgraded from running income, a Bastion raid of 300, 350, and 400 aircraft gave Lattice 48.7%, 55.8%, and 60.8% of 512 matches each. Two seed sets of 256 maps can differ by 9 points in this pairing, so tune it on 512 matches or more.
 - **Brood's home nests.** They act on Brood against Lattice alone, and steeply: 2 in place of 3 took Brood from 41% to 51% on seeds 113 to 240. Anything that slows or speeds Brood's opening moves this pairing too.
 - **Extractor income.** Brood's siphons act on both its pairings, and Lattice's T3 extractor on both of Lattice's.
 - **Gun post range.** At 290 and 370 m, Lattice's gun posts stopped Brood's early strike, which gives Brood its wins: 1 win in 30, against 7 in 29 at 220 and 300 m.
@@ -81,7 +81,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: AI
 
 - *Economy.* Bastion and Lattice start extractor upgrades from their running income, as long as they have energy, and do not wait for mass in store. They spend twice what they earn, so the store was full enough only by chance, and T2 came ten minutes late. Bastion runs one upgrade more at a time than the others, and takes its deposits in half the time it once took.
-- *Air guard.* T2 anti-air turrets stand within 350 m of the commander: 3 from 15 minutes, growing to 18 at 53 minutes. Raids by strike aircraft ended most of the matches that Bastion lost.
+- *Air guard.* T2 anti-air turrets stand within 350 m of the start, where the commander stays: 3 from 15 minutes, growing to 18 at 53 minutes. Raids by strike aircraft ended most of the matches that Bastion lost.
 - *Raids.* Bastion's and Lattice's strike aircraft raid the enemy commander together with the land army. A raid waits until 10 land units are within 3 km of the enemy start, or until it has twice the aircraft it needs, but at most 200. Bastion waits for 350 against Lattice, whose commander stands among anti-air posts and carriers.
 
 ### Provisional rules: siege walker
@@ -134,7 +134,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Against Lattice, two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
 - *Large maps.* Against an enemy that starts more than 10 km away, as on a 20 km map, it keeps its army and nests at home, sends the shared waves, and takes deposits 1.8 times further out. At that distance it lost its front nests faster than it could replace them. It still wins only 4 of 128 matches there. From 70 minutes Bastion earns 1.5 times its income, and Lattice 1.4 to 1.8 times.
 - *Raids.* Against Lattice, from 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next.
-- Colossi are rare against Lattice, because the strikes take the T3 units first.
+- Colossi are rare against Lattice and Bastion, because the strikes take the T3 units first.
 
 ## Lattice
 
@@ -185,7 +185,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - Against Brood it takes its deposits 1.5 times faster than against the others.
 - The network grows to the deposits nearest to it, then in a chain of hubs towards the enemy, one every 1,400 m from 5 minutes in. From 8 minutes in, engineers close loops where two places are close but far apart by rail. Extractors and hubs that have been cut off, and railway guns whose track has been destroyed under them, are joined up again first.
 - It leaves 30 m clear round each structure of its base, where there is room, and round each turret at a hub or junction, so that every unit its factories build can walk out. A hub goes without a turret that has no room.
-- From 10 minutes in, up to 4 *flank hubs* go up 2,000 to 2,800 m to either side of the way to the enemy, beside the track if there is some within 1,500 m. The army can then board and leave the railway near the outer extractors.
+- From 10 minutes in, *flank hubs* go up 2,000 to 2,800 m to either side of the way to the enemy, beside the track if there is some within 1,500 m. Each side gets one, and a second further out where the starts are far apart or track comes near. The army can then board and leave the railway near the outer extractors.
 - Turrets stand at the hubs nearest the enemy and at the junctions where most track meets.
 - The army gathers at the furthest hub that is joined to home, at least 2,800 m from the enemy's start, and not held by the enemy; units that wait further back ride on to it. If the hub falls or is cut off, the army gathers at the one before. A wave from there holds at least a fifth of the land army, or 120 units if that is fewer, so that it arrives together. Aircraft still gather near home.
 - Lattice has no shields, so anti-air posts and heavy anti-air carriers guard its commander, and those carriers join no wave. The guard grows from 1,100 mass at 11 minutes to 18,000 at 65, or to the mass of the enemy strike aircraft in sight if that is more, but takes at most a fifth of the army's mass. A little over half goes on 3 to 24 posts, the rest on at most 35 carriers. From 40 minutes the commander stops building and waits 350 m behind the base, among the posts.

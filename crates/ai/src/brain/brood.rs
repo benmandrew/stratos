@@ -8,8 +8,9 @@
 //! that fuse into a colossus. Units that wait at the rally point or the
 //! staging point also walk to the wrecks beside them, and eat.
 //!
-//! Against Lattice the army fights by the rules of [`super::raid`] instead,
-//! and the nests, their mix and the defences here follow them.
+//! Against Lattice and Bastion, unless they start far away, the army fights
+//! by the rules of [`super::raid`] instead, and the nests here follow them.
+//! Against Lattice, so do their mix and the defences.
 
 use std::collections::BTreeMap;
 
@@ -80,7 +81,7 @@ const FRONT_NEST_BACK_M: f32 = 200.0;
 /// Nests this close to the base are at home.
 const NEST_HOME_M: f32 = 1_500.0;
 /// Extractors are built on deposits this far from the base, from each
-/// tick on: earlier and further than Bastion's.
+/// tick on: further than Bastion's.
 const EXPANSION: [(f32, u32); 4] = [
     (600.0, 0),
     (2_200.0, 1_200),

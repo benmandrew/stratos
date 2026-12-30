@@ -9,11 +9,13 @@
 //! - The simulation lays the track of a new extractor or hub. The AI adds
 //!   three kinds of its own: junctions that join a part cut off to the
 //!   rest again, junctions that close a loop where two places are close
-//!   but far apart by rail, and a chain of hubs towards the enemy.
+//!   but far apart by rail, and hubs in a chain towards the enemy and on
+//!   both flanks.
 //! - Turrets stand at the forward hubs, and at the junctions where most
 //!   track meets.
 //! - The army gathers at the furthest hub that its side holds, and leaves
-//!   from there in large waves.
+//!   from there in large waves. Against Bastion it strikes from an outpost
+//!   by the rules of [`super::raid`].
 //! - Anti-air posts and carriers stay round the commander, since Lattice has
 //!   no shields to stop an air strike at it.
 //! - Late in the match, a railway gun is built by the track, and follows
@@ -196,7 +198,10 @@ const HUB_TICKS: u32 = 2_400;
 /// From this tick on, flank hubs stand on either side of the way to the
 /// enemy: at this share of it, this far to the side. Bought in this order.
 /// One goes beside the player's own track, if that comes this near to its
-/// place, and there are never two hubs closer together than `FLANK_APART_M`.
+/// place. A flank with a hub within `FLANK_APART_M` of that spot needs none,
+/// so track that later comes nearer to the place can bring a second hub.
+/// The first hub on a side also serves the outer place there, unless it is
+/// further than `FLANK_TRACK_M` from it.
 const FLANK_FROM: u32 = 6_000;
 const FLANK_HUBS: [(f32, f32); 4] = [
     (0.45, 2_000.0),
@@ -206,7 +211,8 @@ const FLANK_HUBS: [(f32, f32); 4] = [
 ];
 const FLANK_TRACK_M: f32 = 1_500.0;
 const FLANK_APART_M: f32 = 1_000.0;
-/// No hub is planned nearer to the enemy start than this.
+/// No hub on the straight way is planned nearer to the enemy start than
+/// this.
 const HUB_STOP_M: f32 = 2_000.0;
 /// The army does not gather nearer to the enemy start than this.
 const RALLY_STOP_M: f32 = 2_800.0;
@@ -1375,16 +1381,20 @@ mod tests {
 
     /// Player 0's view of a flat map with both commanders and `extra`.
     fn view(extra: Vec<(u8, CommandKind)>) -> Snapshot {
+        view_between(HOME, ENEMY, extra)
+    }
+
+    fn view_between(home: Vec2, enemy: Vec2, extra: Vec<(u8, CommandKind)>) -> Snapshot {
         let info = MapInfo {
-            starts: vec![HOME, ENEMY],
+            starts: vec![home, enemy],
             deposits: Vec::new(),
         };
         let map = Arc::new(Heightmap::flat(1_001, 1_001));
         let mut sim = Sim::with_map(1, map, Arc::new(info));
         sim.set_faction(0, Faction::Lattice);
         let commanders = [
-            (0, unit(U::COMMANDER, HOME)),
-            (1, unit(U::COMMANDER, ENEMY)),
+            (0, unit(U::COMMANDER, home)),
+            (1, unit(U::COMMANDER, enemy)),
         ];
         for (seq, (player, kind)) in commanders.into_iter().chain(extra).enumerate() {
             sim.insert_command(Command {
@@ -1466,6 +1476,29 @@ mod tests {
             next.is_none_or(|p| (p - first).length() > 500.0),
             "{next:?}"
         );
+    }
+
+    /// With room on both sides, each side of the way gets a hub. On a way
+    /// this short they serve the outer places too.
+    #[test]
+    fn each_side_of_the_way_gets_a_hub() {
+        let up = Vec2::new(0.0, 4_000.0);
+        let mut extra = track(false);
+        for (_, kind) in &mut extra {
+            if let CommandKind::DebugStructure { pos, .. } = kind {
+                *pos += up;
+            }
+        }
+        let mut next = || {
+            let mut s = view_between(HOME + up, ENEMY + up, extra.clone());
+            s.tick = FLANK_FROM;
+            let at = Brain::new(&s).unwrap().flank_hub().map(|b| b.1);
+            extra.extend(at.map(|at| (0, structure(S::LATTICE_HUB, at))));
+            at.map(|at| at.y - (HOME + up).y)
+        };
+        let (left, right) = (next().unwrap(), next().unwrap());
+        assert!(left > 1_500.0 && right < -1_500.0, "{left} {right}");
+        assert!(next().is_none());
     }
 
     /// Units that wait at home are sent on to the front hub.

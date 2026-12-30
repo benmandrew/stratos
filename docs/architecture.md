@@ -235,7 +235,7 @@ The driver waits for a pending result before the tick it is stamped for and befo
 
 ### Faction AI and client
 
-- **AI.** `brain::think` calls `plan` in `brain/bastion.rs`, `brain/brood.rs`, or `brain/lattice.rs`, which share the army layer. Lattice moves two of its settings: `Brain::rally` and `Brain::wave`. `Brain::lane` is the number of cells kept clear round a new structure: 3 for Bastion and Lattice, and 0 for Brood. Without lanes whole factories were shut in.
+- **AI.** `brain::think` calls `plan` in `brain/bastion.rs`, `brain/brood.rs`, or `brain/lattice.rs`, which share the army layer. Lattice moves two of its settings: `Brain::rally` and `Brain::wave`. `Brain::strike` (`brain/raid.rs`) turns the shared waves off for Brood against Bastion and Lattice, and for Lattice against Bastion. `Brain::lane` is the number of cells kept clear round a new structure: 3 for Bastion and Lattice, and 0 for Brood. Without lanes whole factories were shut in.
 - **Client.** `faction_panel.rs` adds each faction's controls to the build menu and factory panel. The power grid's button is in the top bar. Every type has its own model; `icons::stand_in` names the Bastion type whose icon it shares.
 - **Options.** `--factions bastion,brood` sets the factions from player 1 on; the last name repeats.
 
@@ -245,7 +245,7 @@ Tests check behaviour; a tool measures balance.
 
 - **Test cache.** `test_cache::once` keys a pass on a hash of the running test binary and records it in `target/test-cache/`. Failures are never recorded. `STRATOS_TEST_CACHE=off` runs everything, as CI does.
 - **Match tests.** Checks on normal against normal share one match. Tests that tick matches use `tick_unhashed` inside a one-thread `rayon` pool: on a busy machine the global pool was up to 40 times slower.
-- **Sweeps.** `cargo run --release -p ai --example balance -- sweep --seeds 1-24` runs one match per core. `--out DIR` writes a series per player and each match's final hash in `results.csv`. `--both` plays each seed in both orders; use it for a mixed pairing.
+- **Sweeps.** `cargo run --release -p ai --example balance -- sweep --seeds 1-24` runs one match per core. `--out DIR` writes a series per player and each match's final hash in `results.csv`. The `finish` column says what ended a two-player match: the winner's armed land units or aircraft, whichever have more mass within 900 m of the fallen commander, or fire from afar. `--both` plays each seed in both orders; use it for a mixed pairing.
 - **Early verdict.** `--verdict`, for two factions, stops once the pairing is shown to lie outside 45 to 55%, with at most 5% error on each side. The share it stops at overstates the imbalance, so quote a win share only from a sweep without it.
 - **Stall rule.** `--stop-stalls` stops a match when, in the last 30 minutes before the horizon, the larger army is less than twice the smaller and no base is threatened. It was fitted on seeds 1 to 24 and checked on 12 more. It is off by default, because bomber raids can end a match from an even position: it stopped 111 of 320 matches that go on to end. Never compare a sweep that uses it with one that does not.
 - **Collapse forecast.** `--forecast` counts a match as ended 12 minutes after one army has been 3 times the other for 5 minutes. It is sometimes wrong, so it is not the default.

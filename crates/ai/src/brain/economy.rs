@@ -143,7 +143,8 @@ const DEFENCES: [(S, usize, u32); 10] = [
     (S::ARTILLERY_T3, 1, 9_600),
     (S::ARTILLERY_T3, 2, 13_200),
 ];
-/// Anti-air turrets wanted round the commander from each tick on. Without
+/// Anti-air turrets wanted round the start, where the commander stays, from
+/// each tick on. Without
 /// them a raid on it ends most matches that Bastion loses.
 const AIR_GUARD: [(usize, u32); 5] = [
     (3, 9_000),
@@ -152,7 +153,7 @@ const AIR_GUARD: [(usize, u32); 5] = [
     (14, 24_000),
     (18, 32_000),
 ];
-/// Turrets this close to the base cover the commander, and new ones stand
+/// Turrets this close to the start count towards the guard, and new ones stand
 /// a little nearer, on a grid of this step.
 const AIR_GUARD_M: f32 = 350.0;
 const AIR_GUARD_SITE_M: f32 = 330.0;
@@ -308,10 +309,9 @@ impl Brain<'_> {
     }
 
     /// The next turret of the commander's guard against aircraft, on the
-    /// free spot nearest the base. `each` of them count as one of
-    /// [`AIR_GUARD`].
-    pub(super) fn air_guard(&self, t: S, each: usize, tier: u8) -> Option<(S, Vec2, Footprint)> {
-        let want = each * scheduled(&AIR_GUARD, self.tick);
+    /// free spot nearest the start.
+    pub(super) fn air_guard(&self, t: S, tier: u8) -> Option<(S, Vec2, Footprint)> {
+        let want = scheduled(&AIR_GUARD, self.tick);
         let near = |fp: &Footprint, m: f32| (fp.centre() - self.base).length() < m;
         let have = (self.structures().iter())
             .map(|s| (s.info.stype, s.info.footprint))
@@ -502,7 +502,8 @@ impl Brain<'_> {
     }
 
     /// Starts at most one upgrade from the timetable, a few at a time,
-    /// while the economy keeps up and has mass in store. Returns whether a
+    /// while the economy keeps up and has mass in store; extractors go by
+    /// [`Self::extractor_ready`]. Returns whether a
     /// factory upgrade, or an extractor upgrade in a grown base, is due
     /// but waits for mass, so that production holds back.
     pub(super) fn start_upgrades(&mut self, upgrades: &[Upgrade]) -> bool {
@@ -1189,7 +1190,7 @@ impl Brain<'_> {
         {
             return Some(b);
         }
-        if let Some(b) = self.air_guard(S::ANTI_AIR_T2, 1, tier) {
+        if let Some(b) = self.air_guard(S::ANTI_AIR_T2, tier) {
             return Some(b);
         }
         if self.against_brood() {
@@ -1260,7 +1261,7 @@ mod tests {
         let next = |tick: u32, extra: &[Order], tier: u8| {
             let s = view(tick, extra.to_vec());
             let b = Brain::new(&s).unwrap();
-            b.air_guard(S::ANTI_AIR_T2, 1, tier).map(|b| b.1)
+            b.air_guard(S::ANTI_AIR_T2, tier).map(|b| b.1)
         };
         let (first, from) = AIR_GUARD[0];
         assert!(next(from - 1, &[], 2).is_none());
