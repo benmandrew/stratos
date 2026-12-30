@@ -1,4 +1,4 @@
-//! Brood's war on Lattice and Bastion, and Lattice's on Bastion.
+//! Brood's land war, and Lattice's on Bastion.
 //!
 //! - The army gathers at an *outpost* near the enemy, and most nests stand
 //!   behind it (see [`super::brood`]). From home the army would walk for
@@ -88,6 +88,10 @@ const AGAINST_LATTICE: Strike = Strike {
 const AGAINST_BASTION: Strike = Strike {
     first: 8_000.0,
     follow: 2_500.0,
+};
+const AGAINST_BROOD: Strike = Strike {
+    first: 4_000.0,
+    follow: 1_300.0,
 };
 /// Lattice's strikes on Bastion, from this tick on.
 const LATTICE_TICK: u32 = 9_000;
@@ -203,6 +207,7 @@ impl Brain<'_> {
         match (self.s.factions.get(self.me), self.enemy_faction()?) {
             (Faction::Brood, _) if self.far_apart() => None,
             (Faction::Brood, Faction::Bastion) => Some(AGAINST_BASTION),
+            (Faction::Brood, Faction::Brood) => Some(AGAINST_BROOD),
             (Faction::Brood, Faction::Lattice) => Some(AGAINST_LATTICE),
             (Faction::Lattice, Faction::Bastion) if self.tick >= LATTICE_TICK => {
                 Some(LATTICE_AT_BASTION)
@@ -712,10 +717,13 @@ mod tests {
         let n = enough(U::LOBBER, AGAINST_LATTICE.first);
         assert!(strikes(Faction::Lattice, U::LOBBER, n));
         assert!(!strikes(Faction::Lattice, U::LOBBER, n - 1));
-        // A strike on Bastion takes far more.
+        // Strikes on another Brood and on Bastion take more.
         let n = enough(U::BOMBARD, AGAINST_BASTION.first);
         assert!(strikes(Faction::Bastion, U::BOMBARD, n));
         assert!(!strikes(Faction::Bastion, U::BOMBARD, n - 1));
+        let n = enough(U::BOMBARD, AGAINST_BROOD.first);
+        assert!(strikes(Faction::Brood, U::BOMBARD, n));
+        assert!(!strikes(Faction::Brood, U::BOMBARD, n - 1));
     }
 
     /// Lattice strikes Bastion alone. Its units go to the outpost in waves.
@@ -796,8 +804,8 @@ mod tests {
         );
     }
 
-    /// Against another Brood the army keeps to the shared waves, and the
-    /// raids are for Lattice's network alone.
+    /// Lattice keeps to the shared waves against Brood, and Brood's raids are
+    /// for Lattice's network alone.
     #[test]
     fn strikes_and_raids_depend_on_the_enemy() {
         let mut all = raid_scene();
@@ -808,7 +816,7 @@ mod tests {
             b.raid();
             assert!(b.out.is_empty());
         }
-        let s = view(Faction::Brood, RAID_TICK, all);
+        let s = view_as(Faction::Lattice, Faction::Brood, RAID_TICK, all);
         let mut b = Brain::new(&s).unwrap();
         let wave = b.wave;
         b.strike();
@@ -824,7 +832,7 @@ mod tests {
             let s = view_at(start, Faction::Brood, enemy, OUTPOST_TICK, Vec::new());
             Brain::new(&s).unwrap().outpost_site().is_some()
         };
-        for enemy in [Faction::Bastion, Faction::Lattice] {
+        for enemy in [Faction::Bastion, Faction::Brood, Faction::Lattice] {
             assert!(front(FRONT_MAX_M - 100.0, enemy));
             assert!(!front(FRONT_MAX_M + 100.0, enemy));
         }
@@ -854,8 +862,6 @@ mod tests {
         assert!(next(lattice, home(HOME_NESTS), 400.0).is_none());
         let spare = next_with(1_000.0, lattice, home(HOME_NESTS), 400.0).unwrap();
         assert!((spare - HOME).length() < 400.0, "{spare:?}");
-        let other = next(Faction::Brood, home(HOME_NESTS), far).unwrap();
-        assert!((other - HOME).length() < 1_000.0, "{other:?}");
 
         let mut nests: Vec<Order> = home(2);
         nests.push(at(5_800.0));
