@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use sim::brood::{COLOSSUS_COUNT, FUSE_COUNT, NEST_SPACING_M, RALLY_M};
 use sim::{
-    CommandKind, Footprint, Layer, OwnStructureInfo, OwnUnitInfo, StructureKind,
+    CommandKind, Faction, Footprint, Layer, OwnStructureInfo, OwnUnitInfo, StructureKind,
     StructureTypeId as S, UNIT_CAP, UnitHandle, UnitTypeId as U, Vec2,
 };
 
@@ -59,8 +59,12 @@ const QUEUE_PER_NEST: usize = 2;
 pub(super) const AUTO_FUSE: [(u8, u32); 3] = [(0, 0), (2, 3_600), (3, 12_000)];
 /// Nests wanted: one, then one more each this many ticks, up to the most.
 /// Rich players build more while mass piles up.
-const NEST_TICKS: u32 = 700;
+const NEST_TICKS: u32 = 470;
 const MAX_NESTS: usize = 60;
+/// With this much mass in store more nests go up at once. The commander
+/// then builds some at home even while the others go up at the front:
+/// drones need minutes to walk there, and the mass would lie idle.
+const RICH_MASS: f32 = 300.0;
 /// Nests stand this far apart, a little beyond the distance within which
 /// only one of them pays.
 const NEST_GRID_M: f32 = NEST_SPACING_M + 10.0;
@@ -82,6 +86,14 @@ const EXPANSION: [(f32, u32); 4] = [
     (2_200.0, 1_200),
     (4_000.0, 3_600),
     (6_000.0, 7_200),
+];
+/// The same against another Brood. Against the others the mass goes to the
+/// strikes first.
+const EXPANSION_AGAINST_BROOD: [(f32, u32); 4] = [
+    (600.0, 0),
+    (2_200.0, 800),
+    (4_000.0, 2_400),
+    (6_000.0, 4_800),
 ];
 /// Extractors go up this many times further out when the enemy starts far
 /// away. The larger map has the deposits, and the war takes longer to come.
@@ -288,10 +300,17 @@ impl Brain<'_> {
         }
     }
 
+    /// Whether mass piles up unspent.
+    fn rich(&self) -> bool {
+        let e = self.s.economy;
+        e.mass >= RICH_MASS.min(0.6 * e.mass_capacity)
+    }
+
     /// The free spot for a nest nearest the base, on a grid that lets
     /// every nest pay. Against Lattice and Bastion, all but the first nests go up
     /// behind the outpost, so that the army is born at the front. The
-    /// commander, which stays home, builds none of those.
+    /// commander, which stays home, builds none of those, but adds some at
+    /// home while mass piles up.
     pub(super) fn nest_site(&self, max_reach: f32) -> Option<(S, Vec2, Footprint)> {
         let nest = |t: S| t.def().kind == StructureKind::Nest;
         let own: Vec<Vec2> = self
@@ -310,10 +329,11 @@ impl Brain<'_> {
         let front = self.outpost_site().filter(|_| {
             self.tick >= FRONT_NEST_TICK && own.iter().filter(home).count() >= HOME_NESTS
         });
-        if front.is_some() && max_reach.is_finite() {
+        let stays = max_reach.is_finite();
+        if front.is_some() && stays && !self.rich() {
             return None;
         }
-        let anchor = match front {
+        let anchor = match front.filter(|_| !stays) {
             Some(post) => post - self.forward * FRONT_NEST_BACK_M,
             None => self.base + self.forward * 110.0,
         };
@@ -366,7 +386,12 @@ impl Brain<'_> {
             return Some(b);
         }
         let wider = if self.far_apart() { FAR_EXPANSION } else { 1.0 };
-        let reach = (wider * scheduled(&EXPANSION, tick)).min(max_reach);
+        let expansion = if self.enemy_faction() == Some(Faction::Brood) {
+            &EXPANSION_AGAINST_BROOD
+        } else {
+            &EXPANSION
+        };
+        let reach = (wider * scheduled(expansion, tick)).min(max_reach);
         if let Some((pos, fp)) = self.site(S::SIPHON_T1, here, reach, entity) {
             return Some((S::SIPHON_T1, pos, fp));
         }
@@ -392,7 +417,7 @@ impl Brain<'_> {
             }
         }
         let due = nests < 1 + (tick / NEST_TICKS) as usize && e.efficiency >= 0.8;
-        if (due || e.mass >= 0.6 * e.mass_capacity)
+        if (due || self.rich())
             && nests < MAX_NESTS
             && let Some(b) = self.nest_site(max_reach)
         {

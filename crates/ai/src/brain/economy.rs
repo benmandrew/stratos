@@ -96,6 +96,17 @@ const EXTRACTOR_UPGRADE_INCOME: f32 = 12.0;
 /// From this mass income on, production holds back for a due extractor
 /// upgrade as it does for a factory upgrade.
 const EXTRACTOR_SAVE_INCOME: f32 = 25.0;
+/// Bastion and Lattice start extractor upgrades from their running income
+/// while at least this share of the energy store is full. They spend twice
+/// what they earn, so waiting for mass in store would delay T2 by ten
+/// minutes or more.
+const UPGRADE_ENERGY: f32 = 0.1;
+/// A power cell upgrades only while the energy income is less than this
+/// many times what the player needs: 440 mass is too much for spare power.
+const POWER_AHEAD: f32 = 1.5;
+const POWER_PER_MASS: f32 = 10.0;
+/// Upgrades that Bastion runs at once beyond the usual number.
+const BASTION_UPGRADES: usize = 1;
 /// Factories of each kind wanted from each tick on.
 const LAND_FACTORIES: [(usize, u32); 6] = [
     (1, 0),
@@ -190,9 +201,9 @@ const ASSEMBLY_LANE_CELLS: u32 = 5;
 /// tick on.
 const EXPANSION: [(f32, u32); 4] = [
     (450.0, 0),
-    (1_600.0, 1_800),
-    (3_200.0, 5_400),
-    (5_000.0, 10_800),
+    (1_600.0, 900),
+    (3_200.0, 2_700),
+    (5_000.0, 5_400),
 ];
 /// Engineers wanted of each tier: (base, extra per minute, most).
 const ENGINEERS: [(u32, u32, u32); 3] = [(5, 1, 12), (3, 0, 3), (4, 0, 4)];
@@ -291,7 +302,7 @@ impl Brain<'_> {
     }
 
     /// Whether a standing enemy plays Brood.
-    fn against_brood(&self) -> bool {
+    pub(super) fn against_brood(&self) -> bool {
         let brood = |p| p != self.me && self.s.factions.get(p) == Faction::Brood;
         self.s.match_state.standing().any(brood)
     }
@@ -480,6 +491,16 @@ impl Brain<'_> {
             .any(|s| !s.stype.def().weapons.is_empty() && (s.footprint.centre() - p).length() < R)
     }
 
+    /// Whether an extractor may start its upgrade. Brood waits as for any
+    /// other upgrade: its strikes need the mass first.
+    fn extractor_ready(&self, healthy: bool) -> bool {
+        let e = self.s.economy;
+        match self.s.factions.get(self.me) {
+            Faction::Brood => healthy,
+            _ => e.energy > UPGRADE_ENERGY * e.energy_capacity,
+        }
+    }
+
     /// Starts at most one upgrade from the timetable, a few at a time,
     /// while the economy keeps up and has mass in store. Returns whether a
     /// factory upgrade, or an extractor upgrade in a grown base, is due
@@ -506,7 +527,11 @@ impl Brain<'_> {
             + usize::from(e.mass_income >= 15.0)
             + usize::from(e.mass_income >= 40.0)
             + usize::from(e.mass_income >= 100.0)
-            + usize::from(e.mass >= 0.5 * e.mass_capacity);
+            + usize::from(e.mass >= 0.5 * e.mass_capacity)
+            + match self.s.factions.get(self.me) {
+                Faction::Bastion => BASTION_UPGRADES,
+                _ => 0,
+            };
         let healthy = e.efficiency >= 0.9 && e.mass >= UPGRADE_RESERVE.min(0.5 * e.mass_capacity);
         if running > allowed {
             return false;
@@ -517,6 +542,10 @@ impl Brain<'_> {
             }
             let kind = from.def().kind;
             if running >= allowed && !kind.is_factory() {
+                continue;
+            }
+            let need = e.energy_demand.max(POWER_PER_MASS * e.mass_income);
+            if kind == StructureKind::EnergyGenerator && e.energy_income > POWER_AHEAD * need {
                 continue;
             }
             // An extractor stops while it upgrades: a small economy
@@ -565,7 +594,12 @@ impl Brain<'_> {
                     d(a).total_cmp(&d(b)).then(a.info.id.cmp(&b.info.id))
                 });
             if let Some(s) = best {
-                if !healthy {
+                let ready = if kind == StructureKind::MassExtractor {
+                    self.extractor_ready(healthy)
+                } else {
+                    healthy
+                };
+                if !ready {
                     // Production holds back for a due factory upgrade,
                     // and for an extractor upgrade once the base has
                     // grown: otherwise factories spend every bit of mass
@@ -1216,7 +1250,7 @@ impl Brain<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scene::{HOME, Order, structure, view};
+    use super::super::scene::{DEPOSIT, HOME, Order, structure, view, view_as};
     use super::*;
 
     /// The guard grows with time, turret by turret, all of them near the
@@ -1239,5 +1273,31 @@ mod tests {
         }
         assert_eq!(built.len(), first);
         assert!(next(AIR_GUARD[1].1, &built, 2).is_some());
+    }
+
+    /// Bastion and Lattice upgrade extractors with an empty mass store,
+    /// but not without energy. Brood waits for mass.
+    #[test]
+    fn extractors_upgrade_from_running_income() {
+        let ready = |faction: Faction, energy: f32| {
+            let mut s = view_as(faction, 0, Vec::new());
+            s.economy.energy = energy * s.economy.energy_capacity;
+            Brain::new(&s).unwrap().extractor_ready(false)
+        };
+        for faction in [Faction::Bastion, Faction::Lattice] {
+            assert!(ready(faction, 0.5) && !ready(faction, 0.05));
+        }
+        assert!(!ready(Faction::Brood, 0.5));
+
+        let mut s = view(
+            UPGRADES[2].1,
+            vec![structure(0, S::MASS_EXTRACTOR_T1, DEPOSIT)],
+        );
+        let e = &mut s.economy;
+        (e.mass, e.efficiency, e.energy) = (0.0, 0.5, e.energy_capacity);
+        e.mass_income = EXTRACTOR_UPGRADE_INCOME;
+        let mut b = Brain::new(&s).unwrap();
+        b.start_upgrades(&UPGRADES[2..3]);
+        assert!(matches!(b.out[..], [CommandKind::Upgrade { .. }]));
     }
 }

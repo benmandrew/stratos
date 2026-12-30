@@ -80,6 +80,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ### Provisional rules: AI
 
+- *Economy.* Bastion and Lattice start extractor upgrades from their running income, as long as they have energy, and do not wait for mass in store. They spend twice what they earn, so the store was full enough only by chance, and T2 came ten minutes late. Bastion runs one upgrade more at a time than the others, and takes its deposits in half the time it once took.
 - *Air guard.* T2 anti-air turrets stand within 350 m of the commander: 3 from 15 minutes, growing to 18 at 53 minutes. Raids by strike aircraft ended most of the matches that Bastion lost.
 - *Raids.* Bastion's and Lattice's strike aircraft raid the enemy commander together with the land army. A raid waits until 10 land units are within 3 km of the enemy start, or until it has twice the aircraft it needs, but at most 200. Bastion waits for 350 against Lattice, whose commander stands among anti-air posts and carriers.
 
@@ -105,7 +106,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 - Drones, the only engineers, build every Brood structure. They are cheap and build at the T1 rate.
 - A *nest* is the only factory. It builds T1 land and air units and cannot be upgraded. A finished nest also gives 0.4 mass/s. Of two nests less than 150 m apart only the older one pays, so a wide base earns more than a dense one.
-- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.79 mass/s, and 3.4 at T2, against Bastion's 2, 6 and 18.
+- Extractors, generators and spine turrets upgrade once, in place, to T2. Extractors give 1.97 mass/s, and 3.74 at T2, against Bastion's 2, 5.7 and 10.8.
 - Every Brood land combat unit eats wrecks: an idle one, or one on an attack-move with no target, takes mass from a wreck within 20 m of its edge at 2 mass/s. Its owner gains half of what it takes. It never leaves its path to do so. Aircraft do not eat.
 
 ### Provisional rules: fusing
@@ -125,11 +126,11 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 
 ### Provisional rules: AI
 
-- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
-- Against Lattice and Bastion it fights by rules of its own, given below. The shared waves won no match against Lattice, because the army walked for 5 to 8 minutes and died a few units at a time. Against another Brood it keeps to the shared waves.
+- It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. It wants one more nest every 47 s. While 300 mass or more lies unspent it builds nests faster, and the commander adds some at home. Power cells upgrade only while the energy income is below 1.5 times the need. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
+- Against Lattice and Bastion it fights by rules of its own, given below. The shared waves won no match against Lattice, because the army walked for 5 to 8 minutes and died a few units at a time. Against another Brood it keeps to the shared waves, and takes its deposits 1.5 times faster. Against the others that would take the mass from its strikes.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
-- *Outpost.* The army gathers 3 km from the enemy start. The first 2 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds none of those.
-- *Strike.* Once enough mass waits at the outpost, it goes for the enemy base together: 1,250 mass against Lattice, and 16,000 against Bastion. While at least 1,500 mass is still fighting there, groups of 400 and 5,000 follow. Lattice's income runs away from 30 to 45 minutes, when its extractors reach T3, so Brood has to strike it early. Bastion's turrets and shields stop small strikes.
+- *Outpost.* The army gathers 3 km from the enemy start. The first 2 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds nests only there.
+- *Strike.* Once enough mass waits at the outpost, it goes for the enemy base together: 1,250 mass against Lattice, and 8,000 against Bastion. While at least 1,500 mass is still fighting there, groups of 400 and 2,500 follow. Lattice's income runs away from 30 to 45 minutes, when its extractors reach T3, so Brood has to strike it early. Against Bastion it wins between 10 and 50 minutes, or not at all.
 - Against Lattice, two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
 - *Large maps.* Against an enemy that starts more than 10 km away, as on a 20 km map, it keeps its army and nests at home, sends the shared waves, and takes deposits 1.8 times further out. At that distance it lost its front nests faster than it could replace them. It still wins no match there against either faction, because their T3 extractors earn about three times its income.
 - *Raids.* Against Lattice, from 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next.
@@ -181,6 +182,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: AI
 
 - Each factory keeps to one type, chosen by its place among the factories, so its runs are long. Half of the T3 land factories build heavy field guns, a third heavy tanks, and a sixth heavy anti-air carriers. T1 factories stop building combat units once the player has 300 units.
+- Against Brood it takes its deposits 1.5 times faster than against the others.
 - The network grows to the deposits nearest to it, then in a chain of hubs towards the enemy, one every 1,400 m from 5 minutes in. From 8 minutes in, engineers close loops where two places are close but far apart by rail. Extractors and hubs that have been cut off, and railway guns whose track has been destroyed under them, are joined up again first.
 - It leaves 30 m clear round each structure of its base, where there is room, and round each turret at a hub or junction, so that every unit its factories build can walk out. A hub goes without a turret that has no room.
 - From 10 minutes in, up to 4 *flank hubs* go up 2,000 to 2,800 m to either side of the way to the enemy, beside the track if there is some within 1,500 m. The army can then board and leave the railway near the outer extractors.

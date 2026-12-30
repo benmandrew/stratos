@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use sim::{
-    Command, CommandKind, Heightmap, MapInfo, Sim, StructureTypeId as S, UnitTypeId as U, Vec2,
+    Command, CommandKind, Faction, Heightmap, MapInfo, Sim, StructureTypeId as S, UnitTypeId as U,
+    Vec2,
 };
 
 use crate::snapshot::{MapData, Snapshot};
 
 pub(super) const HOME: Vec2 = Vec2::new(1_000.0, 1_000.0);
+/// The one mass deposit.
+pub(super) const DEPOSIT: Vec2 = Vec2::new(1_200.0, 1_000.0);
 pub(super) const ENEMY: Vec2 = Vec2::new(9_000.0, 1_000.0);
 
 pub(super) type Order = (u8, CommandKind);
@@ -37,12 +40,18 @@ pub(super) fn block(player: u8, unit_type: U, n: usize, pos: Vec2) -> Vec<Order>
 /// `extra`, just over a second after they appear: long enough for
 /// units to see each other and take targets. Both players are Bastion.
 pub(super) fn view(tick: u32, extra: Vec<Order>) -> Snapshot {
+    view_as(Faction::Bastion, tick, extra)
+}
+
+/// The same with player 0 playing `faction`.
+pub(super) fn view_as(faction: Faction, tick: u32, extra: Vec<Order>) -> Snapshot {
     let info = MapInfo {
         starts: vec![HOME, ENEMY],
-        deposits: Vec::new(),
+        deposits: vec![DEPOSIT],
     };
     let map = Arc::new(Heightmap::flat(1_001, 1_001));
     let mut sim = Sim::with_map(1, map, Arc::new(info));
+    sim.set_faction(0, faction);
     let commanders = [unit(0, U::COMMANDER, HOME), unit(1, U::COMMANDER, ENEMY)];
     for (seq, (player, kind)) in commanders.into_iter().chain(extra).enumerate() {
         sim.insert_command(Command {

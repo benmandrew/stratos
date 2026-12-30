@@ -417,7 +417,7 @@ const BASTION: [StructureType; 25] = [
         vision: 120.0,
         ..structure("T1 mass extractor", StructureKind::MassExtractor, 1)
     },
-    // Triples output; the upgrade pays back in about 2.5 minutes.
+    // Nearly triples output; the upgrade pays back in about 2.7 minutes.
     StructureType {
         health: 1_500.0,
         height: 8.0,
@@ -425,13 +425,13 @@ const BASTION: [StructureType; 25] = [
         energy: 6_000.0,
         work: 0.0,
         upgrade_secs: 60.0,
-        mass_income: 6.0,
+        mass_income: 5.7,
         buildable: false,
         upgrade_to: Some(StructureTypeId::MASS_EXTRACTOR_T3),
         vision: 140.0,
         ..structure("T2 mass extractor", StructureKind::MassExtractor, 2)
     },
-    // The late-game backbone; the upgrade pays back in about 3 minutes.
+    // The late-game backbone; the upgrade pays back in about 7 minutes.
     StructureType {
         health: 3_500.0,
         height: 10.0,
@@ -439,7 +439,7 @@ const BASTION: [StructureType; 25] = [
         energy: 20_000.0,
         work: 0.0,
         upgrade_secs: 120.0,
-        mass_income: 18.0,
+        mass_income: 10.8,
         buildable: false,
         vision: 160.0,
         ..structure("T3 mass extractor", StructureKind::MassExtractor, 3)

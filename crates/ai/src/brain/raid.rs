@@ -86,8 +86,8 @@ const AGAINST_LATTICE: Strike = Strike {
     follow: 400.0,
 };
 const AGAINST_BASTION: Strike = Strike {
-    first: 16_000.0,
-    follow: 5_000.0,
+    first: 8_000.0,
+    follow: 2_500.0,
 };
 /// Lattice's strikes on Bastion, from this tick on.
 const LATTICE_TICK: u32 = 9_000;
@@ -178,7 +178,7 @@ impl Known {
 
 impl Brain<'_> {
     /// The faction of the nearest standing enemy.
-    fn enemy_faction(&self) -> Option<Faction> {
+    pub(super) fn enemy_faction(&self) -> Option<Faction> {
         let starts = &self.s.map.info.starts;
         (self.s.match_state.standing())
             .filter(|&p| p != self.me)
@@ -835,11 +835,13 @@ mod tests {
     #[test]
     fn nests_go_up_behind_the_outpost() {
         let at = |x: f32| structure(0, S::NEST, Vec2::new(x, 1_000.0));
-        let next = |enemy, nests: Vec<Order>, reach| {
-            let s = view(enemy, OUTPOST_TICK, nests);
+        let next_with = |mass: f32, enemy, nests: Vec<Order>, reach| {
+            let mut s = view(enemy, OUTPOST_TICK, nests);
+            s.economy.mass = mass;
             let b = Brain::new(&s).unwrap();
             b.nest_site(reach).map(|site| site.1)
         };
+        let next = |enemy, nests, reach| next_with(0.0, enemy, nests, reach);
         let far = f32::INFINITY;
         let lattice = Faction::Lattice;
         let home = |n: usize| (0..n).map(|k| at(1_200.0 + 200.0 * k as f32)).collect();
@@ -847,8 +849,11 @@ mod tests {
         assert!((last - HOME).length() < 1_000.0, "{last:?}");
         let front = next(lattice, home(HOME_NESTS), far).unwrap();
         assert!((front - POST).length() < 500.0, "{front:?}");
-        // The commander stays at home.
+        // The commander stays at home, and builds nests there only while
+        // mass piles up.
         assert!(next(lattice, home(HOME_NESTS), 400.0).is_none());
+        let spare = next_with(1_000.0, lattice, home(HOME_NESTS), 400.0).unwrap();
+        assert!((spare - HOME).length() < 400.0, "{spare:?}");
         let other = next(Faction::Brood, home(HOME_NESTS), far).unwrap();
         assert!((other - HOME).length() < 1_000.0, "{other:?}");
 

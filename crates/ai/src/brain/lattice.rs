@@ -171,6 +171,14 @@ const EXPANSION: [(f32, u32); 4] = [
     (3_600.0, 4_500),
     (6_000.0, 9_000),
 ];
+/// The same against Brood. The earlier start wins matches against Brood
+/// and loses them against Bastion.
+const EXPANSION_AGAINST_BROOD: [(f32, u32); 4] = [
+    (600.0, 0),
+    (2_000.0, 1_000),
+    (3_600.0, 3_000),
+    (6_000.0, 6_000),
+];
 /// An extractor's site costs as much as this many metres of an engineer's
 /// walk for each metre of new track.
 const TRACK_COST: f32 = 2.0;
@@ -1137,7 +1145,12 @@ impl Brain<'_> {
         {
             return Some(b);
         }
-        let reach = scheduled(&EXPANSION, tick).min(max_reach);
+        let expansion = if self.against_brood() {
+            &EXPANSION_AGAINST_BROOD
+        } else {
+            &EXPANSION
+        };
+        let reach = scheduled(expansion, tick).min(max_reach);
         if let Some(b) = self.deposit(here, reach, entity) {
             return Some(b);
         }

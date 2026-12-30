@@ -61,7 +61,7 @@ Work is in seconds at build rate 1. For upgrades it is the time to upgrade from 
 
 | Structure | Mass | Energy | Work (s) | Health | Effect |
 |---|---|---|---|---|---|
-| Mass extractor T1 / T2 / T3 | 50 / 600 / 2,000 | 500 / 6,000 / 20,000 | 10 / upgrade 60 / upgrade 120 | 600 / 1,500 / 3,500 | 2 / 6 / 18 mass/s |
+| Mass extractor T1 / T2 / T3 | 50 / 600 / 2,000 | 500 / 6,000 / 20,000 | 10 / upgrade 60 / upgrade 120 | 600 / 1,500 / 3,500 | 2 / 5.7 / 10.8 mass/s |
 | Energy generator T1 / T2 / T3 | 75 / 500 / 2,000 | 300 / 4,000 / 16,000 | 12 / 60 / 240 | 500 / 2,000 / 5,000 | 15 / 120 / 550 energy/s |
 | Mass storage | 150 | 1,500 | 15 | — | +1,000 mass capacity |
 | Energy storage | 120 | 1,200 | 15 | — | +8,000 energy capacity |
@@ -119,7 +119,7 @@ Every Brood aircraft hovers. The gnat cruises at 80 m, the wasp and hornet at 70
 
 | Structure | Mass | Energy | Work (s) | Health | Effect |
 |---|---|---|---|---|---|
-| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.79 / 3.4 mass/s |
+| Siphon T1 / T2 | 45 / 350 | 450 / 3,500 | 9 / upgrade 50 | 450 / 1,200 | 1.97 / 3.74 mass/s |
 | Power cell T1 / T2 | 70 / 440 | 280 / 3,600 | 11 / upgrade 50 | 350 / 1,500 | 15 / 120 energy/s |
 | Mass vat | 150 | 1,500 | 15 | 700 | +1,000 mass capacity |
 | Energy vat | 120 | 1,200 | 15 | 700 | +8,000 energy capacity |
@@ -161,7 +161,7 @@ All Lattice aircraft are fixed-wing. The fighters and the spotter plane turn at 
 |---|---|---|---|---|---|
 | Rail hub | 200 | 2,000 | 40 | 3,000 | units board and get off here |
 | Rail junction | 10 | 100 | 3 | 400 | links rail structures up to 200 m away |
-| Rail extractor T1 / T2 / T3 | 45 / 560 / 1,900 | 450 / 5,600 / 19,000 | 9 / upgrade 60 / upgrade 120 | 550 / 1,400 / 3,200 | 2 / 6 / 18.4 mass/s while linked to a hub |
+| Rail extractor T1 / T2 / T3 | 45 / 560 / 1,900 | 450 / 5,600 / 19,000 | 9 / upgrade 60 / upgrade 120 | 550 / 1,400 / 3,200 | 2 / 6 / 13.8 mass/s while linked to a hub |
 | Boiler T1 / T2 / T3 | 70 / 460 / 1,800 | 300 / 3,700 / 14,500 | 12 / 55 / 220 | 450 / 1,800 / 4,500 | 14 / 110 / 500 energy/s |
 | Mass yard | 150 | 1,500 | 15 | — | +1,000 mass capacity |
 | Energy yard | 120 | 1,200 | 15 | — | +8,000 energy capacity |

@@ -140,7 +140,7 @@ pub(super) const TYPES: &[StructureType] = &[
         energy: 19_000.0,
         work: 0.0,
         upgrade_secs: 120.0,
-        mass_income: 18.4,
+        mass_income: 13.8,
         buildable: false,
         vision: 160.0,
         ..structure("T3 rail extractor", StructureKind::MassExtractor, 3)
