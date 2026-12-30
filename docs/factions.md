@@ -29,7 +29,7 @@ With each faction in turn as player 1, on a 10 km map to 90 minutes (`cargo run 
 | Brood against Lattice | 13001 to 13256 | 251–238–23 | 51.3% ± 2.3 | 96% | 40 min |
 | Lattice against Bastion | 13001 to 13256 | 155–178–179 | 46.5% ± 2.7 | 65% | 75 min |
 
-The three pairings are in the band, but with these standard errors a true share just outside it is not ruled out for Lattice against Bastion. Every number was measured with 2 players on a 10 km map. On a 20 km map to 120 minutes, Brood won none of 128 matches.
+The three pairings are in the band, but with these standard errors a true share just outside it is not ruled out for Lattice against Bastion. Every number was measured with 2 players on a 10 km map. On a 20 km map to 120 minutes, Brood won 4 of 128 matches, and 99 did not end.
 
 What moves the balance:
 
@@ -127,12 +127,12 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 ### Provisional rules: AI
 
 - It takes deposits with several drones at once, spreads nests 150 m apart, and sends waves of T1 units early. It wants one more nest every 47 s. While 300 mass or more lies unspent it builds nests faster, and the commander adds some at home. Power cells upgrade only while the energy income is below 1.5 times the need. Its nests fuse to T2 from 6 minutes and to T3 from 20 minutes. From 35 minutes it fuses colossi. With 60 mass/s or more and no threat to its base, it keeps up to 40 T3 units at the rally point for one instead of sending them out in waves.
-- Against Lattice and Bastion it fights by rules of its own, given below. The shared waves won no match against Lattice, because the army walked for 5 to 8 minutes and died a few units at a time. Against another Brood it keeps to the shared waves, and takes its deposits 1.5 times faster. Against the others that would take the mass from its strikes.
+- Against Lattice and Bastion it fights by rules of its own, given below. The shared waves won no match against Lattice, because the army walked for 5 to 8 minutes and died a few units at a time. Against another Brood it keeps to the shared waves, because a Brood that struck from an outpost lost 33 of 34 decided matches to one that did not, and it takes its deposits 1.5 times faster. Against the others that would take the mass from its strikes.
 - Bastion's AI answers a Brood enemy with early turrets, more artillery and bombers, and puts production before upgrades until it has an army.
 - *Outpost.* The army gathers 3 km from the enemy start. The first 2 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds nests only there.
 - *Strike.* Once enough mass waits at the outpost, it goes for the enemy base together: 1,250 mass against Lattice, and 8,000 against Bastion. While at least 1,500 mass is still fighting there, groups of 400 and 2,500 follow. Lattice's income runs away from 30 to 45 minutes, when its extractors reach T3, so Brood has to strike it early. Against Bastion it wins between 10 and 50 minutes, or not at all.
 - Against Lattice, two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
-- *Large maps.* Against an enemy that starts more than 10 km away, as on a 20 km map, it keeps its army and nests at home, sends the shared waves, and takes deposits 1.8 times further out. At that distance it lost its front nests faster than it could replace them. It still wins no match there against either faction, because their T3 extractors earn about three times its income.
+- *Large maps.* Against an enemy that starts more than 10 km away, as on a 20 km map, it keeps its army and nests at home, sends the shared waves, and takes deposits 1.8 times further out. At that distance it lost its front nests faster than it could replace them. It still wins only 4 of 128 matches there. From 70 minutes Bastion earns 1.5 times its income, and Lattice 1.4 to 1.8 times.
 - *Raids.* Against Lattice, from 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next.
 - Colossi are rare against Lattice, because the strikes take the T3 units first.
 
