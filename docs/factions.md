@@ -21,15 +21,15 @@ The counters are soft: each pairing aims at 45 to 55% wins over many seeds. `car
 - **Brood over Lattice.** A long network has more track than it can guard. Lattice answers with fortified junctions, reinforcement by rail and the railway gun's piercing shot.
 - **Bastion over Brood.** Artillery and turrets punish crowds. Brood answers by taking the map early and eating wrecks.
 
-With each faction in turn as player 1, on a 10 km map to 90 minutes (`cargo run --release -p ai --example balance -- sweep --seeds 13001-13256 --both --minutes 90 --factions A,B`), 1245 of 1536 matches end, half of those by 65 minutes. Land units finish the losing commander in 55% of them: 99% between Brood and Lattice, 57% between Bastion and Brood, and none between Lattice and Bastion, where bombers and gunships do it. The results are wins, losses, and undecided matches, then the share of decided matches won with its standard error.
+With each faction in turn as player 1, on a 10 km map to 90 minutes (`cargo run --release -p ai --example balance -- sweep --seeds 13001-13256 --both --minutes 90 --factions A,B`), 1224 of 1536 matches end, half of those by 64 minutes. Land units finish the losing commander in 53% of them: 99% between Brood and Lattice, 52% between Bastion and Brood, and none between Lattice and Bastion, where bombers and gunships do it. The results are wins, losses, and undecided matches, then the share of decided matches won with its standard error.
 
 | Pairing | Seeds | Result | Wins | Decided | Median end |
 |---|---|---|---|---|---|
-| Bastion against Brood | 13001 to 13256 | 233–200–79 | 53.8% ± 2.4 | 85% | 79 min |
-| Brood against Lattice | 13001 to 13256 | 215–225–72 | 48.9% ± 2.4 | 86% | 56 min |
+| Bastion against Brood | 13001 to 13256 | 202–218–92 | 48.1% ± 2.4 | 82% | 58 min |
+| Brood against Lattice | 13001 to 13256 | 201–231–80 | 46.5% ± 2.4 | 84% | 60 min |
 | Lattice against Bastion | 13001 to 13256 | 180–192–140 | 48.4% ± 2.6 | 73% | 69 min |
 
-The three pairings are in the band, but with these standard errors a true share just outside it is not ruled out for Bastion against Brood. Every number was measured with 2 players on a 10 km map. On a 20 km map to 120 minutes, Brood won 4 of 128 matches, and 99 did not end.
+The three pairings are in the band, but with these standard errors a true share just outside it is not ruled out for Brood against Lattice. Every number was measured with 2 players on a 10 km map. On a 20 km map to 120 minutes, Brood won 2 of 128 matches, and 96 did not end.
 
 What moves the balance:
 
@@ -132,7 +132,7 @@ The faction the game started with. It keeps its roster, factory tiers, shared qu
 - *Outpost.* The army gathers 3 km from the enemy start. The first 2 nests stand at home, and from 2.5 minutes the next ones go up behind the outpost, so most units are born and fused at the front. The commander stays at home and builds nests only there.
 - *Strike.* Once enough mass waits at the outpost, it goes for the enemy base together: 1,250 mass against Lattice, and 8,000 against Bastion. While at least 1,500 mass is still fighting there, groups of 400 and 2,500 follow. Lattice's income runs away from 30 to 45 minutes, when its extractors reach T3, so Brood has to strike it early. Against Bastion it wins between 10 and 50 minutes, or not at all.
 - Against Lattice, two thirds of its units are spitters, since lobbers and bombards outrange Lattice's tanks and gun posts, and it builds no aircraft but scouts. Turrets at home come 15 minutes later than usual and stay T1.
-- *Large maps.* Against an enemy that starts more than 10 km away, as on a 20 km map, it keeps its army and nests at home, sends the shared waves, and takes deposits 1.8 times further out. At that distance it lost its front nests faster than it could replace them. It still wins only 4 of 128 matches there. From 70 minutes Bastion earns 1.5 times its income, and Lattice 1.4 to 1.8 times.
+- *Large maps.* Against an enemy that starts more than 10 km away, as on a 20 km map, it keeps its army and nests at home, sends the shared waves, and takes deposits 1.8 times further out. At that distance it lost its front nests faster than it could replace them. It still wins only 2 of 128 matches there. From 70 minutes Bastion earns 1.5 times its income, and Lattice 1.4 to 1.8 times.
 - *Raids.* Against Lattice, from 10 minutes, 2 packs of raiders and maulers go for Lattice's extractors, outlying hubs and junctions. They choose targets out of reach of known turrets and away from enemy units in sight, eat the wreck, and go on to the next.
 - Colossi are rare against Lattice and Bastion, because the strikes take the T3 units first.
 
