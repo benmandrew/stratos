@@ -38,7 +38,7 @@ const RAID_ALONE: usize = 2;
 const RAID_FULL: usize = 200;
 /// Bastion waits for this many against Lattice, whose commander stands
 /// among anti-air posts and carriers.
-const RAID_FULL_AT_LATTICE: usize = 300;
+const RAID_FULL_AT_LATTICE: usize = 350;
 /// Chance that a waiting unit joins a wave; the rest stay as a garrison.
 const WAVE_JOIN_CHANCE: f32 = 0.9;
 /// Land units at least this fast, in metres per second, move in a wave's
