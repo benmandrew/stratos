@@ -28,6 +28,12 @@ pub(super) const DEFEND_RADIUS_M: f32 = 1_500.0;
 const WAVE_PERIOD: u32 = 600;
 /// Ticks between air strikes.
 const AIR_WAVE_PERIOD: u32 = 450;
+/// Raids on the enemy commander wait for the land army, so that both attack
+/// together: for this many land units this close to the enemy start, or
+/// until the strike aircraft are this many times the fewest for a raid.
+const RAID_WITH_UNITS: usize = 10;
+const RAID_WITH_M: f32 = 3_000.0;
+const RAID_ALONE: usize = 2;
 /// Chance that a waiting unit joins a wave; the rest stay as a garrison.
 const WAVE_JOIN_CHANCE: f32 = 0.9;
 /// Land units at least this fast, in metres per second, move in a wave's
@@ -551,7 +557,7 @@ impl Brain<'_> {
                 target,
             });
         }
-        if strike_window && strike_home.len() >= air_wave_min(s.factions.get(self.me), self.tick) {
+        if strike_window && self.raid_ready(strike_home.len()) {
             // In an assault, and in every raid of a faction that saves up for
             // one, straight for the enemy commander, or where it should be:
             // on a plain move, so that the strike is not drawn off by every
@@ -593,6 +599,23 @@ impl Brain<'_> {
         }
     }
 
+    /// Whether this many strike aircraft at home are enough to set out.
+    fn raid_ready(&self, n: usize) -> bool {
+        let faction = self.s.factions.get(self.me);
+        let least = air_wave_min(faction, self.tick);
+        let waits = faction != Faction::Brood && n < RAID_ALONE * least;
+        n >= least && (!waits || self.army_attacks())
+    }
+
+    /// Whether the land army is at the enemy base.
+    fn army_attacks(&self) -> bool {
+        let there = |u: &&OwnUnitInfo| {
+            role(u.info.unit_type) == Role::Land
+                && (u.info.pos.xy() - self.enemy_base).length() < RAID_WITH_M
+        };
+        self.s.units.iter().filter(there).count() >= RAID_WITH_UNITS
+    }
+
     /// The known enemy economic structure nearest the base, for strikes.
     fn strike_target(&self) -> Option<Vec2> {
         let s = self.s;
@@ -625,7 +648,7 @@ impl Brain<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scene::{block, view};
+    use super::super::scene::{ENEMY, block, view};
     use super::*;
 
     /// Idle units in the field go on in groups; a few on their own go back
@@ -668,17 +691,22 @@ mod tests {
 
     /// Bombers wait until there are enough of them for a raid, and then all
     /// go at once, on a plain move to where the enemy commander should be.
+    /// Fewer will do while the land army is at the enemy base.
     #[test]
     fn bombers_save_up_for_a_raid() {
         // A strike window of player 0.
         let tick = 20 * AIR_WAVE_PERIOD;
         let need = air_wave_min(Faction::Bastion, tick);
         let post = Brain::new(&view(tick, Vec::new())).unwrap().air_rally();
-        let sent = |n: usize| {
-            let mut s = view(
-                tick,
-                block(0, U::LIGHT_BOMBER, n, post - Vec2::new(90.0, 90.0)),
-            );
+        let sent = |n: usize, army: usize| {
+            let mut all = block(0, U::LIGHT_BOMBER, n, post - Vec2::new(90.0, 90.0));
+            all.extend(block(
+                0,
+                U::LIGHT_TANK,
+                army,
+                ENEMY + Vec2::new(-2_500.0, 0.0),
+            ));
+            let mut s = view(tick, all);
             for u in &mut s.units {
                 (u.move_target, u.engaged) = (None, false);
             }
@@ -695,8 +723,12 @@ mod tests {
                 })
                 .sum::<usize>()
         };
-        assert_eq!(sent(need - 1), 0);
-        assert_eq!(sent(need), need);
+        let alone = RAID_ALONE * need;
+        assert_eq!(sent(alone - 1, 0), 0);
+        assert_eq!(sent(alone, 0), alone);
+        assert_eq!(sent(need, RAID_WITH_UNITS - 1), 0);
+        assert_eq!(sent(need - 1, RAID_WITH_UNITS), 0);
+        assert_eq!(sent(need, RAID_WITH_UNITS), need);
         assert!(air_wave_min(Faction::Brood, tick) < need);
     }
 }

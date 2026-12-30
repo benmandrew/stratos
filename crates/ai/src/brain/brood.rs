@@ -66,7 +66,7 @@ const MAX_NESTS: usize = 60;
 const NEST_GRID_M: f32 = NEST_SPACING_M + 10.0;
 /// The nest grid reaches this many steps from the base.
 const NEST_REACH: i32 = 14;
-/// Against Lattice, from this tick on and with this many nests at home,
+/// Against Lattice and Bastion, from this tick on and with this many nests at home,
 /// nests go up behind the outpost instead, this far back from it. The
 /// count sets how hard the first strikes hit, and with them the result of
 /// the match-up; see `docs/factions.md`.
@@ -286,7 +286,7 @@ impl Brain<'_> {
     }
 
     /// The free spot for a nest nearest the base, on a grid that lets
-    /// every nest pay. Against Lattice, all but the first nests go up
+    /// every nest pay. Against Lattice and Bastion, all but the first nests go up
     /// behind the outpost, so that the army is born at the front. The
     /// commander, which stays home, builds none of those.
     pub(super) fn nest_site(&self, max_reach: f32) -> Option<(S, Vec2, Footprint)> {

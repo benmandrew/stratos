@@ -1,13 +1,14 @@
-//! Brood's war on Lattice. Lattice's extractors reach T3 between 30 and 45
-//! minutes, and pay it three times what Brood's whole map does, so Brood has
-//! to win before that, while it has the larger army.
+//! Brood's war on Lattice and Bastion.
 //!
 //! - The army gathers at an *outpost* near the enemy, and most nests stand
 //!   behind it (see [`super::brood`]). From home the army would walk for
 //!   seven minutes, and arrive a few units at a time.
 //! - From there it goes for the enemy base in one mass, a *strike*, and
-//!   what is born later follows in groups while the strike lasts.
-//! - Small *raid* packs of the fastest land units go round the enemy army
+//!   what is born later follows in groups while the strike lasts. Lattice's
+//!   extractors reach T3 between 30 and 45 minutes, and pay it three times
+//!   what Brood's whole map does, so Brood strikes it early and often. A
+//!   Bastion base has turrets and shields, which only a large strike breaks.
+//! - Against Lattice, small *raid* packs of the fastest land units go round the enemy army
 //!   and hit what Lattice cannot guard everywhere: its extractors, the
 //!   junctions that join them to a hub, and outlying hubs.
 //!
@@ -70,15 +71,26 @@ const POST_RADIUS_M: f32 = 500.0;
 const POST_CROWD_M: f32 = 1_000.0;
 /// Idle units this close to the base or the rally point are at home.
 const HOME_M: f32 = 900.0;
-/// The mass that sets out on a strike. While at least `STRIKING_MASS` is
-/// at it, groups of `FOLLOW_MASS` follow.
-const STRIKE_MASS: f32 = 2_500.0;
+/// The mass that sets out on a strike, and that of the groups that follow
+/// while at least `STRIKING_MASS` is at it.
+const AGAINST_LATTICE: Strike = Strike {
+    first: 1_250.0,
+    follow: 400.0,
+};
+const AGAINST_BASTION: Strike = Strike {
+    first: 16_000.0,
+    follow: 5_000.0,
+};
 const STRIKING_MASS: f32 = 1_500.0;
-const FOLLOW_MASS: f32 = 800.0;
 /// Units this close to the enemy start are at the strike.
 const STRIKING_M: f32 = 2_100.0;
 /// Idle units this close to it go on with the strike.
 const PUSH_ON_M: f32 = 1_800.0;
+
+struct Strike {
+    first: f32,
+    follow: f32,
+}
 
 /// What a raid on a structure is worth, or `None` if it is no target.
 fn worth(t: S) -> Option<f32> {
@@ -151,14 +163,28 @@ impl Known {
 }
 
 impl Brain<'_> {
+    /// The faction of the nearest standing enemy.
+    fn enemy_faction(&self) -> Option<Faction> {
+        let starts = &self.s.map.info.starts;
+        (self.s.match_state.standing())
+            .filter(|&p| p != self.me)
+            .find(|&p| starts.get(usize::from(p)) == Some(&self.enemy_base))
+            .map(|p| self.s.factions.get(p))
+    }
+
     /// Whether the nearest standing enemy plays Lattice.
     pub(super) fn against_lattice(&self) -> bool {
-        let starts = &self.s.map.info.starts;
-        self.s.match_state.standing().any(|p| {
-            p != self.me
-                && starts.get(usize::from(p)) == Some(&self.enemy_base)
-                && self.s.factions.get(p) == Faction::Lattice
-        })
+        self.enemy_faction() == Some(Faction::Lattice)
+    }
+
+    /// The size of a strike on the nearest enemy, or `None` if the army
+    /// keeps to the shared waves against it.
+    fn strike_size(&self) -> Option<Strike> {
+        match self.enemy_faction()? {
+            Faction::Bastion => Some(AGAINST_BASTION),
+            Faction::Brood => None,
+            Faction::Lattice => Some(AGAINST_LATTICE),
+        }
     }
 
     fn known(&self) -> Known {
@@ -222,7 +248,7 @@ impl Brain<'_> {
 
     /// Keeps packs of raiders out against Lattice.
     pub(super) fn raid(&mut self) {
-        if self.tick < RAID_TICK {
+        if self.tick < RAID_TICK || !self.against_lattice() {
             return;
         }
         let Some(post) = self.outpost() else {
@@ -265,13 +291,11 @@ impl Brain<'_> {
         }
     }
 
-    /// Where the army gathers against Lattice: on the straight way to the
+    /// Where the army gathers for its strikes: on the straight way to the
     /// enemy start, at the last place that it can walk to. `None` if there
-    /// is none, or against other factions.
+    /// is none, or against Brood.
     pub(super) fn outpost_site(&self) -> Option<Vec2> {
-        if !self.against_lattice() {
-            return None;
-        }
+        self.strike_size()?;
         let mut out = (self.enemy_base - self.base).length() - OUTPOST_M;
         while out > (self.rally - self.base).length() {
             let at = self.base + self.forward * out;
@@ -287,13 +311,13 @@ impl Brain<'_> {
         self.outpost_site().filter(|_| self.tick >= OUTPOST_TICK)
     }
 
-    /// Against Lattice the land army strikes in place of the shared waves.
+    /// Against Lattice and Bastion the land army strikes in place of the shared waves.
     /// Units born at home fuse at the rally point and walk to the outpost
     /// once they are as high a tier as the nests fuse to; those born at the
     /// front fuse at the outpost. Once enough mass waits there, it goes for
     /// the enemy base together, and stays at it to the last.
     pub(super) fn strike(&mut self) {
-        let Some(post) = self.outpost() else {
+        let (Some(post), Some(size)) = (self.outpost(), self.strike_size()) else {
             return;
         };
         self.wave = usize::MAX;
@@ -343,9 +367,9 @@ impl Brain<'_> {
             }
         }
         let enough = if self.striking() >= STRIKING_MASS {
-            FOLLOW_MASS
+            size.follow
         } else {
-            STRIKE_MASS
+            size.first
         };
         if ready_mass >= enough {
             strike.extend(ready);
@@ -622,10 +646,15 @@ mod tests {
         )));
     }
 
+    /// How many units of a type make up a mass.
+    fn enough(t: U, mass: f32) -> usize {
+        (mass / t.def().mass).ceil() as usize
+    }
+
     #[test]
     fn the_army_strikes_once_it_is_massed() {
-        let strikes = |n: usize| {
-            let s = view(Faction::Lattice, OUTPOST_TICK, block(0, U::LOBBER, n, POST));
+        let strikes = |enemy: Faction, t: U, n: usize| {
+            let s = view(enemy, OUTPOST_TICK, block(0, t, n, POST));
             let mut b = Brain::new(&s).unwrap();
             b.strike();
             assert_eq!(b.wave, usize::MAX);
@@ -635,16 +664,19 @@ mod tests {
                     if near(*target, ENEMY) && units.len() == n)
             })
         };
-        let enough = (STRIKE_MASS / U::LOBBER.def().mass).ceil() as usize;
-        assert!(strikes(enough));
-        assert!(!strikes(enough - 1));
+        let n = enough(U::LOBBER, AGAINST_LATTICE.first);
+        assert!(strikes(Faction::Lattice, U::LOBBER, n));
+        assert!(!strikes(Faction::Lattice, U::LOBBER, n - 1));
+        // A strike on Bastion takes far more.
+        let n = enough(U::BOMBARD, AGAINST_BASTION.first);
+        assert!(strikes(Faction::Bastion, U::BOMBARD, n));
+        assert!(!strikes(Faction::Bastion, U::BOMBARD, n - 1));
     }
 
     /// While the strike lasts, smaller groups follow it.
     #[test]
     fn groups_follow_a_strike() {
-        let mass = U::LOBBER.def().mass;
-        let group = (FOLLOW_MASS / mass).ceil() as usize;
+        let group = enough(U::LOBBER, AGAINST_LATTICE.follow);
         let follows = |n: usize| {
             let mut all = block(0, U::LOBBER, group, POST);
             all.extend(block(0, U::LOBBER, n, ENEMY - Vec2::new(1_950.0, 0.0)));
@@ -653,7 +685,7 @@ mod tests {
             b.strike();
             (b.out.iter()).any(|c| matches!(c, CommandKind::AttackMove { .. }))
         };
-        assert!(follows((STRIKING_MASS / mass).ceil() as usize));
+        assert!(follows(enough(U::LOBBER, STRIKING_MASS)));
         assert!(!follows(0));
     }
 
@@ -689,20 +721,24 @@ mod tests {
         );
     }
 
-    /// Against the other factions Brood keeps to the shared waves.
+    /// Against another Brood the army keeps to the shared waves, and the
+    /// raids are for Lattice's network alone.
     #[test]
-    fn nothing_changes_against_other_factions() {
+    fn strikes_and_raids_depend_on_the_enemy() {
+        let mut all = raid_scene();
+        all.extend(block(0, U::LOBBER, 20, POST + Vec2::new(0.0, 200.0)));
         for enemy in [Faction::Bastion, Faction::Brood] {
-            let mut all = raid_scene();
-            all.extend(block(0, U::LOBBER, 20, POST + Vec2::new(0.0, 200.0)));
-            let s = view(enemy, RAID_TICK, all);
+            let s = view(enemy, RAID_TICK, all.clone());
             let mut b = Brain::new(&s).unwrap();
-            let wave = b.wave;
             b.raid();
-            b.strike();
-            assert!(b.out.is_empty() && b.outpost_site().is_none());
-            assert_eq!(b.wave, wave);
+            assert!(b.out.is_empty());
         }
+        let s = view(Faction::Brood, RAID_TICK, all);
+        let mut b = Brain::new(&s).unwrap();
+        let wave = b.wave;
+        b.strike();
+        assert!(b.out.is_empty() && b.outpost_site().is_none());
+        assert_eq!(b.wave, wave);
     }
 
     /// The first nests stand at home and the next ones behind the outpost,
@@ -724,7 +760,7 @@ mod tests {
         assert!((front - POST).length() < 500.0, "{front:?}");
         // The commander stays at home.
         assert!(next(lattice, home(HOME_NESTS), 400.0).is_none());
-        let other = next(Faction::Bastion, home(HOME_NESTS), far).unwrap();
+        let other = next(Faction::Brood, home(HOME_NESTS), far).unwrap();
         assert!((other - HOME).length() < 1_000.0, "{other:?}");
 
         let mut nests: Vec<Order> = home(2);
