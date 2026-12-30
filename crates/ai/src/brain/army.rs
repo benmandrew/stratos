@@ -34,6 +34,8 @@ const AIR_WAVE_PERIOD: u32 = 450;
 const RAID_WITH_UNITS: usize = 10;
 const RAID_WITH_M: f32 = 3_000.0;
 const RAID_ALONE: usize = 2;
+/// No raid waits for more strike aircraft than this.
+const RAID_FULL: usize = 200;
 /// Chance that a waiting unit joins a wave; the rest stay as a garrison.
 const WAVE_JOIN_CHANCE: f32 = 0.9;
 /// Land units at least this fast, in metres per second, move in a wave's
@@ -115,7 +117,7 @@ fn air_wave_min(faction: Faction, tick: u32) -> usize {
     let few = 3 + tick / 1_800;
     match faction {
         Faction::Brood => few.min(10) as usize,
-        Faction::Bastion | Faction::Lattice => (8 * few).min(200) as usize,
+        Faction::Bastion | Faction::Lattice => (8 * few as usize).min(RAID_FULL),
     }
 }
 
@@ -603,7 +605,7 @@ impl Brain<'_> {
     fn raid_ready(&self, n: usize) -> bool {
         let faction = self.s.factions.get(self.me);
         let least = air_wave_min(faction, self.tick);
-        let waits = faction != Faction::Brood && n < RAID_ALONE * least;
+        let waits = faction != Faction::Brood && n < (RAID_ALONE * least).min(RAID_FULL);
         n >= least && (!waits || self.army_attacks())
     }
 
@@ -729,6 +731,10 @@ mod tests {
         assert_eq!(sent(need, RAID_WITH_UNITS - 1), 0);
         assert_eq!(sent(need - 1, RAID_WITH_UNITS), 0);
         assert_eq!(sent(need, RAID_WITH_UNITS), need);
+        // Late in a match a full raid is enough.
+        let s = view(100 * AIR_WAVE_PERIOD, Vec::new());
+        let b = Brain::new(&s).unwrap();
+        assert!(b.raid_ready(RAID_FULL) && !b.raid_ready(RAID_FULL - 1));
         assert!(air_wave_min(Faction::Brood, tick) < need);
     }
 }
